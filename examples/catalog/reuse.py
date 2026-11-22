@@ -114,14 +114,14 @@ def inputs(root, entry, workspace):
         gate["pulse"].pop(name, None)
     ej = model["parameters"]["EJ"]["value"]
     spectrum = {
-        "format_version": 1,
+        "format_version": 2,
         "system_entry": entry["entry_id"],
         "kind": "spectrum",
         "levels": 3,
         "parameters": {"EJ": ej},
     }
     sweep = {
-        "format_version": 1,
+        "format_version": 2,
         "base": "spectrum.toml",
         "axes": [{"id": "EJ", "target": "parameters.EJ", "values": [ej - 0.5, ej, ej + 0.5]}],
     }

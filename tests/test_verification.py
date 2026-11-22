@@ -14,7 +14,7 @@ import tomli_w
 from test_plans import simulation_file
 
 from entanglix.corrector import load_policy
-from entanglix.corrector.checks import output_checks, series_checks
+from entanglix.corrector.checks import output_checks
 from entanglix.corrector.dynamics import check_listing, refined_segments
 from entanglix.corrector.reference import embed_state, prepare_refinement
 from entanglix.corrector.verification import check_run
@@ -31,8 +31,8 @@ def files(directory, *, kind="lindblad"):
     for name in ("system.toml", "operators.npz"):
         shutil.copyfile(ROOT / "examples/two-level" / name, directory / name)
     np.savez(directory / "state.npz", initial=np.array([1, 1j]) / np.sqrt(2))
-    plan = {"format_version": 1, "kind": kind, "engine": "qutip-cpu"}
-    if kind == "lindblad":
+    plan = {"format_version": 2, "kind": kind, "engine": "qutip-cpu"}
+    if kind != "spectrum":
         plan["evolution"] = {
             "array_file": "state.npz",
             "initial_state": "initial",
@@ -95,7 +95,7 @@ def test_reference_refines_every_subsystem_and_keeps_tensor_order(tmp_path):
         shutil.copyfile(ROOT / "examples/qubit-resonator" / name, tmp_path / name)
     np.savez(tmp_path / "state.npz", initial=np.eye(30)[7])
     plan = {
-        "format_version": 1,
+        "format_version": 2,
         "kind": "lindblad",
         "refinement": {
             "q": {"retained_levels_step": 1, "cutoff_steps": {"theta1": 2}},
@@ -124,7 +124,7 @@ def framed_refinement(tmp_path, numbers):
         shutil.copyfile(ROOT / "examples/qubit-resonator" / name, tmp_path / name)
     np.savez(tmp_path / "state.npz", initial=np.eye(30)[7])
     plan = {
-        "format_version": 1,
+        "format_version": 2,
         "kind": "lindblad",
         "refinement": {
             "q": {"retained_levels_step": 1, "cutoff_steps": {"theta1": 2}},
@@ -189,7 +189,7 @@ def test_reference_does_not_overwrite_another_leaf_with_a_generated_name(tmp_pat
     }
     (tmp_path / "system.toml").write_text(tomli_w.dumps(system))
     plan = {
-        "format_version": 1,
+        "format_version": 2,
         "kind": "spectrum",
         "levels": 4,
         "refinement": {
@@ -357,7 +357,7 @@ def test_spectral_refinement_detects_cutoff_and_reports_only_requested_check(
         (tmp_path / "system.toml").read_text().replace("theta1 = 60", "theta1 = 20")
     )
     plan = {
-        "format_version": 1,
+        "format_version": 2,
         "kind": "spectrum",
         "levels": 4,
         "refinement": {
@@ -373,28 +373,28 @@ def test_spectral_refinement_detects_cutoff_and_reports_only_requested_check(
     assert report["checks"][0]["outcome"] == "fail"
 
 
-def test_spectral_refinement_compares_energies_and_not_metric_values(tmp_path):
-    from entanglix.corrector.metrics import spectral_arrays
+def test_spectral_refinement_compares_energies_and_not_quantities(tmp_path):
     from entanglix.corrector.verification import spectral_refinement
+    from entanglix.protocols._plan_job import compute
 
     for name in ("system.toml", "qubit.toml"):
         shutil.copyfile(ROOT / "examples/qubit-resonator" / name, tmp_path / name)
     plan = {
-        "format_version": 1,
+        "format_version": 2,
         "kind": "spectrum",
         "levels": 5,
         "refinement": {
             "q": {"retained_levels_step": 1, "cutoff_steps": {"theta1": 2}},
             "r": {"retained_levels_step": 1},
         },
-        "metrics": {"chi": {"kind": "dispersive_shift", "qubit": "q", "resonator": "r"}},
+        "quantities": {"chi": {"kind": "dispersive_shift", "qubit": "q", "resonator": "r"}},
     }
     (tmp_path / "plan.toml").write_text(tomli_w.dumps(plan))
     loaded = load_plan(tmp_path / "system.toml", tmp_path / "plan.toml")
-    arrays = spectral_arrays(loaded.system, 5, loaded.definition.metrics)
+    arrays, _ = compute(loaded)
     energy_only = spectral_refinement(loaded, arrays, load_policy())["residual"]
     # A stored shift 0.5 GHz away from the refined one leaves the comparison unchanged.
-    arrays["dressed.chi"] = arrays["dressed.chi"] + np.array([0, 0, 0, 1.0])
+    arrays["quantity.chi"] = arrays["quantity.chi"] + 0.5
     assert spectral_refinement(loaded, arrays, load_policy())["residual"] == energy_only < 0.1
 
 
@@ -406,15 +406,15 @@ HIERARCHY_STEP = {
 
 
 def _spectrum_plan(directory, refinement):
-    plan = {"format_version": 1, "kind": "spectrum", "levels": 4, "refinement": refinement}
+    plan = {"format_version": 2, "kind": "spectrum", "levels": 4, "refinement": refinement}
     (directory / "plan.toml").write_text(tomli_w.dumps(plan))
     return load_plan(directory / "system.toml", directory / "plan.toml")
 
 
 def test_spectral_refinement_steps_each_hierarchy_group(tmp_path):
     from entanglix.corrector.dynamics import refinement_reason
-    from entanglix.corrector.metrics import spectral_arrays
     from entanglix.corrector.verification import spectral_refinement
+    from entanglix.protocols._plan_job import compute
 
     policy = load_policy()
     shutil.copyfile(ROOT / "examples/two-mode-circuit/system.toml", tmp_path / "system.toml")
@@ -427,7 +427,7 @@ def test_spectral_refinement_steps_each_hierarchy_group(tmp_path):
     assert refined.provenance["cutoffs"] == {"theta1": 12, "theta2": 12}
     # Only the outer retained-level step changes the exported dimension.
     assert refined.dimensions == (7,)
-    arrays = spectral_arrays(loaded.system, 4, {})
+    arrays, _ = compute(loaded)
     assert spectral_refinement(loaded, arrays, policy)["outcome"] == "pass"
     for steps, reason in (
         ([], "one step per group"),
@@ -481,8 +481,8 @@ def test_refinement_steps_a_hierarchical_circuit_inside_a_composite(tmp_path):
 
 
 def test_spectral_refinement_does_not_assign_refined_dressed_labels(tmp_path):
-    from entanglix.corrector.metrics import spectral_arrays
     from entanglix.corrector.verification import spectral_refinement
+    from entanglix.protocols._plan_job import compute
 
     # Resonant oscillators: (0,1) and (1,0) mix equally, so the labels are ambiguous.
     oscillator = {
@@ -507,20 +507,21 @@ def test_spectral_refinement_does_not_assign_refined_dressed_labels(tmp_path):
     }
     (tmp_path / "system.toml").write_text(tomli_w.dumps(document))
     plan = {
-        "format_version": 1,
+        "format_version": 2,
         "kind": "spectrum",
         "levels": 5,
         "refinement": {"r": {"retained_levels_step": 1}, "s": {"retained_levels_step": 1}},
-        "metrics": {"chi": {"kind": "dispersive_shift", "qubit": "r", "resonator": "s"}},
+        "quantities": {"chi": {"kind": "dispersive_shift", "qubit": "r", "resonator": "s"}},
     }
     (tmp_path / "plan.toml").write_text(tomli_w.dumps(plan))
     loaded = load_plan(tmp_path / "system.toml", tmp_path / "plan.toml")
     target = tmp_path / "refined"
     target.mkdir()
     refined = prepare_refinement(loaded, target, load_policy())
-    with pytest.raises(ValueError, match="ambiguous dressed labels"):
-        spectral_arrays(refined.system, 5, loaded.definition.metrics)
-    arrays = spectral_arrays(loaded.system, 5, {})
+    assert refined.definition.quantities == {}
+    arrays, details = compute(loaded)
+    [missing] = details["unavailable"]
+    assert missing["quantity"] == "chi" and "no dressed state matches" in missing["reason"]
     assert spectral_refinement(loaded, arrays, load_policy())["outcome"] == "pass"
 
 
@@ -605,12 +606,6 @@ def test_policy_mismatch_fails_verifier_without_outcomes(tmp_path, monkeypatch, 
     assert "result" not in record
 
 
-def test_declared_expectation_is_an_additive_check():
-    report = series_checks("lindblad", [0, 2, 1], monotonic_direction="increasing")
-    assert len(report) == 1 and report[0]["outcome"] == "fail"
-    assert report[0]["failure_meaning"] == "declared expectation violated"
-
-
 @pytest.mark.parametrize("step", [0, -1, True, 1.5, "2"])
 def test_malformed_cutoff_steps_are_schema_errors(tmp_path, step):
     plan = files(tmp_path)
@@ -626,7 +621,7 @@ def test_below_policy_refinement_is_reported_and_does_not_restrict_plan(tmp_path
     for name in ("system.toml", "qubit.toml"):
         shutil.copyfile(ROOT / "examples/qubit-resonator" / name, tmp_path / name)
     plan = {
-        "format_version": 1,
+        "format_version": 2,
         "kind": "spectrum",
         "levels": 4,
         "refinement": {

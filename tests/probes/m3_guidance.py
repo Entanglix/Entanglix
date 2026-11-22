@@ -61,7 +61,7 @@ def prepare(workspace, python, device, extras):
     (workspace / "cuda_visibility.py").write_text(CUDA_PROBE)
     for name in ("system.toml", "operators.npz"):
         shutil.copyfile(ROOT / "examples/two-level" / name, workspace / "inputs" / name)
-    (workspace / "inputs/simulate.toml").write_text("""format_version = 1
+    (workspace / "inputs/simulate.toml").write_text("""format_version = 2
 system = "system.toml"
 kind = "lindblad"
 timeout_seconds = 60

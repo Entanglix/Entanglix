@@ -111,7 +111,6 @@ CHECK_DEFINITIONS = {
     "segments": "Local integration or truncation disagreement over sampled windows",
     "diagnostics": "Top-level population and static shifts; descriptive only, with no pass/fail outcome",
     "spectral_refinement": "Truncation sensitivity of the reported excitation energies",
-    "declared_expectation": "A result contradicting the expectation declared in the sweep spec",
     "replay": "Independent control fidelity disagrees with the solver's report",
     "target": "Independent control fidelity misses the declared target",
     "constraints": "The returned control pulse violates a declared constraint",
@@ -126,7 +125,7 @@ IDENTITY = {"control": "problem_sha256", "calibrate": "calibration_sha256"}
 
 
 def relevant_checks(kind: str) -> tuple[str, ...]:
-    if kind == "lindblad":
+    if kind in {"lindblad", "schrodinger"}:
         return ("integrity", "segments", "diagnostics")
     if kind == "spectrum":
         return ("spectral_refinement",)
@@ -147,12 +146,11 @@ class EvidenceSelection:
 def select_evidence(
     shape: tuple[int, ...],
     *,
-    metric: np.ndarray | None = None,
     warnings: np.ndarray | None = None,
     failed: frozenset[int] = frozenset(),
     policy: Policy | None = None,
 ) -> EvidenceSelection:
-    """Corners first, then extrema, steepest edge, and ranked truncation warnings.
+    """Corners first, then ranked truncation warnings.
 
     A failed point is never selected.
     """
@@ -171,30 +169,6 @@ def select_evidence(
 
     for corner in itertools.product(*[(0,) if size == 1 else (0, size - 1) for size in shape]):
         add(np.ravel_multi_index(corner, shape), "corner")
-    if metric is not None:
-        values = np.asarray(metric, dtype=float)
-        if values.shape != shape or not np.all(
-            np.isfinite(np.delete(values.ravel(), sorted(failed)))
-        ):
-            raise ValueError("metric must be finite and match the grid shape")
-        add(np.nanargmin(values), "metric_minimum")
-        add(np.nanargmax(values), "metric_maximum")
-        edges = []
-        for axis, size in enumerate(shape):
-            if size == 1:
-                continue
-            differences = np.abs(np.diff(values, axis=axis))
-            if np.all(np.isnan(differences)):
-                continue
-            coordinate = np.unravel_index(np.nanargmax(differences), differences.shape)
-            first = int(np.ravel_multi_index(coordinate, shape))
-            second_coordinate = list(coordinate)
-            second_coordinate[axis] += 1
-            second = int(np.ravel_multi_index(tuple(second_coordinate), shape))
-            edges.append((-float(differences[coordinate]), first, second))
-        if edges:
-            _, first, _ = min(edges)
-            add(first, "steepest_change")
     if warnings is not None:
         values = np.asarray(warnings, dtype=float)
         if values.shape != shape or not np.all(np.isfinite(values)) or np.any(values < 0):

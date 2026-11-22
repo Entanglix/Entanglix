@@ -707,7 +707,7 @@ def test_mixed_circuit_refusals(tmp_path, transformation, offsets, tail, message
 
 
 def test_observables_name_why_a_node_phase_is_unavailable(tmp_path):
-    from entanglix.corrector.metrics import observable_operator
+    from entanglix.quantities import observable_operator
 
     reason = "is unavailable: node 2's phase depends on periodic coordinate theta2"
     circuit = load_system(_mixed(tmp_path, *IDENTITY))
@@ -778,7 +778,7 @@ def test_sweep_over_a_flux_parameter_matches_separately_built_models(tmp_path):
 
     _flux_parameter(tmp_path)
     spec = {
-        "format_version": 1,
+        "format_version": 2,
         "system": "system.toml",
         "kind": "spectrum",
         "levels": 3,
@@ -791,7 +791,7 @@ def test_sweep_over_a_flux_parameter_matches_separately_built_models(tmp_path):
     (tmp_path / "simulate.toml").write_text(tomli_w.dumps(spec))
     values = [0.0, 0.25, 0.4]
     grid = {
-        "format_version": 1,
+        "format_version": 2,
         "base": "simulate.toml",
         "axes": [{"id": "phi", "target": "parameters.phi", "values": values}],
     }

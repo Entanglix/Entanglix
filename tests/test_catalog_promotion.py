@@ -173,8 +173,20 @@ def test_a_later_pass_does_not_erase_a_failure(tmp_path):
         promote(staged["staged_id"], tmp_path / "runs")
 
 
-def test_sweep_uses_the_selected_point_outcome_and_leaves_unsampled_checks_missing(tmp_path):
-    run = sweep_run(tmp_path / "source", expectation=True)
+@pytest.mark.parametrize("earlier", [False, True])
+def test_sweep_uses_the_selected_point_outcome_and_leaves_unsampled_checks_missing(
+    tmp_path, earlier
+):
+    run = sweep_run(tmp_path / "source", earlier=earlier)
+    # Only a format 1 sweep could declare an expectation; its recorded check still counts.
+    declared = [
+        outcome(
+            "declared_expectation",
+            "fail",
+            coverage={"checked_points": [0, 1]},
+            failure_meaning="declared expectation violated",
+        )
+    ]
     verification(
         run,
         [
@@ -192,32 +204,29 @@ def test_sweep_uses_the_selected_point_outcome_and_leaves_unsampled_checks_missi
                 coverage={"checked_points": [0]},
                 points=[{"index": 0, **outcome("segments")}],
             ),
-            outcome(
-                "declared_expectation",
-                "fail",
-                coverage={"checked_points": [0, 1]},
-                failure_meaning="declared expectation violated",
-            ),
+            *(declared if earlier else []),
         ],
     )
     staged = register_result(run, "device", claim="second point", point=1)
+    assert staged["context"]["sweep"]["values"]["parameters.f0"] == 0.3
     entry = promote(staged["staged_id"], tmp_path / "runs")
     assert [(item["name"], item["outcome"]) for item in entry["checks"]] == [
         ("integrity", "pass"),
-        ("declared_expectation", "fail"),
+        *([("declared_expectation", "fail")] if earlier else []),
     ]
-    assert "segments" in entry["checks_not_run"]
+    assert entry["checks_not_run"] == ([] if earlier else ["segments", "diagnostics"])
+    assert ("checks_unlisted" in entry) == earlier
+    # A failure recorded at the point blocks it in either format.
+    staged = register_result(run, "device", claim="first point", point=0)
+    with pytest.raises(ValueError, match="integrity failed"):
+        promote(staged["staged_id"], tmp_path / "runs")
 
 
-@pytest.mark.parametrize("expectation", [False, True])
-def test_missing_sweep_checks_match_the_declared_expectation(tmp_path, expectation):
-    run = sweep_run(tmp_path / "source", expectation=expectation)
+def test_missing_sweep_checks_are_listed(tmp_path):
+    run = sweep_run(tmp_path / "source")
     staged = register_result(run, "device", claim="second point", point=1)
     entry = promote(staged["staged_id"], run.parent.parent)
-    expected = ["integrity", "segments", "diagnostics"]
-    if expectation:
-        expected.append("declared_expectation")
-    assert entry["checks_not_run"] == expected
+    assert entry["checks_not_run"] == ["integrity", "segments", "diagnostics"]
 
 
 def test_missed_target_and_descriptive_checks_are_recorded(control_files, tmp_path):

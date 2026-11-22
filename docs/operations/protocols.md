@@ -20,9 +20,10 @@ entanglix rerun research_runs/<system_id>/<run_id>
 
 ## Specification
 
-Version 1 uses `format_version = 1`, an adjacent `system` filename or a promoted
+Version 2 uses `format_version = 2`, an adjacent `system` filename or a promoted
 device's `system_entry` ID (exactly one), and `kind =
-"lindblad"` or `"spectrum"`. Files must stay beside the protocol; referenced subsystem
+"lindblad"`, `"schrodinger"` or `"spectrum"`. Runs recorded in version 1 stay readable;
+they are not checked or rerun. Files must stay beside the protocol; referenced subsystem
 files follow the system specification's rules. Optional `[parameters]` overrides
 named system parameters in their declared units. Frozen `system.toml` contains the
 values actually used.
@@ -43,18 +44,26 @@ estimate. CUDA requests require exactly one visible GPU, selected automatically;
 not the portable protocol. Spectra require CPU without gradients and use the QuTiP CPU eigensolver; defaults do
 not apply to them, and any other named engine is refused.
 
-For `"lindblad"`, `[evolution]` supplies:
+For `"lindblad"` and `"schrodinger"`, `[evolution]` supplies:
 
 - `initial_state = [1, 0]`: one isolated retained-basis level per subsystem, in
   tensor order. For arbitrary numeric states, use `array_file = "state.npz"` and
   `initial_state = "psi"` to select an NPZ array. Pickle arrays are never loaded.
 - `times_ns`: explicit output times, or `{start = 0, stop = 100, count = 101}`,
   including both endpoints. Times must increase.
-- `observables`: system operator names, or retained-level projectors such as
-  `excited = {kind = "population", subsystem = "q", level = 1}`.
+- `observables`: system operator names, retained-level projectors such as
+  `excited = {kind = "population", subsystem = "q", level = 1}`, or
+  `{kind = "coherence", subsystem = "q"}`, the retained-basis operator `|1⟩⟨0|` on `q`
+  with identity on the other subsystems, whose complex expectation is `ρq,01`.
+  Expectations are kept at every saved time.
 - Scalar or interval-valued `drive_amplitudes_ghz`, `carriers`, and an optional
   `frame`, using the [shared evolution conventions](system-spec.md#carriers-and-rotating-frames).
 - Optional `rtol`, `atol`, and `max_steps`, with the shared solver defaults.
+
+`"schrodinger"` evolves a ket, so its stored states are kets. It runs on QuTiP and CPU
+dynamiqs, and on a plugin engine whose capabilities declare `kets`. A dissipator with a
+positive rate, a density-matrix initial state, `device = "cuda"` or another engine
+refuses the run before admission; in a sweep, so does a positive rate at any point.
 
 For `"spectrum"`, provide a positive `levels` count instead of evolution; only
 those lowest energies are reported.
@@ -75,26 +84,74 @@ reason. A check request can replace the entire declaration with `--refinement FI
 using the same `[refinement.*]` tables. The request is frozen with its linked check
 run, and the source remains unchanged.
 
-`[metrics.<name>]` may declare `kind = "endpoint_real"` for a Hermitian observable,
-with `observable = "excited"`. An observable `{kind = "coherence", subsystem = "q"}`
-is the retained-basis operator `|1⟩⟨0|` on `q` tensored with identity on other
-subsystems; its complex expectation is `ρq,01`. A metric `kind = "endpoint_coherence"`
-requires that observable and reports `2|ρq,01(T)|`. It is a coherence proxy, not a
-fitted dephasing rate. Refinement carries its phase with the source eigenstate gauge
-while retaining identity on all spectator levels. Endpoints are evaluated from stored expectations.
+`result.toml` summarizes each observable's endpoints and maximum magnitude, and its
+`metrics` hold the real numbers: the final expectation of each Hermitian observable, and
+each requested quantity that is one real number. Complex values and arrays stay in
+`artifacts/output.npz`, as `observable.<name>` and `quantity.<name>`, and
+`archived_only` names them. The archive also holds the states and all expectations;
+`artifacts/observables.png` plots real and nonzero imaginary parts.
 
-A spectral metric `kind = "dispersive_shift"`, with `qubit = "q"` and
-`resonator = "r"`, requires exactly those two subsystems. Within the reported
-`levels`, it assigns dressed states `(0,0), (0,1), (1,0), (1,1)` by largest squared
-bare-product overlap. Assignments must be distinct and overlaps at least `0.9`;
-otherwise computation fails with the indices and overlaps. It reports
-`χ = (E11 − E10 − E01 + E00)/2` in GHz. The archive retains assigned energies,
-indices and overlaps as well as the lowest spectrum. Spectral refinement compares
-the reported excitation energies, not these metric values.
-Unknown formulas and undeclared observables are rejected. `result.toml` also
-summarizes observable endpoints and maximum magnitudes. `artifacts/output.npz`
-stores all states and expectations; `artifacts/observables.png` plots real and
-nonzero imaginary parts.
+### Quantities
+
+A run computes the quantities its spec requests as `[quantities.<name>]`, and no others.
+Their names differ from the observables'. A spectrum has these built-in kinds, with the
+other subsystems in their ground states:
+
+| `kind` | Fields | Value (GHz) |
+|---|---|---|
+| `cross_kerr` | `subsystems = ["a", "b"]` | `E11 − E10 − E01 + E00` |
+| `dispersive_shift` | `qubit`, `resonator` | Half of that: `χ` in `χ a†a σz`, so exciting the qubit moves the resonator by `2χ` |
+| `self_kerr` | `subsystem` | `E2 − 2 E1 + E0` |
+| `lamb_shift` | `subsystem` | The dressed 0–1 transition minus the bare one |
+| `dressed_labels` | | No energy: the bare label of each of the `levels` lowest states, `-1` where a state has none |
+
+The energies are those of dressed states named by bare product states: a composite's
+subsystems, or a hierarchical circuit's groups `group0`, `group1`, … in hierarchy order.
+Any other model has no such states, so these kinds are refused at submission.
+`result.toml` names the basis. A bare and a dressed state match when their squared
+overlap exceeds 0.5, so each has at most one match; this is scqubits' `DE` ordering, the
+default. `ordering = "LX"` or `"BE"` uses scqubits' branch analysis instead, which
+assigns a state whatever its overlap; a run uses at most one of the two, and its
+eigensystem serves the run's other quantities. The smallest squared overlap behind each
+value is stored with it. A state these kinds use must be among the `levels` lowest.
+
+A Python quantity names a file beside the spec and a function at its top level. This one
+is a dressed matrix element, in a spectrum:
+
+```toml
+[quantities.element]
+kind = "python"
+file = "quantities.py"
+function = "element"
+```
+
+```python
+import numpy as np
+
+
+def element(point):
+    ground, excited = point.dressed_index((0, 0)), point.dressed_index((1, 0))
+    operator = point.operators["q.charge"]
+    return np.vdot(point.vectors[:, excited], operator @ point.vectors[:, ground])
+```
+
+The file alone is frozen with the run, so it imports installed packages only, and an
+investigation's base lists its digest. Submission checks that the function is defined,
+without running the file. The job calls it with the whole result, read-only, before
+anything is dropped, and stores only what it returns: a finite number, or an array of the
+`shape` the quantity declares, such as `shape = [2, 2]`, at every point.
+
+- Always: `parameters` by name (`q.EJ` for one in a referenced file), `operators` by name
+  in the model's basis, `dimensions` and `subsystem_ids`.
+- For a spectrum: `levels`, every one of the model's `energies_ghz`, `vectors` in columns
+  in the model's basis, `overlaps` (the same columns in the bare product basis, or `None`),
+  `bare_energies_ghz` for each factor, and `dressed_index(label)` over the whole spectrum,
+  which raises where no state matches.
+- For dynamics: `times_ns`, `states` at every saved time, and `expectations`.
+
+A quantity that cannot be computed, because a label has no match or its function raised or
+returned another shape, does not fail the run. `result.toml` lists it under `unavailable`
+with the reason.
 
 Optional `timeout_seconds` limits the computation, measured from its start record,
 including job imports. Validation and environment synchronization precede it.
@@ -152,10 +209,14 @@ as one linked verification attempt. Each check reports pass, fail, or inapplicab
 with a reason; diagnostics report quantities without pass/fail. There is no run-level
 verdict. Execution code `0` means the requested checks completed, even if a check failed.
 
-- `integrity`: trace, Hermiticity and minimum eigenvalue at every stored time,
-  initial-state agreement in the lab basis, and consistency of stored observables
-  and metrics. The initial-state Frobenius limit is `1e-8`; it cannot detect a fault
-  shared by the declared and stored state.
+- `integrity`: trace, Hermiticity and minimum eigenvalue of every stored density matrix,
+  or the norm of every stored ket, initial-state agreement in the lab basis, and
+  consistency of stored expectations and metrics. The initial-state limit, `1e-8` in the
+  Frobenius norm, cannot detect a fault shared by the declared and stored state. Where
+  only the final state is stored, the check covers that state and the final expectations.
+  In a sweep it also compares the points' own values with every grid the spec declares in
+  the aggregate archive, and with the real scalar ones `result.toml` repeats; a failed
+  point's cell, or an unavailable quantity's, must be empty in each.
 - `segments`: local convergence comparisons in the source frame, using the source's
   built-in CPU engine, or QuTiP for GPU and plugin-engine runs. Tightened tolerances
   and refined truncation can share systematic error with the source and do not
@@ -176,18 +237,25 @@ cutoffs, and retain the same initial-state meaning, frame, drives and output gri
 [readout example](../../examples/readout/README.md) demonstrates lab-frame CPU and
 rotating-frame CUDA computations and records limits of its sampled frame comparisons.
 
-`[segment_tolerances]` overrides the absolute local trajectory tolerance for named
-observables. Each `[metrics.<name>]` has its own optional positive
-`segment_tolerance`, in the metric's units. Both default to `1e-6`; endpoint metrics
-never inherit observable tolerances. A local endpoint comparison does not bound the
-final metric's error. Physicality and consistency thresholds are fixed separately.
+Each window compares the stored states with a fresh solve from its first one by trace
+distance, the largest over the window's saved times. It bounds the difference of any
+population, observed or not. The default limit is `1e-4`; an optional top-level
+`segment_tolerance` sets the run's own. Set it lower for a long run, whose windows can each
+pass while their errors add up, and higher where a small amplitude in the added levels is
+acceptable: a trace distance sees that amplitude, the square root of their population. Kets
+are compared as the states they represent: a norm off by more than `1e-6` fails
+`stored_norm`, and the distance is taken on normalized copies.
+The stored state enters the refined model by `embedding_matrix`, which matches ordered
+levels and their phases. It does not follow levels that swap, or rotations among
+degenerate levels, under refinement; these read as a large distance. Physicality and
+consistency thresholds are fixed separately.
 
 At most eight segments span two stored output intervals each (one when only one
 exists). Start, middle, end and drive changes are candidates; extra change candidates
 are spread evenly across the remaining slots. Reports give sampled windows, covered
 interval fraction, and uncovered changes as a count with the first and last times.
 A coarse output grid can make a segment long. The listing shows windows, source and
-refined dimensions, CPU engine, and effective tolerances before a check is requested.
+refined dimensions, CPU engine, and the tolerance before a check is requested.
 Segments run in one process; `--timeout` and cancellation control execution cost.
 
 `simulate --dry-run simulate.toml` validates and previews model dimensions, output
@@ -211,23 +279,36 @@ Plots and elapsed times need not match byte for byte.
 ## Grid sweeps
 
 `entanglix sweep sweep.toml` runs one static or dynamic grid as one attempt.
-Version 1 requires an adjacent `base` simulation spec and at least one axis.
-Optional `evidence_metric` names a metric in the base spec to select extrema
-and steepest-change evidence points when a refinement check is requested.
-Without it, selection uses corners and any requested diagnostics warnings.
-The base supports either computation kind; dynamic sweeps use its declared lab
-or rotating frame, drives, initial state and solver settings.
+Version 2 requires an adjacent `base` simulation spec and at least one axis.
+The base supports every computation kind; dynamic sweeps use its declared lab
+or rotating frame, drives, initial state and solver settings. Each point computes the
+base's observables and [quantities](#quantities).
 
 ```toml
-format_version = 1
+format_version = 2
 base = "simulate.toml"
-evidence_metric = "excited_population"
+store = "all"
 
 [[axes]]
 id = "frequency"
 target = "parameters.frequency"
 values = [0.2, 0.3, 0.4]
 ```
+
+Optional `store` names what each point keeps beside its quantities and expectations:
+
+| Base | `store` | Kept |
+|---|---|---|
+| Spectrum | `"quantities"` | Nothing more |
+| | `"energies"` (default) | The `levels` lowest energies |
+| | `"eigenvectors"` | Those energies, their states in the basis `result.toml` names, and, where that is a product basis, the bare product energies |
+| Dynamics | `"final"` (default) | The final state |
+| | `"all"` | Every saved state |
+
+Checks cover what is stored. Segments need `"all"` and spectral refinement needs energies;
+otherwise they are inapplicable, with the reason. With `"final"`, QuTiP keeps only the last
+state while solving; other engines return every state, and a Python quantity needs them, so
+the job drops them at the end of the point.
 
 Axis IDs and targets are unique. Values are finite and distinct, and the last
 axis varies fastest. Targets name declared scalar fields: `parameters.NAME`
@@ -247,30 +328,26 @@ built once at launch. Each point's declarations and values are checked there wit
 building it, so an unknown name, a wrong unit, an invalid value or a positive rate the
 selected engine cannot evolve refuses the sweep.
 
-An optional `[expectation]` declares `metric`, `axis`, and `direction = "increasing"`
-or `"decreasing"`. Request `declared_expectation` to check every grid line along
-that axis in numeric-value order, regardless of the declared value order. A line that
-failed points leave with one value is not compared, and its points are uncovered.
-The check uses the corrector's numerical tolerance (`1e-6` for dynamic metrics,
-`1e-5 GHz` for spectral metrics). Its failure means "declared expectation violated";
-the expectation may itself be wrong. No expectation is inferred from the model.
-
 ```sh
 entanglix sweep sweep.toml --dry-run
 entanglix sweep sweep.toml
-entanglix check research_runs/<system_id>/<run_id> integrity segments diagnostics declared_expectation
+entanglix check research_runs/<system_id>/<run_id> integrity segments diagnostics
 entanglix rerun research_runs/<system_id>/<run_id>
 ```
 
 Points use the base's selected engine and device; a sweep rerun keeps the parent's
 engine. The job builds each circuit once and sets the swept values in it; a subsystem
-whose values are unchanged is not diagonalized again. All states and
-observables, or reported spectral arrays, remain in per-point artifacts. A point
+whose values are unchanged is not diagonalized again. What the sweep stores remains in
+per-point artifacts. A point
 publishes its array archive first and then its atomic result. `read-run` shows
 completed points while the run is active or interrupted. No aggregate result
-establishes completion until the runner writes `FINISHED`. The sweep result retains
-metric grids, extrema and plot links: line plots for one varying axis, heatmaps for two,
-and point-order plots for larger grids or a single point. No scientific diagnostic runs unless requested.
+establishes completion until the runner writes `FINISHED`. The aggregate archive holds a
+grid of each quantity, of each observable's final expectation, and of each quantity's
+smallest overlap (`overlap.<name>`). The result repeats the real grids with their extrema,
+names the complex and array-valued ones in `archived_only`, and links plots: line plots for
+one varying axis, heatmaps for two, and point-order plots for larger grids or a single
+point; a complex grid is plotted by magnitude. No scientific diagnostic runs unless
+requested.
 
 Points run one at a time unless the sweep declares `workers = N`, for device `cpu`
 only. Then N processes compute points, or one per point if there are fewer, each with
@@ -293,11 +370,14 @@ readable. A file edited after its point's final digest check is detected by a la
 check or staging request. The launch result and `read-run` show `failed_count` beside
 the status. Failed points are not investigated further unless requested.
 
+An unavailable quantity is not a failed point. Its grid entry is empty in the same way, the
+point's other values stand, and `result.toml` lists it under `unavailable` with its index,
+coordinate and reason.
+
 On request, integrity and diagnostics cover every retained dynamic point, and no
 check covers a failed one. Segments
-and spectral refinement select at most eight points: corners first, metric extrema,
-the first endpoint of the steepest grid edge, and ranked truncation warnings when
-`diagnostics` is requested in the same check run. Selection and ties are deterministic
+and spectral refinement select at most eight points: corners first, then ranked
+truncation warnings when `diagnostics` is requested in the same check run. Selection and ties are deterministic
 in grid order. A failed point is never selected, and a check left without a point is
 inapplicable. Listings describe the checks once using the base; reports
 record the actual selection. Every warning is reported, and uncovered

@@ -454,7 +454,7 @@ def test_detached_script_and_sweep_replay(study, runner_repository, operation):
         grid.write_text(
             tomli_w.dumps(
                 {
-                    "format_version": 1,
+                    "format_version": 2,
                     "base": "simulate.toml",
                     "axes": [
                         {"id": "frequency", "target": "parameters.frequency", "values": [0.2, 0.3]}

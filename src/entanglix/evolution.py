@@ -40,6 +40,10 @@ class EvolutionInput:
     max_steps: int = 100_000
     carriers: dict[str, Carrier] = field(default_factory=dict)
     frame: RotatingFrame | None = None
+    # Evolve the initial ket by the Schrödinger equation; states are then kets.
+    kets: bool = False
+    # Only the last state is wanted; an engine may return every state all the same.
+    final_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -49,6 +53,7 @@ class EngineCapabilities:
     open_system: bool
     differentiable: bool
     batched: bool = False
+    kets: bool = False
 
 
 @dataclass(frozen=True)
@@ -72,7 +77,8 @@ class Integrator(Protocol):
 
 @dataclass(frozen=True)
 class NormalizedInput:
-    initial_density: np.ndarray
+    # A ket for Schrödinger evolution, otherwise a density matrix.
+    initial_state: np.ndarray
     times_ns: np.ndarray
     observables: dict[str, np.ndarray]
     drive_amplitudes_ghz: dict[str, float | np.ndarray]
@@ -93,7 +99,17 @@ class NormalizedInput:
         }
 
 
+def refuse_dissipation(rates: dict[str, float], label: str = "") -> None:
+    """Refuse positive rates, which Schrödinger evolution cannot apply."""
+    if positive := sorted(name for name, rate in rates.items() if rate > 0):
+        raise EvolutionInputError(
+            f"{label}Schrödinger evolution takes no dissipator with a positive rate: {positive}"
+        )
+
+
 def normalize_input(system: ConstructedSystem, request: EvolutionInput) -> NormalizedInput:
+    if request.kets:
+        refuse_dissipation({name: rate for name, (_, rate) in system.dissipators.items()})
     if (
         isinstance(request.max_steps, bool)
         or not isinstance(request.max_steps, Integral)
@@ -129,7 +145,12 @@ def normalize_input(system: ConstructedSystem, request: EvolutionInput) -> Norma
     if initial.shape == (dimension,):
         if not np.isclose(np.vdot(initial, initial), 1, rtol=0, atol=1e-10):
             raise EvolutionInputError("initial ket must have unit norm")
-        initial = np.outer(initial, initial.conj())
+        if not request.kets:
+            initial = np.outer(initial, initial.conj())
+    elif request.kets:
+        raise EvolutionInputError(
+            f"Schrödinger evolution starts from a ket ({dimension},), not a density matrix"
+        )
     elif initial.shape == (dimension, dimension):
         if not np.allclose(initial, initial.conj().T, rtol=0, atol=1e-10):
             raise EvolutionInputError("initial density matrix must be Hermitian")
@@ -194,10 +215,17 @@ def normalize_input(system: ConstructedSystem, request: EvolutionInput) -> Norma
     )
 
 
+def expectation(operator: np.ndarray, state: np.ndarray) -> complex:
+    """An operator's expectation in a ket or a density matrix."""
+    if state.ndim == 1:
+        return np.vdot(state, operator @ state)
+    return np.einsum("ij,ji->", operator, state)
+
+
 def expectations_from_states(
     states: tuple[np.ndarray, ...], observables: dict[str, np.ndarray]
 ) -> dict[str, np.ndarray]:
     return {
-        name: np.real_if_close(np.asarray([np.trace(operator @ state) for state in states]))
+        name: np.real_if_close(np.asarray([expectation(operator, state) for state in states]))
         for name, operator in observables.items()
     }

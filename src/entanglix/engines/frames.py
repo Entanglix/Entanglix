@@ -31,17 +31,23 @@ class PreparedDynamics:
     frame_levels_ghz: np.ndarray | None
     diagnostics: dict
 
-    def initial_density(self, request):
+    def initial_state(self, request):
+        state = request.initial_state
         if self.frame_levels_ghz is None:
-            return request.initial_density
+            return state
         phase = np.exp(2j * np.pi * request.times_ns[0] * self.frame_levels_ghz)
-        return phase[:, None] * request.initial_density * phase.conj()[None, :]
+        if state.ndim == 1:
+            return phase * state
+        return phase[:, None] * state * phase.conj()[None, :]
 
     def lab_states(self, states, times, *, xp=np):
         if self.frame_levels_ghz is None:
             return states
         phase = xp.exp(-2j * xp.pi * xp.asarray(times)[:, None] * xp.asarray(self.frame_levels_ghz))
-        return phase[:, :, None] * xp.asarray(states) * phase.conj()[:, None, :]
+        states = xp.asarray(states)
+        if states.ndim == 2:
+            return phase * states
+        return phase[:, :, None] * states * phase.conj()[:, None, :]
 
 
 def _sectors(factor, levels):

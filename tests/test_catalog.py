@@ -105,8 +105,11 @@ def simulation(root, *, f0=0.25, status="completed", parents=()):
     )
 
 
-def sweep_run(root, *, expectation=False):
-    """Two points over f0, each with a linked drive amplitude, an evolution setting."""
+def sweep_run(root, *, earlier=False):
+    """Two points over f0, each with a linked drive amplitude, an evolution setting.
+
+    An earlier run's frozen sweep is in format 1.
+    """
     root.mkdir()
     path, grid = sweep_files(root, axes=1)
     document = tomllib.loads((root / "system.toml").read_text())
@@ -119,16 +122,19 @@ def sweep_run(root, *, expectation=False):
     )
     (root / "simulate.toml").write_text(tomli_w.dumps(base))
     grid["axes"][0]["linked_values"] = {"evolution.drive_amplitudes_ghz.drive": [0.0, 0.001]}
-    if expectation:
-        grid["expectation"] = {
-            "metric": "excited_population",
-            "axis": "f0",
-            "direction": "decreasing",
-        }
     path.write_text(tomli_w.dumps(grid))
     frozen = root / "frozen"
     frozen.mkdir()
     gate = compile_sweep(path, frozen, [], ROOT)
+    if earlier:
+        document = tomllib.loads((frozen / "sweep.toml").read_text())
+        del document["store"]
+        document.update(
+            format_version=1,
+            evidence_metric="excited",
+            expectation={"metric": "excited", "axis": "f0", "direction": "decreasing"},
+        )
+        (frozen / "sweep.toml").write_text(tomli_w.dumps(document))
     output = {"output": ("output.npz", b"grid")}
     return completed(root.parent / "runs", gate, "sweep", output, kind="lindblad")
 

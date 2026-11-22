@@ -2,6 +2,8 @@
 
 The retained operator scripts used m3_evaluation.workspace and session. This
 summary reuses its record reader, scientific claim checks and runtime-usage parser.
+
+Run it from a checkout of 9957b16, whose readout client reads the records' format 1.
 """
 
 import argparse

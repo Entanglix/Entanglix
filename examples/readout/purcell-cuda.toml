@@ -1,4 +1,4 @@
-format_version = 1
+format_version = 2
 system = "system.toml"
 kind = "lindblad"
 
@@ -25,10 +25,6 @@ cutoff_steps = { cutoff = 2 }
 
 [refinement.r]
 retained_levels_step = 2
-
-[metrics.excited_population]
-kind = "endpoint_real"
-observable = "excited"
 
 [evolution.frame]
 # Dressed readout midpoint from the EJ = 15 GHz frame study; no drive is present.

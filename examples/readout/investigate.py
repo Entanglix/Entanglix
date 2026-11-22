@@ -36,6 +36,7 @@ TARGET = 0.01
 WIDTH = 0.000125
 TIGHT_WIDTH = 0.000015625
 FREQUENCIES = {12.0: 7.0017536727417085, 13.5: 7.002206406997239, 15.0: 7.002760675881172}
+SEED = (0.0, 0.001, 0.002)
 AMPLITUDE = "evolution.drive_amplitudes_ghz.readout"
 CARRIER = "evolution.carriers.readout.frequency_ghz"
 FRAMES = [f"evolution.frame.frequencies_ghz.{name}" for name in ("q", "r")]
@@ -64,7 +65,8 @@ def draft(workspace, *, runs_root, case, checkpoint, job_count=None):
         directory = workspace / name
         directory.mkdir()
         document, spec = copy.deepcopy(model), copy.deepcopy(protocol)
-        shutil.copyfile(EXAMPLE / "readout-state.npz", directory / "readout-state.npz")
+        for source in ("readout-state.npz", "quantities.py"):
+            shutil.copyfile(EXAMPLE / source, directory / source)
         if name != "rwa":
             spec["evolution"].pop("frame")
         if ej is not None:
@@ -117,7 +119,7 @@ def draft(workspace, *, runs_root, case, checkpoint, job_count=None):
         "scope": {"operations": ["simulate", "sweep", "check"], "bases": bases},
         "evidence_requirements": {
             "requirements": [
-                "Seed integrity, diagnostics and sampled decreasing expectation.",
+                "Seed integrity and diagnostics; coherence decreasing at the sampled amplitudes.",
                 "Final RWA ends: integrity, segments, diagnostics; refined lab runs: integrity.",
                 "Lab confirmation at zero and both ends; target margins exceed observed refinement changes.",
                 "No crossing: propose wider scope; failed confirmation: retain best bracket and hand off.",
@@ -183,11 +185,11 @@ class Client:
         if record["status"] != "completed":
             self.failed[key] = path
             return
-        metrics = record["result"]["metrics"]["coherence"]
+        metrics = record["result"]["metrics"]["endpoint_coherence"]
         if manifest["protocol"] == "sweep":
             self.seed_run = path
             for row, ej in enumerate(FREQUENCIES):
-                for column, amplitude in enumerate((0.0, 0.001, 0.002)):
+                for column, amplitude in enumerate(SEED):
                     self.samples[ej, amplitude, "rwa"] = {
                         "amplitude_ghz": amplitude,
                         "coherence": metrics[row][column],
@@ -307,7 +309,17 @@ class Client:
                 )
             )
             self.completed(job)
-        self.checked(self.seed_run, ("integrity", "diagnostics", "declared_expectation"))
+        # A completed sweep can lack a point, and the trend needs all nine.
+        seed = [self.samples[ej, amplitude, "rwa"] for ej in FREQUENCIES for amplitude in SEED]
+        if missing := [item["point_index"] for item in seed if item["coherence"] is None]:
+            raise RuntimeError(
+                f"Seed sweep has no endpoint_coherence at points {missing}: {self.seed_run}"
+            )
+        self.checked(self.seed_run, ("integrity", "diagnostics"))
+        for ej in FREQUENCIES:
+            line = [self.samples[ej, amplitude, "rwa"]["coherence"] for amplitude in SEED]
+            if line != sorted(line, reverse=True):
+                raise RuntimeError(f"Coherence does not decrease along the seed at EJ={ej}: {line}")
 
     def solve(self, ej, amplitude, profile, parent):
         if (ej, amplitude, profile) not in self.samples:
@@ -414,7 +426,7 @@ class Client:
         brackets = {}
         for ej in FREQUENCIES:
             baseline = self.samples[ej, 0.0, "rwa"]["coherence"]
-            samples = [self.samples[ej, a, "rwa"] for a in (0.0, 0.001, 0.002)]
+            samples = [self.samples[ej, a, "rwa"] for a in SEED]
             interval = next(
                 (
                     (a, b)

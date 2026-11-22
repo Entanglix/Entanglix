@@ -582,6 +582,7 @@ def load_control(
         drive_factors={},
         provenance={**closed.provenance, "control": prepared.diagnostics},
         scqubits_space=None,
+        product_basis=None,
     )
     goal = spec.goal.model_dump(exclude_none=True)
     if spec.goal.matrix is not None:

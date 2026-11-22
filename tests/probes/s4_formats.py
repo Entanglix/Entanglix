@@ -17,6 +17,8 @@ locks. The probe records:
 
 TMPDIR=/var/tmp/claude-84 OPENBLAS_NUM_THREADS=1 .venv-mcp/bin/python tests/probes/s4_formats.py \
   --runs research_runs --output tests/probes/s4_formats_results.json
+
+Run it from a checkout of 9957b16: it reads runs recorded in simulation and sweep format 1.
 """
 
 import argparse

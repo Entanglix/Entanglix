@@ -1,4 +1,4 @@
-format_version = 1
+format_version = 2
 system = "system.toml"
 kind = "lindblad"
 
@@ -39,6 +39,7 @@ cutoff_steps = { cutoff = 2 }
 [refinement.r]
 retained_levels_step = 2
 
-[metrics.coherence]
-kind = "endpoint_coherence"
-observable = "coherence"
+[quantities.endpoint_coherence]
+kind = "python"
+file = "quantities.py"
+function = "endpoint_coherence"

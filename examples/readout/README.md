@@ -31,13 +31,13 @@ values, using at least the lowest five energies. It ranges from approximately
 
 ## Readout and Purcell cases
 
-Readout starts in `(|0⟩ + |1⟩)/√2` with an empty resonator. The metric is normalized
+Readout starts in `(|0⟩ + |1⟩)/√2` with an empty resonator. The quantity is normalized
 endpoint coherence `C(T) = 2|ρq,01(T)|`, where `ρq = Tr_resonator ρ` and `C(0) = 1`.
 It is a coherence proxy, not a fitted pure-dephasing rate: relaxation and coherent
 mixing can also affect it. The zero-drive row supplies the undriven baseline. Use a
 100 ns window, 1 ns output spacing, and the 3 × 3 grid of the listed `EJ` values
 and drive amplitudes `A = 0, 0.001, 0.002 GHz`. At fixed `EJ`, decreasing coherence
-with increasing nonnegative amplitude is the candidate monotonicity check for this
+with increasing nonnegative amplitude is expected on this
 grid and window; no monotonicity across `EJ` or outside this region is assumed.
 
 Doubling the amplitude from `0.001` to `0.002 GHz` increases the endpoint coherence
@@ -68,7 +68,7 @@ The common frame frequency `7.002760675881172 GHz` is the dressed readout midpoi
 at `EJ = 15 GHz` from the frame study. With no drive, the RWA depends on excitation
 conservation rather than this particular frequency. Both protocols use the same
 model, initial state, 1600 ns window, and refinement to 6 × 8 retained levels.
-Request `integrity`, `segments`, or `diagnostics` after completion; segment tolerances default to `1e-6` and do not bound the RWA error.
+Request `integrity`, `segments`, or `diagnostics` after completion; segments do not bound the RWA error.
 
 ```sh
 export ENTANGLIX_RUNNER_EXTRAS=cuquantum,differentiable-cuda12
@@ -183,8 +183,8 @@ sampled points, with endpoint error `8.89e-5` at the additional low-drive point;
 they are not segment tolerances or a built-in RWA accuracy check.
 It additionally covers `EJ = 12, A = 0.001 GHz`; the other intermediate-drive
 points remain unreferenced, so this is not an accepted bound across the whole grid.
-These differences are far above the `1e-6` default segment tolerance, which applies
-only to local comparisons in the run's own frame.
+These differences are outside what segments test, which is local agreement in the
+run's own frame.
 
 Two endpoints with absolute error bound `5e-4` give a conservative `1e-3` uncertainty
 on their difference. The measured adjacent endpoint decreases are:
@@ -217,7 +217,9 @@ accuracy for an untested run.
 [dephasing.toml](dephasing.toml) runs the declared 3 × 3 `EJ`/amplitude grid through
 [readout.toml](readout.toml), with its complex initial state in
 [readout-state.npz](readout-state.npz). It uses the 100 ns rotating-wave computation
-and the endpoint metric `C(T) = 2|ρq,01(T)|`. The carrier and both frame frequencies
+and reports `C(T) = 2|ρq,01(T)|` as `endpoint_coherence`, a function in
+[quantities.py](quantities.py) frozen with the run. It stores every state, which segments
+need. The carrier and both frame frequencies
 are paired explicitly with `EJ` in the sweep: `7.0017536727417085`,
 `7.002206406997239`, and `7.002760675881172 GHz`. These are the current model's
 four-label dressed midpoints and stay fixed during truncation refinement.
@@ -229,42 +231,35 @@ export ENTANGLIX_RUNNER_EXTRAS=cuquantum,differentiable-cuda12
 uv run --locked --exact entanglix sweep examples/readout/dephasing.toml --dry-run
 uv run --locked --exact entanglix sweep examples/readout/dephasing.toml
 uv run --locked --exact entanglix read-run research_runs/readout/<run_id>
-uv run --locked --exact entanglix check research_runs/readout/<run_id> integrity segments diagnostics declared_expectation
+uv run --locked --exact entanglix check research_runs/readout/<run_id> integrity segments diagnostics
 uv run --locked --exact entanglix rerun research_runs/readout/<run_id>
 ```
 
-For CPU dynamics, copy `system.toml`, `readout.toml`, `readout-state.npz` and
-`dephasing.toml` beside each other and change `[needs].device` in `readout.toml`
+For CPU dynamics, copy `system.toml`, `readout.toml`, `readout-state.npz`, `quantities.py`
+and `dephasing.toml` beside each other and change `[needs].device` in `readout.toml`
 to `"cpu"`. Omitting the frame gives a lab-frame sweep; preserve the paired carrier
-frequencies and explicitly compare the resulting metrics when frame accuracy matters.
+frequencies and explicitly compare the resulting values when frame accuracy matters.
 Local segments do not check the rotating-wave approximation. The earlier frame study's
 low-drive resolution limits still apply.
 
 The static companion [dispersive.toml](dispersive.toml) uses
-[spectrum.toml](spectrum.toml) to report `χ` over `EJ`, with five reported energies
-and four uniquely assigned dressed labels. It requires CPU and has no dynamics:
+[spectrum.toml](spectrum.toml) to report `χ` over `EJ` as a requested quantity, with five
+stored energies and the smallest overlap of the four labelled states. It requires CPU and
+has no dynamics:
 
 ```sh
 uv run --locked --exact entanglix sweep examples/readout/dispersive.toml
 uv run --locked --exact entanglix check research_runs/readout/<run_id> spectral_refinement
 ```
 
-Each point retains its states/observables or spectral arrays, solver settings, and
-metrics. Aggregate line/heatmap plots and extrema help choose a finer region. To
+Each point retains its states and expectations or its energies, its quantities and its
+solver settings. Aggregate line/heatmap plots and extrema help choose a finer region. To
 refine the grid, copy the files, retain `EJ = 13.5`, reduce every `linked_values`
 list to its matching frequency, and set amplitudes to `[0.001, 0.0015, 0.002]`.
 Launch the new sweep with `--parent-run <earlier_run_id>`. A replay instead recomputes
 the unchanged frozen grid, including points completed before interruption.
 
-The [acceptance probe](../../tests/probes/m2_sweep.py) retains CPU/CUDA grid replay,
-requested checks, a static companion and a linked narrower CPU grid. Its
-[CPU summary](../../tests/probes/m2_sweep_cpu.json) and
-[CUDA summary](../../tests/probes/m2_sweep_cuda.json) record results and per-point
-coverage. CUDA demonstrates the execution path and carries no performance claim. Passing
-segments applies only to selected points and sampled local windows; no run-level
-verdict, whole-window error bound, or RWA certification is produced.
-
-The retained CPU endpoint grid is:
+The endpoint grid on CPU is:
 
 | `EJ` (GHz) | `A = 0 GHz` | `A = 0.001 GHz` | `A = 0.002 GHz` |
 |---|---:|---:|---:|
@@ -272,14 +267,22 @@ The retained CPU endpoint grid is:
 | 13.5 | 0.995635 | 0.991608 | 0.983839 |
 | 15 | 0.993890 | 0.988401 | 0.976614 |
 
-CUDA endpoints agree within `4.82e-8` at these points, comparing two engines on
-the same RWA declaration. All requested checks pass; local segments sample points
-`0, 2, 6, 7, 8` with three 2 ns windows each, and integrity, diagnostics and the
-declared expectation cover all nine points. CPU replay is numerically identical,
-and CUDA replay differs by less than `1e-7`. This same RWA sweep took about 5 s on
-CPU and 8 min on CUDA, excluding validation and checks; the timings describe this
-small fixture, not a general crossover. The static companion's requested spectral
-refinement passes.
+Its requested checks pass: local segments sample the four grid corners with three 2 ns
+windows each, where the refined model differs by at most `4.1e-5` in trace distance, and
+integrity and diagnostics cover all nine points. CPU replay gives the same values, and the
+static companion's requested spectral refinement passes. Passing segments applies only to
+selected points and sampled local windows; no run-level verdict, whole-window error bound,
+or RWA certification is produced.
+
+The [acceptance probe](../../tests/probes/m2_sweep.py) runs CPU/CUDA grid replay,
+requested checks, a static companion and a linked narrower CPU grid. Its retained
+[CPU summary](../../tests/probes/m2_sweep_cpu.json) and
+[CUDA summary](../../tests/probes/m2_sweep_cuda.json) were recorded in sweep format 1, whose
+checks chose other evidence points and included a declared expectation. In them the same
+grid's CUDA endpoints agree with CPU within `4.82e-8`, comparing two engines on one RWA
+declaration, and CUDA replay differs by less than `1e-7`. The sweep took about 5 s on CPU
+and 8 min on CUDA, excluding validation and checks; the timings describe this small fixture,
+not a general crossover, and CUDA carries no performance claim.
 
 ## Threshold characterization
 
@@ -291,7 +294,7 @@ model; coherence alone does not establish readout quality or an optimal setting.
 The [scripted client](investigate.py) runs this question as a human-started CPU
 investigation with scoped admission, assessments, and a retained report. The
 [retained probe](../../tests/probes/m3_readout.py) ran the plan on CPU with the
-existing `sweep`, `simulate`, and `check` operations, and its
+existing `sweep`, `simulate`, and `check` operations, in sweep format 1, and its
 [results](../../tests/probes/m3_readout_results.json) name every run.
 
 - **Fixed:** the model, initial state, 100 ns window, and tolerances above, and
@@ -306,8 +309,9 @@ existing `sweep`, `simulate`, and `check` operations, and its
 - **Claim rule:** a bracket is confirmed when the refined lab-frame loss is below the
   target at the lower end and above it at the upper end, each by more than the
   observed change between the two lab-frame runs.
-- **Requested checks:** integrity, diagnostics, and the declared expectation on the
-  seed sweep; integrity, segments, and diagnostics at the rotating-frame bracket ends;
+- **Requested checks:** integrity and diagnostics on the seed sweep, whose coherence also
+  decreases along the sampled amplitudes; integrity, segments, and diagnostics at the
+  rotating-frame bracket ends;
   integrity on the refined lab-frame runs. All checks with pass/fail outcomes passed;
   diagnostics were recorded.
 
@@ -329,7 +333,7 @@ job time.
 The stated limits are:
 
 - Coherence is assumed to decrease with amplitude at fixed `EJ`, which gives one
-  crossing per line. The declared expectation checks this at sampled amplitudes only.
+  crossing per line. The client checks this at sampled amplitudes only.
 - The bracket width describes the rotating-frame crossing. Lab-frame confirmation is
   reported separately.
 - The change between the two lab-frame runs is observed convergence evidence, not an
@@ -380,7 +384,7 @@ their role in this procedure, recorded in the evidence requirements. Integrity i
 also a standing request on every refined lab base. Intermediate rotating-frame
 points and coarse lab runs are retained without additional checks; findings list
 relevant checks not run. Loss differences and brackets are client interpretations,
-not trusted metrics: reports retain baseline and endpoint values with source IDs.
+not quantities of a run: reports retain baseline and endpoint values with source IDs.
 
 The retained [normal](../../tests/probes/m3_investigation_normal.json) and
 [early-stop](../../tests/probes/m3_investigation_early_stop.json) runs, with the

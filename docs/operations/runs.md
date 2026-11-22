@@ -92,7 +92,7 @@ Each launch and `components add gpu` synchronize the locked dependencies and kee
 
 Simulations appear as `protocol = "simulate"`. A simulation's `spec/` contains `system.toml`, `simulate.toml`, its compiled `plan.toml`, referenced model files, and numeric inputs. The manifest records the computation kind, plan digest, selected engine, environment, and code provenance. The plan digest covers normalized content and model/numeric input digests; separate `spec_sha256` entries preserve raw-file integrity. The plan format is internal and is not a public authoring interface.
 
-The result records the actual engine, method, dimensions, device, and solver diagnostics. `artifacts/output.npz` holds `states`, `times_ns`, and `observable.<name>` arrays for dynamics, or `energies_ghz` for spectra; its digest is checked before completion. Computation completion describes execution only; checks run separately on request.
+The result (`record_version = 2`) records the actual engine, method, dimensions, device, solver diagnostics, the basis of a labelled spectrum, and any `unavailable` quantities. `artifacts/output.npz` holds `states`, `times_ns`, and `observable.<name>` arrays for dynamics, or `energies_ghz` for spectra, and `quantity.<name>` with its `overlap.<name>` where it rests on labels; its digest is checked before completion. Computation completion describes execution only; checks run separately on request.
 
 CPU dynamiqs jobs need the `differentiable` extra in the runner extras set; an extra installed only in the development environment does not reach jobs, and CPU jobs need no CUDA extra.
 
@@ -100,13 +100,14 @@ Sweeps appear as `protocol = "sweep"`. Their frozen inputs include the base prot
 `sweep.toml`, an internal sweep manifest, and each point's effective model/plan
 under `spec/points/<index>/`. Point indices follow grid order with the last axis
 varying fastest. `artifacts/points/<index>/` contains `output.npz` and an atomic
-`result.toml` with its plan digest, metrics, dimensions, engine, solver and diagnostics.
+`result.toml` (`record_version = 2`) with its plan digest, metrics, unavailable quantities,
+dimensions, engine, solver and diagnostics. The archive holds what the sweep's `store` names.
 A point result is published only after its archive is complete. A failed point's
 directory holds `failure.toml` instead, with its coordinate, plan digest and error.
 `read_run.sweep_progress` shows completed points, archive errors and failed points even
-after interruption. The final `artifacts/output.npz` contains the metric grids; aggregate
-`result.toml` (`record_version = 2`) lists `failed_points` and links point artifacts and
-metric plots. The [protocol reference](protocols.md#grid-sweeps) describes sweep
+after interruption. The final `artifacts/output.npz` contains the grids; aggregate
+`result.toml` (`record_version = 2`) lists `failed_points` and `unavailable` quantities and
+links point artifacts and plots. The [protocol reference](protocols.md#grid-sweeps) describes sweep
 checks, coverage and full-grid replay.
 
 ## Corrector policy and verification records
@@ -216,7 +217,7 @@ Runner records are published once and made read-only. Jobs own `result.toml` and
 | `runner/reconciled.toml` | `record_version`, UTC `observed_at`, `last_observed_state`, and `usage.uncertain = true`. When a start record exists, includes its `started_at`, `process_group`, and `gpu_devices`; otherwise these fields are absent. Unknown usage is not replaced with zero |
 | `result.toml` | A protocol-specific TOML table containing metrics, actual engine/solver information, and artifact references with digests. Trusted check outcomes come only from linked verification results, which carry the bound per-check report |
 
-**Versions and compatibility.** A new release reads supported earlier versions of the records and inputs that earlier releases wrote. Every version written so far is supported, and a version leaves support only with a release-note entry. Reading means inspecting a record's retained contents; compiling, reusing, replaying or checking an earlier run is not promised. Historical records are never rewritten. Protocol results, sweep point results, the calibration assignment, launch attempts and abort requests carry no `record_version` and are version 1; their first incompatible revision carries the field. Records that carry `record_version` keep requiring it.
+**Versions and compatibility.** A new release reads supported earlier versions of the records and inputs that earlier releases wrote. Every version written so far is supported, and a version leaves support only with a release-note entry. Reading means inspecting a record's retained contents; compiling, reusing, replaying or checking an earlier run is not promised. Historical records are never rewritten. Protocol results, sweep point results, the calibration assignment, launch attempts and abort requests that carry no `record_version` are version 1; their first incompatible revision carries the field, as `record_version = 2` does for simulations, sweeps and sweep points. Simulation, sweep and plan specs and the sweep manifest are at `format_version = 2`; a run that froze version 1 can be read, and its devices staged, but it is not checked or rerun. Records that carry `record_version` keep requiring it.
 
 `run.toml` is the first published file, and inputs are frozen before computation starts. Input names, missing inputs, duplicates and file/directory conflicts are checked before the attempt directory exists. For handled preparation failures: one before `run.toml` is published removes the directory, because no run was admitted; one after publication records `FINISHED` with `failed/64` and zero job usage, and the error names the attempt path. If storage prevents that write, the attempt stays incomplete and can be reconciled without a start record.
 

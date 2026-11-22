@@ -58,7 +58,7 @@ def protocol_files(root, *, kind="lindblad", device="cpu"):
     }
     (root / "system.toml").write_text(tomli_w.dumps(document))
     spec = {
-        "format_version": 1,
+        "format_version": 2,
         "system": "system.toml",
         "kind": kind,
         "needs": {"device": device},
@@ -75,7 +75,6 @@ def protocol_files(root, *, kind="lindblad", device="cpu"):
                 "excited": {"kind": "population", "subsystem": "r", "level": 1},
             },
         }
-        spec["metrics"] = {"excited_population": {"kind": "endpoint_real", "observable": "excited"}}
     path = root / "simulate.toml"
     path.write_text(tomli_w.dumps(spec))
     return path, spec
@@ -163,11 +162,10 @@ def test_replay_reports_changed_code_and_environment(tmp_path, runner_repository
     [
         "basis",
         "path",
-        "metric",
+        "quantity",
         "segment_zero",
         "segment_infinite",
-        "segment_name",
-        "metric_tolerance",
+        "earlier_format",
         "gpu_uuid",
         "timeout",
         "parameter",
@@ -179,16 +177,14 @@ def test_invalid_protocol_rejects_before_admission(tmp_path, bad, runner_reposit
         spec["evolution"]["initial_state"] = [3, 0]
     elif bad == "path":
         spec["system"] = "../system.toml"
-    elif bad == "metric":
-        spec["metrics"]["excited_population"]["kind"] = "fidelity"
+    elif bad == "quantity":
+        spec["quantities"] = {"fidelity": {"kind": "fidelity"}}
     elif bad == "segment_zero":
-        spec["segment_tolerances"] = {"excited": 0}
+        spec["segment_tolerance"] = 0
     elif bad == "segment_infinite":
-        spec["segment_tolerances"] = {"excited": float("inf")}
-    elif bad == "segment_name":
-        spec["segment_tolerances"] = {"unknown": 0.001}
-    elif bad == "metric_tolerance":
-        spec["metrics"]["excited_population"]["segment_tolerance"] = -0.001
+        spec["segment_tolerance"] = float("inf")
+    elif bad == "earlier_format":
+        spec["format_version"] = 1
     elif bad == "gpu_uuid":
         spec["needs"]["gpu_uuid"] = "GPU-machine-specific"
     elif bad == "timeout":
@@ -199,15 +195,9 @@ def test_invalid_protocol_rejects_before_admission(tmp_path, bad, runner_reposit
     with pytest.raises(ValueError) as error:
         simulate(path, runs_root=tmp_path / "runs", repository=runner_repository)
     if bad.startswith("segment_"):
-        expected = (
-            "segment_tolerances must name declared observables"
-            if bad == "segment_name"
-            else "segment_tolerances must be finite and positive"
-        )
-        assert expected in str(error.value)
-    elif bad == "metric_tolerance":
         assert "segment_tolerance" in str(error.value)
-        assert "greater than 0" in str(error.value)
+    elif bad == "earlier_format":
+        assert "format_version" in str(error.value)
     assert not (tmp_path / "runs").exists()
 
 
@@ -228,13 +218,11 @@ def test_dynamiqs_simulation_verifies_metrics_and_replays(tmp_path, differentiab
     run = Path(first["path"])
     record = read_run(run)
     assert record["verification"] == []
-    assert record["result"]["metrics"]["excited_population"] == pytest.approx(
-        np.exp(-0.1), abs=1e-9
-    )
+    assert record["result"]["metrics"]["excited"] == pytest.approx(np.exp(-0.1), abs=1e-9)
     replay = rerun(run, repository=differentiable_repository)
     assert read_run(Path(replay["path"]))["verification"] == []
     result = record["result"]
-    result["metrics"]["excited_population"] = 1.0
+    result["metrics"]["excited"] = 1.0
     publish_toml(run / "result.toml", result, replace=True)
     checking = check_run(run, ("integrity",), repository=differentiable_repository)
     assert read_run(Path(checking["path"]))["result"]["report"]["checks"][0]["outcome"] == "fail"
@@ -247,15 +235,14 @@ def test_dynamiqs_simulation_verifies_metrics_and_replays(tmp_path, differentiab
         rerun(run, repository=differentiable_repository)
 
 
-@pytest.mark.parametrize("metric_bound", [None, 5e-4])
-def test_dynamiqs_segment_tolerances_do_not_relax_physicality(
-    tmp_path, differentiable_repository, metric_bound
+@pytest.mark.parametrize("bound", [None, 0.003])
+def test_dynamiqs_segment_tolerance_does_not_relax_physicality(
+    tmp_path, differentiable_repository, bound
 ):
     path, spec = protocol_files(tmp_path)
     spec["evolution"]["frame"] = {"frequencies_ghz": {"r": 0.2}, "rwa": True}
-    spec["segment_tolerances"] = {"excited": 0.003}
-    if metric_bound:
-        spec["metrics"]["excited_population"]["segment_tolerance"] = metric_bound
+    if bound:
+        spec["segment_tolerance"] = bound
     path.write_text(tomli_w.dumps(spec))
     job = simulate(path, runs_root=tmp_path / "runs", repository=differentiable_repository)
     checking = check_run(
@@ -263,9 +250,9 @@ def test_dynamiqs_segment_tolerances_do_not_relax_physicality(
     )
     report = read_run(Path(checking["path"]))["result"]["report"]
     checks = report["checks"][1]["segments"][0]["checks"]
-    assert any(item["name"] == "observable" and item.get("tolerance") == 0.003 for item in checks)
-    endpoint = next(item for item in checks if item["name"] == "metric")
-    assert endpoint["tolerance"] == pytest.approx(metric_bound or 1e-6)
+    limits = {item["name"]: item["tolerance"] for item in checks}
+    assert limits["trace_distance"] == pytest.approx(bound or 1e-4)
+    assert limits["trace"] == 1e-8
     assert report["checks"][0]["checks"][0]["tolerance"] == 1e-8
 
 

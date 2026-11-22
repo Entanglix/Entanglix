@@ -15,6 +15,7 @@ import tomli_w
 from pydantic import Field, model_validator
 
 from entanglix.engines.selection import EngineSelectionError, evolves_open_systems
+from entanglix.evolution import refuse_dissipation
 from entanglix.models import StrictModel, SystemLoader, check_values
 from entanglix.protocols import override_parameters, target_fields
 from entanglix.protocols.plans import LoadedPlan, load_plan, read_plan
@@ -46,20 +47,21 @@ class Axis(StrictModel):
         return self
 
 
-class Expectation(StrictModel):
-    metric: str
-    axis: str
-    direction: Literal["increasing", "decreasing"]
+# What each point keeps; the default comes first. Quantities and expectations are always kept.
+STORES = {
+    "spectrum": ("energies", "quantities", "eigenvectors"),
+    "lindblad": ("final", "all"),
+    "schrodinger": ("final", "all"),
+}
 
 
 class SweepSpec(StrictModel):
-    format_version: Literal[1]
+    format_version: Literal[2]
     base: str
     axes: list[Axis] = Field(min_length=1)
-    evidence_metric: str | None = None
-    expectation: Expectation | None = None
+    store: Literal["quantities", "energies", "eigenvectors", "final", "all"] | None = None
     timeout_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
-    # Processes that compute points; omitted, one. Earlier sweeps keep their digests.
+    # Processes that compute points; omitted, one.
     workers: int | None = Field(default=None, strict=True, gt=0)
 
     @property
@@ -79,8 +81,6 @@ class SweepSpec(StrictModel):
         targets = [target for axis in self.axes for target in [axis.target, *axis.linked_values]]
         if len(set(targets)) != len(targets):
             raise ValueError("each sweep target belongs to exactly one axis")
-        if self.expectation and self.expectation.axis not in {axis.id for axis in self.axes}:
-            raise ValueError("expectation must name a sweep axis")
         return self
 
 
@@ -149,6 +149,10 @@ class LoadedSweep:
     def workers(self):
         return min(self.definition.workers or 1, len(self.points))
 
+    @property
+    def store(self):
+        return self.definition.store
+
 
 def load_sweep(root, *, base=None):
     """Check every frozen point's identity; points are built one at a time.
@@ -209,10 +213,11 @@ def compile_sweep(
     if (spec.workers or 1) > 1 and gate["device"] == "cuda":
         raise ValueError("more than one worker requires device cpu; CUDA points run one at a time")
     base = _load_record(directory / "simulate.toml")
-    if (spec.evidence_metric is not None and spec.evidence_metric not in base["metrics"]) or (
-        spec.expectation and spec.expectation.metric not in base["metrics"]
-    ):
-        raise ValueError("evidence_metric and expectation must name declared metrics")
+    stores = STORES[gate["kind"]]
+    if spec.store not in {None, *stores}:
+        raise ValueError(f"a {gate['kind']} sweep stores one of {list(stores)}, not {spec.store}")
+    if spec.store == "quantities" and not loaded_base.definition.quantities:
+        raise ValueError('store = "quantities" needs at least one quantity in the base')
     # A parameter axis must be declared in both the system and the base overrides.
     for axis in spec.axes:
         for target in [axis.target, *axis.linked_values]:
@@ -247,6 +252,8 @@ def compile_sweep(
         for name, data in files.items():
             (target / name).write_bytes(data)
         rates = check_values(target / "system.toml")
+        if gate["kind"] == "schrodinger":
+            refuse_dissipation(rates, f"point {index}: ")
         if not open_systems and any(rate > 0 for rate in rates.values()):
             raise EngineSelectionError(
                 f"point {index}: engine {gate['engine']} does not support open-system evolution; "
@@ -255,12 +262,12 @@ def compile_sweep(
         digest = read_plan(target / "system.toml", target / "plan.toml").digest
         points.append({"index": index, "coordinate": list(coordinate), "plan_sha256": digest})
     canonical = spec.model_dump(exclude_none=True)
-    canonical["base"] = "simulate.toml"
+    canonical.update(base="simulate.toml", store=spec.store or stores[0])
     (directory / "sweep.toml").write_text(tomli_w.dumps(canonical))
     (directory / "sweep-manifest.toml").write_text(
         tomli_w.dumps(
             {
-                "format_version": 1,
+                "format_version": 2,
                 "kind": gate["kind"],
                 "shape": shape,
                 "base_inputs": list(gate["inputs"]),

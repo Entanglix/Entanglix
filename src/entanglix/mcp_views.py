@@ -56,7 +56,11 @@ def run_view(record):
     if "sweep_progress" in record:
         summary["sweep_progress"] = dict(record["sweep_progress"])
         summary["sweep_progress"]["completed_points"] = [
-            {key: value for key, value in point.items() if key in {"index", "values", "error"}}
+            {
+                key: value
+                for key, value in point.items()
+                if key in {"index", "coordinate", "values", "unavailable", "error"}
+            }
             | {
                 "metrics": metrics_view(point.get("metrics", {})),
             }

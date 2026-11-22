@@ -123,6 +123,7 @@ def select_engine(
             "open_system": capabilities.open_system,
             "differentiable": False,
             "batched": False,
+            "kets": getattr(capabilities, "kets", False),
         }
     unmet = []
     if device is not None and name != "dynamiqs" and row["device_kind"] != device:
@@ -131,6 +132,8 @@ def select_engine(
         unmet.append("gradients")
     if batched and not row["batched"]:
         unmet.append("batching")
+    if request.kets and not row["kets"]:
+        unmet.append("Schrödinger evolution")
     if any(rate > 0 for _, rate in system.dissipators.values()) and not row["open_system"]:
         unmet.append("open-system evolution")
     if unmet:

@@ -154,6 +154,28 @@ def test_new_session_recovers_seed_and_checked_evidence(tmp_path, runner_reposit
         process.communicate()
 
 
+def test_a_seed_with_a_missing_point_is_named_and_not_used(tmp_path, monkeypatch):
+    workspace = tmp_path / "client"
+    draft(workspace, runs_root=tmp_path / "runs", case="normal", checkpoint=10)
+    client = Client(workspace)
+    # A completed sweep's reply gives a failed or unavailable point as null.
+    grid = [[0.99, None, 0.97], [0.98, 0.97, 0.96], [0.97, 0.96, None]]
+    record = {
+        "status": "completed",
+        "manifest": {
+            "protocol": "sweep",
+            "investigation_base": "rwa",
+            "launch": {"varied_values": {}},
+        },
+        "result": {"metrics": {"endpoint_coherence": grid}},
+    }
+    run = tmp_path / "runs/readout/rseed"
+    client.remember(run, record)
+    monkeypatch.setattr(client, "checked", lambda *args: pytest.fail("checked an incomplete seed"))
+    with pytest.raises(RuntimeError, match=r"no endpoint_coherence at points \[1, 8\]: .*rseed"):
+        client.seed()
+
+
 @pytest.mark.parametrize("no_crossing_ej", [12.0, 15.0, None])
 def test_policy_confirms_normal_results_before_precision_handoff(
     monkeypatch, tmp_path, no_crossing_ej

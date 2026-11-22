@@ -401,11 +401,13 @@ def test_investigation_status_keeps_effective_terms_in_full(study):
 def test_sweep_summary_keeps_errors_without_inventing_status():
     record = {
         "sweep_progress": {
-            "completed_points": [{"index": 0, "values": {"x": 1}, "error": "solver failed"}]
+            "completed_points": [
+                {"index": 1, "coordinate": [0, 1], "values": {"x": 1}, "error": "solver failed"}
+            ]
         }
     }
     point = run_view(record)["sweep_progress"]["completed_points"][0]
-    assert point["error"] == "solver failed"
+    assert point["error"] == "solver failed" and point["coordinate"] == [0, 1]
     assert "status" not in point
 
 
@@ -728,7 +730,7 @@ def test_job_tools_record_parent_lineage_as_the_cli(study, runner_repository, tm
     grid.write_text(
         tomli_w.dumps(
             {
-                "format_version": 1,
+                "format_version": 2,
                 "base": "simulate.toml",
                 "axes": [{"id": "frequency", "target": "parameters.frequency", "values": [0.2]}],
             }

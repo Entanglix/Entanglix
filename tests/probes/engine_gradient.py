@@ -173,7 +173,7 @@ def probe_scan(system, request, amplitudes, drive, method, gradient):
 
     normalized = normalize_input(system, request)
     prepared = prepare_dynamics(system, normalized)
-    state = jnp.asarray(prepared.initial_density(normalized))
+    state = jnp.asarray(prepared.initial_state(normalized))
     base = system.hamiltonian_ghz if request.frame is None else matrix(prepared.hamiltonian)
     h0 = dq.asqarray(2 * np.pi * base, dims=system.dimensions)
     operator = dq.asqarray(2 * np.pi * matrix(prepared.drives[drive]), dims=system.dimensions)
@@ -263,7 +263,7 @@ def references(system, request, controls, drive, coordinates):
                 .states
             )
         else:
-            state = prepared.initial_density(normalized)
+            state = prepared.initial_state(normalized)
             base = 2 * np.pi * matrix(prepared.hamiltonian)
             operator = 2 * np.pi * matrix(prepared.drives[drive])
             collapse = [matrix(t) for t in prepared.collapse]

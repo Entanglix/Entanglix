@@ -11,11 +11,18 @@ from pathlib import Path
 
 import numpy as np
 
-from entanglix.corrector.metrics import metric_values
 from entanglix.engines.selection import EngineSelectionError
 from entanglix.models import SystemLoader
-from entanglix.protocols._plan_job import compute
+from entanglix.protocols._plan_job import compute, point_values
 from entanglix.protocols.sweep import Points, load_sweep
+from entanglix.quantities import (
+    archived_only,
+    assemble_grids,
+    metric_name,
+    metrics_of,
+    named_basis,
+    number_grids,
+)
 from entanglix.runner import _digest, _load_record, failure_message, publish_toml
 
 # BLAS and OpenMP libraries read these; JAX can create further threads of its own.
@@ -44,16 +51,18 @@ def draw_metric(axes, grid_axes, values, name):
         axes.set(xlabel="Point index (last axis varies fastest)", ylabel=name)
 
 
-def compute_point(points, run, entry, frozen):
-    """Compute and publish one point; returns its index, metrics or error, and files."""
+def compute_point(points, run, store, entry, frozen):
+    """Compute and publish one point; returns its index, values, what it lacks, and files."""
     index = entry["index"]
     target = run / "artifacts/points" / f"{index:06d}"
     target.mkdir(parents=True)
-    error = metrics = None
+    error = values = None
+    unavailable = []
     try:
         point = points[index]
-        arrays, details = compute(point)
-        metrics = metric_values(point.definition.metrics, arrays)
+        arrays, details = compute(point, store)
+        values = point_values(point, arrays)
+        unavailable = details["unavailable"]
     except EngineSelectionError:
         raise
     except Exception as exc:
@@ -82,10 +91,12 @@ def compute_point(points, run, entry, frozen):
         output = target / "output.npz"
         temporary.replace(output)
         record = {
+            "record_version": 2,
             "index": index,
             "coordinate": entry["coordinate"],
             "plan_sha256": point.digest,
-            "metrics": metrics,
+            "metrics": metrics_of(values),
+            "archived_only": archived_only(values),
             "dimensions": list(point.system.dimensions),
             "device": point.definition.device,
             "output_sha256": _digest(output.read_bytes()),
@@ -99,7 +110,7 @@ def compute_point(points, run, entry, frozen):
         }
         for name in files
     }
-    return index, metrics, error, artifacts
+    return index, values, unavailable, error, artifacts
 
 
 def start_worker(root, entries, varied):
@@ -152,6 +163,17 @@ def computed(loaded, tasks):
         ) from exc
 
 
+def extremes(values):
+    if np.isnan(values).all():
+        return {}
+    return {
+        "minimum": float(np.nanmin(values)),
+        "maximum": float(np.nanmax(values)),
+        "minimum_point": int(np.nanargmin(values)),
+        "maximum_point": int(np.nanargmax(values)),
+    }
+
+
 def execute(path):
     run = Path(os.environ["ENTANGLIX_RUN_DIR"])
     loaded = load_sweep(path.parent)
@@ -162,42 +184,53 @@ def execute(path):
     for name, digest in manifest["spec_sha256"].items():
         frozen.setdefault(str(Path(name).parent), {})[name] = digest
     entries = loaded.manifest["points"]
-    tasks = [(run, entry, frozen[f"points/{index:06d}"]) for index, entry in enumerate(entries)]
-    artifacts, rows, completed, failed = {}, [], [], []
+    tasks = [
+        (run, loaded.store, entry, frozen[f"points/{index:06d}"])
+        for index, entry in enumerate(entries)
+    ]
+    artifacts, rows, failed, unavailable = {}, {}, [], []
     count = len(entries)
-    for index, metrics, error, files in computed(loaded, tasks):
+    for index, values, missing, error, files in computed(loaded, tasks):
         artifacts.update(files)
+        coordinate = entries[index]["coordinate"]
         if error is not None:
-            coordinate = entries[index]["coordinate"]
             failed.append({"index": index, "coordinate": coordinate, "error": error})
             print(f"point {index + 1}/{count} failed: {error}", flush=True)
             continue
-        rows.append(metrics)
-        completed.append(index)
-        print(f"point {index + 1}/{count} completed: {metrics}", flush=True)
+        rows[index] = values
+        unavailable += [{"index": index, "coordinate": coordinate, **item} for item in missing]
+        print(f"point {index + 1}/{count} completed: {metrics_of(values)}", flush=True)
     failed.sort(key=lambda item: item["index"])
+    unavailable.sort(key=lambda item: item["index"])
     if not rows:
         raise ValueError(f"every point failed; point 0: {failed[0]['error']}")
-    grids = {}
-    for name in rows[0]:
-        # A failed point leaves its entry empty.
-        values = np.full(count, np.nan)
-        values[completed] = [row[name] for row in rows]
-        grids[name] = values.reshape(loaded.manifest["shape"])
+    definition = loaded.base.definition
+    shape = loaded.manifest["shape"]
+    grids = assemble_grids(loaded.base, rows, shape)
+    numbers = number_grids(grids, shape)
     output = run / "artifacts/output.npz"
     np.savez(output, **grids)
     artifacts["output"] = {
         "path": str(output.relative_to(run)),
         "sha256": _digest(output.read_bytes()),
     }
+    vectors = definition.kind == "spectrum" and (
+        definition.quantities or loaded.store == "eigenvectors"
+    )
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    for plot_index, (name, values) in enumerate(grids.items()):
+    plotted = {
+        metric_name(name): np.abs(values) if values.dtype.kind == "c" else values
+        for name, values in grids.items()
+        if metric_name(name) and values.shape == tuple(shape)
+    }
+    for plot_index, (name, values) in enumerate(plotted.items()):
         figure, axes = plt.subplots()
-        draw_metric(axes, loaded.definition.axes, values, name)
+        label = name if name in numbers else f"|{name}|"
+        draw_metric(axes, loaded.definition.axes, values, label)
         figure.tight_layout()
         plot = run / "artifacts" / f"metric-{plot_index}.png"
         figure.savefig(plot)
@@ -215,19 +248,24 @@ def execute(path):
             "device": loaded.base.definition.device,
             "dimensions": list(loaded.system.dimensions),
             "plan_sha256": loaded.digest,
-            "shape": loaded.manifest["shape"],
+            "shape": shape,
+            "store": loaded.store,
+            **({"basis": named_basis(loaded.system)} if vectors else {}),
             "workers": loaded.workers,
             **({"threads_per_worker": 1} if loaded.workers > 1 else {}),
             "failed_points": failed,
-            "metrics": {name: values.tolist() for name, values in grids.items()},
-            "summary": {
-                name: {
-                    "minimum": float(np.nanmin(values)),
-                    "maximum": float(np.nanmax(values)),
-                    "minimum_point": int(np.nanargmin(values)),
-                    "maximum_point": int(np.nanargmax(values)),
-                }
+            "unavailable": unavailable,
+            "metrics": {name: values.tolist() for name, values in numbers.items()},
+            "archived_only": [
+                metric_name(name)
+                for name in grids
+                if metric_name(name) and metric_name(name) not in numbers
+            ],
+            "summary": {name: extremes(values) for name, values in numbers.items()},
+            "smallest_overlaps": {
+                name.partition(".")[2]: float(np.nanmin(values))
                 for name, values in grids.items()
+                if name.startswith("overlap.") and not np.isnan(values).all()
             },
             "artifacts": artifacts,
         },

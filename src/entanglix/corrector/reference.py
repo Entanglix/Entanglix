@@ -2,13 +2,11 @@
 
 import shutil
 import tomllib
-from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import tomli_w
 
-from entanglix.corrector.metrics import Coherence
 from entanglix.engines.selection import BUILT_IN
 from entanglix.models import load_system
 from entanglix.protocols.plans import load_plan
@@ -131,8 +129,10 @@ def prepare_refinement(loaded, directory: Path, policy):
     refined = load_system(
         write_refined_system(loaded.inputs, loaded.definition.refinement, directory)
     )
-    plan = loaded.definition.model_dump(exclude_none=True)
+    plan = loaded.definition.model_dump(exclude_none=True, exclude={"quantities"})
     if loaded.request is not None:
+        # Checks compare the refined model's states, so it needs no observable or quantity.
+        plan["evolution"]["observables"] = {}
         # Only a built-in CPU engine refines its own run, so no check needs a plugin.
         if plan["device"] != "cpu" or plan["engine"] not in BUILT_IN:
             plan["engine"] = "qutip-cpu"
@@ -160,19 +160,4 @@ def prepare_refinement(loaded, directory: Path, policy):
         evolution["array_file"] = name
         evolution["initial_state"] = "initial_state"
     (directory / "plan.toml").write_text(tomli_w.dumps(plan))
-    target = load_plan(directory / "system.toml", directory / "plan.toml")
-    if loaded.request is not None:
-        operators = target.request.observables.copy()
-        mapping = None
-        for name, definition in loaded.definition.evolution.observables.items():
-            if isinstance(definition, Coherence):
-                # Coherence is defined in the source retained basis. Carry its phase
-                # into the refined basis, keeping identity on all spectator levels.
-                if mapping is None:
-                    mapping = embedding_matrix(loaded.system, target.system)
-                mapped = mapping @ loaded.request.observables[name] @ mapping.conj().T
-                operators[name] = operators[name] * (
-                    np.vdot(operators[name], mapped) / np.vdot(mapped, mapped)
-                )
-        target = replace(target, request=replace(target.request, observables=operators))
-    return target
+    return load_plan(directory / "system.toml", directory / "plan.toml")

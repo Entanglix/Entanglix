@@ -24,12 +24,13 @@ from entanglix.corrector.dynamics import (
     diagnostics,
     refined_segments,
     refinement_reason,
+    stored_states,
 )
-from entanglix.corrector.metrics import metric_values, spectral_arrays
 from entanglix.corrector.reference import prepare_refinement
-from entanglix.evolution import normalize_input
+from entanglix.evolution import expectation, normalize_input
 from entanglix.installation import environment_lease
 from entanglix.protocols.plans import Refinement
+from entanglix.quantities import metrics_of, reported_values
 from entanglix.runner import (
     _cpu_job_context,
     _digest,
@@ -50,8 +51,9 @@ def _output(run):
 
 
 def integrity(loaded, arrays, result, policy):
-    states = arrays["states"]
-    scope = "every stored state and reported value"
+    states, covered = stored_states(arrays)
+    whole = "states" in arrays
+    scope = f"{covered}, and every reported value"
     if any(not np.isfinite(value).all() for value in arrays.values()):
         return {
             "name": "integrity",
@@ -59,24 +61,25 @@ def integrity(loaded, arrays, result, policy):
             "scope": scope,
             "checks": [check("finite_outputs", 1, 0, scope=scope)],
         }
-    dimension = int(np.prod(loaded.system.dimensions))
-    if states.shape != (len(loaded.request.times_ns), dimension, dimension):
+    normalized = normalize_input(loaded.system, loaded.request)
+    initial = normalized.initial_state
+    if states.shape != (len(loaded.request.times_ns) if whole else 1, *initial.shape):
         return {
             "name": "integrity",
             "outcome": "fail",
             "scope": scope,
             "checks": [check("state_shape", 1, 0, scope=scope)],
         }
-    checks, _ = output_checks(states, loaded.system.dimensions, policy=policy)
-    initial = normalize_input(loaded.system, loaded.request).initial_density
-    checks.append(
-        check(
-            "initial_state",
-            float(np.linalg.norm(states[0] - initial)),
-            policy.thresholds["output"]["initial_state_atol"],
-            scope="first stored density matrix in the lab basis; Frobenius norm",
+    checks, _ = output_checks(states, loaded.system.dimensions, policy=policy, scope=covered)
+    if whole:
+        checks.append(
+            check(
+                "initial_state",
+                float(np.linalg.norm(states[0] - initial)),
+                policy.thresholds["output"]["initial_state_atol"],
+                scope="first stored state in the lab basis; Frobenius norm",
+            )
         )
-    )
     grid_matches = np.array_equal(arrays["times_ns"], loaded.request.times_ns)
     checks.append(
         check(
@@ -86,12 +89,12 @@ def integrity(loaded, arrays, result, policy):
             scope="declared output grid and stored state count",
         )
     )
-    for name, operator in loaded.request.observables.items():
-        expected = np.einsum("tij,ji->t", states, operator)
+    for name, operator in normalized.observables.items():
+        expected = np.array([expectation(operator, state) for state in states])
         reported = arrays[f"observable.{name}"]
         residual = (
-            float(np.max(abs(expected - reported)))
-            if reported.shape == expected.shape
+            float(np.max(abs(expected - reported[-len(states) :])))
+            if reported.shape == loaded.request.times_ns.shape
             else float("inf")
         )
         checks.append(
@@ -99,11 +102,11 @@ def integrity(loaded, arrays, result, policy):
                 "observable_consistency",
                 residual,
                 policy.thresholds["refinement"]["observable_atol"],
-                scope="every stored value",
+                scope="every stored value that a stored state gives",
                 observable=name,
             )
         )
-    expected_metrics = metric_values(loaded.definition.metrics, arrays)
+    expected_metrics = metrics_of(reported_values(loaded.request.observables, arrays))
     for name, value in expected_metrics.items():
         reported = result.get("metrics", {}).get(name)
         residual = abs(value - reported) if isinstance(reported, (int, float)) else float("inf")
@@ -112,7 +115,7 @@ def integrity(loaded, arrays, result, policy):
                 "metric_consistency",
                 residual,
                 policy.thresholds["refinement"]["observable_atol"],
-                scope="reported endpoint formula",
+                scope="reported value against the stored array",
                 metric=name,
             )
         )
@@ -121,7 +124,7 @@ def integrity(loaded, arrays, result, policy):
             "metric_names",
             0 if set(result.get("metrics", {})) == set(expected_metrics) else 1,
             0,
-            scope="trusted metric definitions",
+            scope="final expectations and quantities of the stored arrays",
         )
     )
     return {
@@ -142,9 +145,9 @@ def spectral_refinement(loaded, arrays, policy):
         )
     with tempfile.TemporaryDirectory(prefix="entanglix-spectral-refinement-") as directory:
         refined = prepare_refinement(loaded, Path(directory), policy)
-        # Compare excitation energies only; dressed-state assignments and metrics are
-        # outside this check.
-        energies = spectral_arrays(refined.system, loaded.definition.levels, {})["energies_ghz"]
+        # Compare excitation energies only; dressed-state labels and quantities are outside
+        # this check.
+        energies = refined.system.qutip_hamiltonian().eigenenergies()[: loaded.definition.levels]
     stored = arrays["energies_ghz"]
     if stored.shape != energies.shape or not np.isfinite(stored).all():
         raise ValueError("stored spectrum does not match the declared reported levels")

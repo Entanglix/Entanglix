@@ -33,7 +33,7 @@ def test_policy_agrees_with_implemented_capabilities():
     for engine in (QuTiPIntegrator(), CuQuantumIntegrator(), DynamiqsIntegrator()):
         caps = engine.capabilities()
         row = table["engines"][caps.name]
-        for field in ("device_kind", "open_system", "differentiable", "batched"):
+        for field in ("device_kind", "open_system", "differentiable", "batched", "kets"):
             assert row[field] == getattr(caps, field)
 
 
@@ -54,7 +54,7 @@ def test_selection_follows_declared_needs(system_name, gradients, selected):
         available_engines={"qutip-cpu", "cudensitymat", "dynamiqs"},
         needs_gradients=gradients,
     )
-    assert result.engine == selected and result.table_id == "declared-needs-engines-v3"
+    assert result.engine == selected and result.table_id == "declared-needs-engines-v4"
     assert result.source == "rule"
 
 

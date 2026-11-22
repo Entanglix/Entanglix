@@ -128,7 +128,9 @@ def _device(run: Path, system: Path, prefix: str, content: bytes | None = None):
 
 def _sweep_point(run: Path, point: int | None, result: dict) -> tuple[Path, dict]:
     """A sweep point's frozen system, which holds its parameter values, and the point's values."""
-    from entanglix.protocols.sweep import SweepSpec
+    from pydantic import TypeAdapter
+
+    from entanglix.protocols.sweep import Axis
     from entanglix.runner import _load_record
 
     if point is None:
@@ -139,10 +141,11 @@ def _sweep_point(run: Path, point: int | None, result: dict) -> tuple[Path, dict
     for failed in result.get("failed_points", []):
         if failed["index"] == point:
             raise ValueError(f"sweep point {point} failed: {failed['error']}")
-    spec = SweepSpec.model_validate(_load_record(run / "spec/sweep.toml"))
+    # The axes alone, which every sweep format shares.
+    axes = TypeAdapter(list[Axis]).validate_python(_load_record(run / "spec/sweep.toml")["axes"])
     coordinate = manifest["points"][point]["coordinate"]
     values = {}
-    for axis, offset in zip(spec.axes, coordinate, strict=True):
+    for axis, offset in zip(axes, coordinate, strict=True):
         values[axis.target] = axis.values[offset]
         values.update({target: linked[offset] for target, linked in axis.linked_values.items()})
     context = {"point": point, "coordinate": coordinate, "values": values}
@@ -355,9 +358,12 @@ def _promotion_checks(run: Path, source: dict) -> dict:
     from entanglix.corrector.verification import check_run, verification_history
     from entanglix.runner import _load_record, _relative_file
 
-    names = [item["name"] for item in check_run(run)["checks"]]
-    if not names:
-        return {"checks": [], "checks_not_run": [], "unusable_evidence": []}
+    names, unlisted = [], {}
+    try:
+        names = [item["name"] for item in check_run(run)["checks"]]
+    except (OSError, ValueError, KeyError) as exc:
+        # A run in an earlier format lists no checks; those recorded on it still count.
+        unlisted = {"checks_unlisted": str(exc)}
     checks, unusable, attempted = [], [], set()
     for attempt in verification_history(run):
         reference = str(Path(attempt["path"]).relative_to(run.parent.parent))
@@ -403,6 +409,7 @@ def _promotion_checks(run: Path, source: dict) -> dict:
     return {
         "checks": checks,
         "checks_not_run": [name for name in names if name not in attempted],
+        **unlisted,
         "unusable_evidence": unusable,
     }
 

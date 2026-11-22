@@ -12,10 +12,16 @@ from typing import Annotated, Literal
 import numpy as np
 from pydantic import Field, model_validator
 
-from entanglix.corrector.metrics import Coherence, Metric, Observable, observable_operator
 from entanglix.engines.frames import prepare_dynamics
 from entanglix.evolution import Carrier, EvolutionInput, RotatingFrame, normalize_input
 from entanglix.models import ConstructedSystem, StrictModel, load_system
+from entanglix.quantities import (
+    Observable,
+    PythonQuantity,
+    Quantity,
+    check_quantities,
+    observable_operator,
+)
 
 
 class Refinement(StrictModel):
@@ -51,49 +57,52 @@ class EvolutionSpec(StrictModel):
     frame: FrameSpec | None = None
 
 
+QuantityName = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_]*$")]
+
+
 class ExecutionPlan(StrictModel):
-    format_version: Literal[1]
-    kind: Literal["lindblad", "spectrum"]
+    format_version: Literal[2]
+    kind: Literal["lindblad", "schrodinger", "spectrum"]
     # Any built-in or plugin name; availability and capabilities are resolved at admission.
     engine: str = Field(default="qutip-cpu", pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
     device: Literal["cpu", "cuda"] = "cpu"
     levels: int | None = Field(default=None, strict=True, gt=0)
     evolution: EvolutionSpec | None = None
     refinement: dict[str, Refinement] = Field(default_factory=dict)
-    metrics: dict[str, Metric] = Field(default_factory=dict)
-    segment_tolerances: dict[str, float] = Field(default_factory=dict)
+    quantities: dict[QuantityName, Quantity] = Field(default_factory=dict)
+    # The segments check's trace distance; omitted, the policy's.
+    segment_tolerance: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def check_kind(self):
-        if (self.kind == "lindblad") != (self.evolution is not None):
-            raise ValueError("lindblad requires evolution; spectrum must not contain evolution")
-        if (self.kind == "spectrum") != (self.levels is not None):
-            raise ValueError("spectrum requires levels; lindblad must not contain levels")
+        if (self.kind == "spectrum") != (self.evolution is None):
+            raise ValueError(
+                "lindblad and schrodinger require evolution; spectrum must not contain evolution"
+            )
+        if self.kind == "spectrum" and self.levels is None:
+            raise ValueError("spectrum requires levels")
+        if self.kind != "spectrum" and self.levels is not None:
+            raise ValueError(f"{self.kind} must not contain levels")
         if self.kind == "spectrum" and self.engine != "qutip-cpu":
             raise ValueError("spectrum uses the qutip-cpu eigensolver")
+        if self.kind == "schrodinger" and self.device != "cpu":
+            raise ValueError("schrodinger requires device cpu")
         if self.engine == "cudensitymat" and self.device != "cuda":
             raise ValueError("cudensitymat requires device cuda")
         if self.engine == "qutip-cpu" and self.device != "cpu":
             raise ValueError("qutip-cpu requires device cpu")
-        if any(
-            (metric.kind == "dispersive_shift") != (self.kind == "spectrum")
-            for metric in self.metrics.values()
-        ):
-            raise ValueError(
-                "dispersive_shift requires spectrum; endpoint metrics require evolution"
-            )
-        if self.evolution is not None:
-            names = self.evolution.observables.keys()
-            if any(metric.observable not in names for metric in self.metrics.values()):
-                raise ValueError("metrics must name declared observables")
-        if any(
-            not math.isfinite(value) or value <= 0 for value in self.segment_tolerances.values()
-        ):
-            raise ValueError("segment_tolerances must be finite and positive")
-        if self.segment_tolerances.keys() - (
-            self.evolution.observables.keys() if self.evolution else set()
-        ):
-            raise ValueError("segment_tolerances must name declared observables")
+        if self.kind == "spectrum":
+            if self.segment_tolerance is not None:
+                raise ValueError("segment_tolerance requires evolution")
+            orderings = {getattr(item, "ordering", "DE") for item in self.quantities.values()}
+            if len(orderings - {"DE"}) > 1:
+                raise ValueError("one run uses one eigensystem, so LX or BE ordering, not both")
+        else:
+            for name, item in self.quantities.items():
+                if not isinstance(item, PythonQuantity):
+                    raise ValueError(f"quantity {name}: {item.kind} requires spectrum")
+            if shared := sorted(self.quantities.keys() & self.evolution.observables.keys()):
+                raise ValueError(f"quantities and observables share names: {shared}")
         return self
 
 
@@ -105,6 +114,8 @@ class LoadedPlan:
     digest: str
     inputs: dict[str, Path]
     input_digests: dict[str, str]
+    # The quantity files, by name, from the bytes the digests cover.
+    functions: dict[str, bytes]
 
 
 @dataclass(frozen=True)
@@ -115,8 +126,9 @@ class FrozenPlan:
     digest: str
     inputs: dict[str, Path]
     input_digests: dict[str, str]
-    # The evolution's array file, from the bytes the digests cover.
+    # The evolution's array file and the quantity files, from the bytes the digests cover.
     arrays: bytes | None
+    functions: dict[str, bytes]
 
 
 def read_plan(
@@ -129,27 +141,35 @@ def read_plan(
     paths, hashes = _system_inputs(system_path.resolve(), system, reserved={"plan.toml"})
     paths["plan.toml"] = plan_path.resolve()
     hashes["plan.toml"] = hashlib.sha256(content).hexdigest()
+
+    def beside(label, name):
+        if name in paths:
+            raise ValueError(f"{label} conflicts with a system or reserved input")
+        path = plan_path.parent / name
+        if path.resolve().parent != plan_path.resolve().parent:
+            raise ValueError(f"{label} must stay beside the plan")
+        # Hash the same bytes that are used, so gate/freezing detects input changes.
+        data = path.read_bytes()
+        paths[name] = path.resolve()
+        hashes[name] = hashlib.sha256(data).hexdigest()
+        return data
+
     arrays = None
     if plan.evolution is not None:
-        spec = plan.evolution
-        relative = Path(spec.array_file)
-        if relative.name != spec.array_file or relative.suffix != ".npz":
+        name = plan.evolution.array_file
+        if Path(name).name != name or Path(name).suffix != ".npz":
             raise ValueError("evolution.array_file must name an NPZ file beside the plan")
-        if spec.array_file in paths:
-            raise ValueError("evolution.array_file conflicts with a system or reserved input")
-        path = plan_path.parent / relative
-        if path.resolve().parent != plan_path.resolve().parent:
-            raise ValueError("evolution.array_file must stay beside the plan")
-        # Hash the same bytes that are decoded, so gate/freezing detects input changes.
-        arrays = path.read_bytes()
-        paths[spec.array_file] = path.resolve()
-        hashes[spec.array_file] = hashlib.sha256(arrays).hexdigest()
+        arrays = beside("evolution.array_file", name)
+    functions = {}
+    for item in plan.quantities.values():
+        if isinstance(item, PythonQuantity) and item.file not in functions:
+            functions[item.file] = beside(f"quantity file {item.file}", item.file)
     identity = {
         "definition": plan.model_dump(exclude_none=True),
         "inputs": {name: value for name, value in hashes.items() if name != "plan.toml"},
     }
     digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
-    return FrozenPlan(plan, digest, paths, hashes, arrays)
+    return FrozenPlan(plan, digest, paths, hashes, arrays, functions)
 
 
 def load_plan(
@@ -161,6 +181,7 @@ def load_plan(
     plan = frozen.definition
     if plan.levels is not None and plan.levels > math.prod(system.dimensions):
         raise ValueError("spectrum levels exceed the model dimension")
+    check_quantities(system, plan.quantities)
     request = None
     if plan.evolution is not None:
         spec = plan.evolution
@@ -171,16 +192,6 @@ def load_plan(
         operators = {
             name: observable_operator(system, value) for name, value in spec.observables.items()
         }
-        for metric in plan.metrics.values():
-            if metric.kind == "endpoint_coherence":
-                # Validate the declared formula, not an arbitrary non-Hermitian operator.
-                if not isinstance(spec.observables[metric.observable], Coherence):
-                    raise ValueError("endpoint_coherence requires a coherence observable")
-            operator = operators[metric.observable]
-            if metric.kind == "endpoint_real" and not np.allclose(
-                operator, operator.conj().T, rtol=0, atol=1e-12
-            ):
-                raise ValueError("endpoint_real requires a Hermitian observable")
         request = EvolutionInput(
             state,
             np.asarray(spec.times_ns),
@@ -191,9 +202,18 @@ def load_plan(
             spec.max_steps,
             {name: Carrier(**value.model_dump()) for name, value in spec.carriers.items()},
             RotatingFrame(**spec.frame.model_dump()) if spec.frame is not None else None,
+            kets=plan.kind == "schrodinger",
         )
         prepare_dynamics(system, normalize_input(system, request))
-    return LoadedPlan(plan, system, request, frozen.digest, frozen.inputs, frozen.input_digests)
+    return LoadedPlan(
+        plan,
+        system,
+        request,
+        frozen.digest,
+        frozen.inputs,
+        frozen.input_digests,
+        frozen.functions,
+    )
 
 
 def load_computation(root):

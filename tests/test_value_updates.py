@@ -418,7 +418,7 @@ def sweep_files(directory):
     """A spectrum sweep over one subsystem of a shared file, which the base also overrides."""
     write(directory, composite(), leaf=fluxonium("leaf"))
     spec = {
-        "format_version": 1,
+        "format_version": 2,
         "system": "system.toml",
         "kind": "spectrum",
         "levels": 4,
@@ -426,7 +426,7 @@ def sweep_files(directory):
     }
     (directory / "simulate.toml").write_text(tomli_w.dumps(spec))
     grid = {
-        "format_version": 1,
+        "format_version": 2,
         "base": "simulate.toml",
         "axes": [
             {"id": "ej", "target": "parameters.a.EJ", "values": [4.0, 5.0, 6.5]},

@@ -1,4 +1,4 @@
-format_version = 1
+format_version = 2
 system = "system.toml"
 kind = "lindblad"
 
@@ -25,7 +25,3 @@ cutoff_steps = { cutoff = 2 }
 
 [refinement.r]
 retained_levels_step = 2
-
-[metrics.excited_population]
-kind = "endpoint_real"
-observable = "excited"

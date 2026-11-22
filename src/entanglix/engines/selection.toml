@@ -1,5 +1,5 @@
 format_version = 1
-table_id = "declared-needs-engines-v3"
+table_id = "declared-needs-engines-v4"
 
 # Declared needs and implemented capabilities; no performance crossover policy.
 [engines.qutip-cpu]
@@ -7,15 +7,18 @@ device_kind = "cpu"
 open_system = true
 differentiable = false
 batched = false
+kets = true
 
 [engines.cudensitymat]
 device_kind = "cuda"
 open_system = true
 differentiable = false
 batched = false
+kets = false
 
 [engines.dynamiqs]
 device_kind = "cuda"
 open_system = true
 differentiable = true
 batched = false
+kets = true

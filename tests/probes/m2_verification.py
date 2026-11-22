@@ -7,6 +7,8 @@ named by m2_simulation_cpu.json and m2_simulation_cuda.json.
 Segment subprocesses have a hard wall timeout, including imports and compilation.
 Their cold-process costs are not intrinsic or warmed solver timings. Propagator
 costs include full-step and half-step exponentials with one BLAS thread.
+
+Run it from a checkout of 9957b16: it loads runs recorded in simulation format 1.
 """
 
 import argparse

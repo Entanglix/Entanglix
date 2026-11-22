@@ -8,6 +8,7 @@ ENTANGLIX_RUNNER_EXTRAS=cuquantum,differentiable-cuda12 JAX_PLATFORMS=cpu \
 The workspace retains inputs, runner records and a solve index. Repeating this
 command reuses indexed solves/checks and rebuilds evaluations and the summary.
 Use a new --workspace for a new solve matrix. No GPU is initialized or used.
+The readings of the code it writes describe the revision its retained results name.
 """
 
 import argparse
@@ -31,7 +32,6 @@ import tomli_w
 
 from entanglix.corrector import load_policy
 from entanglix.corrector.control import constraints, replay_values
-from entanglix.corrector.metrics import spectral_arrays
 from entanglix.corrector.verification import check_run
 from entanglix.engines import QuTiPIntegrator
 from entanglix.evolution import EvolutionInput
@@ -71,24 +71,28 @@ def document(capacitance, *, charge=0.23, ej_fraction=0.0, levels=3, cutoff=30):
     return data
 
 
+def lowest(system, levels):
+    return system.qutip_hamiltonian().eigenenergies()[:levels]
+
+
 def spectrum(workspace):
     rows = []
     for cap in (2.0, 5.0, 10.0, 20.0, 30.0, 45.0, 60.0, 90.0):
         root = workspace / "screen" / f"c{cap:g}"
         source = write_toml(root / "system.toml", document(cap))
         system = load_system(source)
-        energies = spectral_arrays(system, 3, {})["energies_ghz"]
+        energies = lowest(system, 3)
         branches = system.provenance["converted_branches"]
         ec = 1 / sum(1 / branch["charging_energy_ghz"] for branch in branches.values())
         frequencies = []
         for charge in CHARGES:
             path = write_toml(root / f"ng{charge:g}.toml", document(cap, charge=charge))
-            e = spectral_arrays(load_system(path), 2, {})["energies_ghz"]
+            e = lowest(load_system(path), 2)
             frequencies.append(float(e[1] - e[0]))
         shifted = []
         for fraction in (-EJ_FRACTION, EJ_FRACTION):
             path = write_toml(root / f"ej{fraction:g}.toml", document(cap, ej_fraction=fraction))
-            e = spectral_arrays(load_system(path), 2, {})["energies_ghz"]
+            e = lowest(load_system(path), 2)
             shifted.append(float(e[1] - e[0]))
         rows.append(
             {

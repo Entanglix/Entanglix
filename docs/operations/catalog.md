@@ -94,10 +94,11 @@ There is no research-tool operation for promotion. The command creates one immut
 
 Promotion checks that the source still exists and is completed, and that its result, artifacts and the source files named in the staging record match their digests. Missing or changed evidence is refused. It reads existing verification attempts and runs no check itself. No check is required for promotion.
 
-A check counts only when it completed, still matches the source result and artifact, and covers the selected candidate. For a sweep point, the point's own outcome is used, even when the aggregate outcome differs because another point failed. A grid-wide declared expectation covers the whole grid. For calibration, only checks on the selected solution count. Checks at other points or on other solutions confer no evidence on the candidate.
+A check counts only when it completed, still matches the source result and artifact, and covers the selected candidate. For a sweep point, the point's own outcome is used, even when the aggregate outcome differs because another point failed. For calibration, only checks on the selected solution count. Checks at other points or on other solutions confer no evidence on the candidate.
 
 - A counted failure of `integrity`, `segments`, `spectral_refinement`, `replay` or `constraints` refuses promotion and names the check and attempt. A later pass does not remove an earlier counted failure.
-- A failed `declared_expectation`, a missed holdout coverage expectation, or a failed `target` is recorded and permits promotion. Descriptive checks never block.
+- A missed holdout coverage expectation, a failed `target`, or a failed `declared_expectation` of an earlier sweep is recorded and permits promotion. Descriptive checks never block.
+- A run recorded in an earlier format lists no relevant checks; its entry gives the reason in `checks_unlisted`, and the checks already recorded on it count as usual.
 - Invalid, unfinished and mismatched verification attempts are listed under `unusable_evidence`, with their status, policy version and requested names when readable. They supply no usable outcome, and are distinguished from checks never run.
 
 The entry contains the staging record, with its design paths pointing to its own folder, and adds:

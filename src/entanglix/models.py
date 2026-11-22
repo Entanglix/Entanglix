@@ -272,6 +272,22 @@ class TensorTerm:
 
 
 @dataclass(frozen=True)
+class ProductBasis:
+    """The bare product states that dressed-state labels refer to."""
+
+    kind: Literal["subsystem product", "group product"]
+    # Subsystem IDs in tensor order, or a hierarchical circuit's groups.
+    factors: tuple[str, ...]
+    energies_ghz: tuple[np.ndarray, ...]
+    # A hierarchical circuit's retained eigenstates in this basis, kept from its construction.
+    vectors: np.ndarray | None = None
+
+    @property
+    def dimensions(self) -> tuple[int, ...]:
+        return tuple(len(energies) for energies in self.energies_ghz)
+
+
+@dataclass(frozen=True)
 class ConstructedSystem:
     id: str
     hamiltonian_ghz: np.ndarray
@@ -290,6 +306,7 @@ class ConstructedSystem:
     charge_basis_vectors: np.ndarray | None = None
     # The scqubits HilbertSpace built at load; a model derived with another Hamiltonian has none.
     scqubits_space: object | None = field(default=None, repr=False, compare=False)
+    product_basis: ProductBasis | None = field(default=None, repr=False, compare=False)
 
     def qutip_hamiltonian(self):
         import qutip as qt
@@ -1178,6 +1195,11 @@ def _construct_composite(file: _SystemFile, loader: SystemLoader):
         operator_factors,
         tuple(ids),
         space,
+        ProductBasis(
+            "subsystem product",
+            tuple(ids),
+            tuple(np.asarray(bare.energies) for _, bare in leaves),
+        ),
     )
 
 
@@ -1276,6 +1298,7 @@ def _construct(
     charge_vectors = None
     leaf = None
     space = None
+    product = None
     if isinstance(spec.model, CompositeSpec):
         (
             hamiltonian,
@@ -1287,6 +1310,7 @@ def _construct(
             operator_factors,
             subsystem_ids,
             space,
+            product,
         ) = _construct_composite(file, loader)
     elif isinstance(spec.model, OperatorsSpec):
         hamiltonian, operators, dimensions, basis, provenance = _construct_operators(file)
@@ -1299,6 +1323,13 @@ def _construct(
         )
         if spec.truncation.hierarchy is not None:
             space = leaf.subsystem.hilbert_space
+            groups = range(len(spec.truncation.hierarchy))
+            product = ProductBasis(
+                "group product",
+                tuple(f"group{index}" for index in groups),
+                tuple(np.array(space["bare_evals"][index][0]) for index in groups),
+                np.asarray(leaf.vectors),
+            )
         terms = (TensorTerm(1, (hamiltonian,)),)
         operator_factors = {name: (operator,) for name, operator in operators.items()}
         subsystem_ids = (spec.id,)
@@ -1352,6 +1383,7 @@ def _construct(
         dissipator_factors,
         charge_vectors,
         space,
+        product,
     )
     return system, leaf
 

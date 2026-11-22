@@ -19,12 +19,12 @@ import tomli_w
 from pydantic import Field
 
 from entanglix.corrector.dynamics import check_listing
-from entanglix.corrector.metrics import Metric
 from entanglix.engines.selection import EngineSelectionError, select_engine
 from entanglix.installation import environment_lease, missing_hint
 from entanglix.models import StrictModel, SystemLoader
 from entanglix.protocols import SystemSource, override_parameters
-from entanglix.protocols.plans import EvolutionSpec, Refinement, load_plan
+from entanglix.protocols.plans import EvolutionSpec, QuantityName, Refinement, load_plan
+from entanglix.quantities import PythonQuantity, Quantity, check_function
 from entanglix.runner import (
     _cpu_job_context,
     _digest,
@@ -62,17 +62,22 @@ class SimulationEvolution(EvolutionSpec):
 
 
 class SimulationSpec(SystemSource):
-    format_version: Literal[1]
+    format_version: Literal[2]
     parameters: dict[str, float] = Field(default_factory=dict)
-    kind: Literal["lindblad", "spectrum"] = "lindblad"
+    kind: Literal["lindblad", "schrodinger", "spectrum"] = "lindblad"
     engine: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
     needs: Needs = Field(default_factory=Needs)
     levels: int | None = None
     evolution: SimulationEvolution | None = None
     refinement: dict[str, Refinement] = Field(default_factory=dict)
-    metrics: dict[str, Metric] = Field(default_factory=dict)
-    segment_tolerances: dict[str, float] = Field(default_factory=dict)
+    quantities: dict[QuantityName, Quantity] = Field(default_factory=dict)
+    segment_tolerance: float | None = None
     timeout_seconds: float | None = None
+
+    @property
+    def quantity_files(self) -> list[str]:
+        files = [q.file for q in self.quantities.values() if isinstance(q, PythonQuantity)]
+        return list(dict.fromkeys(files))
 
 
 def _adjacent(root, name):
@@ -126,9 +131,10 @@ def compile_base(
     base_paths = {}
     if retain_base:
         originals = {**inputs, "simulate.toml": protocol}
+        adjacent = list(original.quantity_files)
         if original.evolution is not None and original.evolution.array_file is not None:
-            name = original.evolution.array_file
-            originals[name] = _adjacent(protocol.parent, name)
+            adjacent.append(original.evolution.array_file)
+        originals.update({name: _adjacent(protocol.parent, name) for name in adjacent})
         base_directory = directory / "base"
         base_directory.mkdir()
         for name, path in originals.items():
@@ -159,17 +165,24 @@ def compile_base(
             inputs[name] = directory / name
         system = loader.load(directory / "system.toml")
     definition = {
-        "format_version": 1,
+        "format_version": 2,
         "kind": spec.kind,
         "engine": "qutip-cpu",
         "refinement": {name: step.model_dump() for name, step in spec.refinement.items()},
-        "metrics": {
-            name: metric.model_dump(exclude_none=True) for name, metric in spec.metrics.items()
-        },
-        "segment_tolerances": spec.segment_tolerances,
+        "quantities": {name: item.model_dump() for name, item in spec.quantities.items()},
     }
+    if spec.segment_tolerance is not None:
+        definition["segment_tolerance"] = spec.segment_tolerance
     if spec.levels is not None:
         definition["levels"] = spec.levels
+    for name in spec.quantity_files:
+        shutil.copyfile(
+            directory / "base" / name if retain_base else _adjacent(protocol.parent, name),
+            directory / name,
+        )
+    for item in spec.quantities.values():
+        if isinstance(item, PythonQuantity):
+            check_function((directory / item.file).read_bytes(), item.file, item.function)
     if spec.evolution is not None:
         evolution = spec.evolution.model_dump(exclude_none=True)
         if isinstance(spec.evolution.times_ns, OutputGrid):
@@ -217,6 +230,8 @@ def compile_base(
             raise ValueError(f"spectrum uses the qutip-cpu eigensolver; engine {named} is refused")
         selection = None
     else:
+        if spec.kind == "schrodinger" and spec.needs.device != "cpu":
+            raise ValueError("schrodinger requires device cpu")
         available = {"qutip-cpu"}
         for engine, package in (("dynamiqs", "dynamiqs"), ("cudensitymat", "qutip-cuquantum")):
             try:

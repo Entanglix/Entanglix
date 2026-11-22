@@ -102,7 +102,7 @@ usage, checkpoint and reviews.
 
 `read_run` retains summary reads and `detail=True`. Summaries keep execution
 state, complete log tails, metrics and check outcomes, scope and coverage, with a calibration check's solution index,
-each completed sweep point's coordinates, metrics and any error, and each failed point's error. Manifest `spec_sha256`, `code` and `environment`,
+each completed sweep point's coordinates, metrics, unavailable quantities and any error, and each failed point's error. Manifest `spec_sha256`, `code` and `environment`,
 and further check fields, are named under `detail_omitted`.
 Read detail or the retained files for full provenance and reports. Paging limits
 row count, not arbitrary text size.

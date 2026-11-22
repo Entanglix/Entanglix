@@ -132,8 +132,8 @@ entanglix sweep sweep.toml --runs-root research_runs --investigation <investigat
 ```
 
 A sweep's `base` field points to the permitted simulation file; its axes supply the
-varied values. The declaration binds that simulation file and its model/data inputs,
-while the sweep supplies the grid, evidence metric, and declared expectation.
+varied values. The declaration binds that simulation file and its model, data and
+quantity files, while the sweep supplies the grid and what each point stores.
 The runner verifies the complete base bundle against its digests, then checks every
 varied value at every point. Targets must already exist in the base protocol.
 Values omitted from a simulation retain the base's values and still pass scope

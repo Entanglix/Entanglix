@@ -35,6 +35,8 @@ class CuQuantumIntegrator:
 
     def evolve(self, system: ConstructedSystem, request: EvolutionInput) -> EvolutionResult:
         normalized = normalize_input(system, request)
+        if request.kets:
+            raise EvolutionInputError("cuDensityMat evolves density matrices, not kets")
         prepared = prepare_dynamics(system, normalized)
         if not system.hamiltonian_terms:
             raise EvolutionInputError("cuDensityMat requires factorized Hamiltonian terms")
@@ -90,7 +92,7 @@ class CuQuantumIntegrator:
 
             initial = qt.Qobj(
                 qcu.CuState(
-                    cp.asarray(prepared.initial_density(normalized)),
+                    cp.asarray(prepared.initial_state(normalized)),
                     hilbert_dims=tuple(system.dimensions),
                 ),
                 dims=qdims,
@@ -111,11 +113,11 @@ class CuQuantumIntegrator:
                 data = item.data.to_cupy()
                 if data.device.id != self.device_id or str(data.dtype) != "complex128":
                     raise RuntimeError("cuDensityMat state is on the wrong device or dtype")
-                return cp.asnumpy(data).reshape(normalized.initial_density.shape, order="F")
+                return cp.asnumpy(data).reshape(normalized.initial_state.shape, order="F")
 
             if normalized.piecewise:
                 state = initial
-                states = [prepared.initial_density(normalized)]
+                states = [prepared.initial_state(normalized)]
                 for index in range(len(normalized.times_ns) - 1):
                     solved = qt.mesolve(
                         hamiltonian(normalized.amplitudes_for_interval(index)),

@@ -1,23 +1,45 @@
 """Plan computation shared by simulation and sweep workers."""
 
+import functools
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 
-from entanglix.corrector.metrics import metric_values, spectral_arrays
 from entanglix.protocols.plans import load_plan
+from entanglix.quantities import (
+    PythonQuantity,
+    archived_only,
+    evaluate,
+    metrics_of,
+    named_basis,
+    reported_values,
+    solve_spectrum,
+    trajectory,
+)
 from entanglix.runner import _digest, _load_record, publish_toml
 
 
-def compute(loaded):
+def compute(loaded, store=None):
+    """One computation's arrays to keep, as ``store`` names them, and how it was done."""
+    definition, system = loaded.definition, loaded.system
     if loaded.definition.kind == "spectrum":
-        arrays = spectral_arrays(loaded.system, loaded.definition.levels, loaded.definition.metrics)
-        engine, method, diagnostics = (
-            "qutip-cpu",
-            ("numpy-eigh" if loaded.definition.metrics else "eigenenergies"),
-            {},
-        )
+        arrays, details, data = {}, {"engine": "qutip-cpu", "diagnostics": {}}, None
+        if definition.quantities or store == "eigenvectors":
+            data = solve_spectrum(system, definition.levels, definition.quantities)
+            energies = data.energies_ghz
+            details.update(method=data.method, basis=named_basis(system))
+        else:
+            energies = system.qutip_hamiltonian().eigenenergies()
+            details["method"] = "eigenenergies"
+        if store != "quantities":
+            arrays["energies_ghz"] = energies[: definition.levels]
+        if store == "eigenvectors":
+            vectors = data.vectors if data.overlaps is None else data.overlaps
+            arrays["eigenvectors"] = vectors[:, : definition.levels]
+            if data.bare_energies_ghz:
+                arrays["bare_energies_ghz"] = functools.reduce(np.add.outer, data.bare_energies_ghz)
     else:
         if loaded.definition.engine == "cudensitymat":
             from entanglix.engines.cudensitymat import CuQuantumIntegrator
@@ -40,11 +62,30 @@ def compute(loaded):
             launch = _load_record(Path(os.environ["ENTANGLIX_RUN_DIR"]) / "run.toml")["launch"]
             if identity["record_sha256"] != launch["selection"].get("record_sha256"):
                 raise EngineSelectionError("engine installation changed after launch validation")
-        result = integrator.evolve(loaded.system, loaded.request)
-        arrays = {"times_ns": result.times_ns, "states": np.asarray(result.states)}
+        # A quantity receives the whole trajectory, so it stays in memory until then.
+        python = any(isinstance(item, PythonQuantity) for item in definition.quantities.values())
+        final_only = store == "final" and not python
+        result = integrator.evolve(system, replace(loaded.request, final_only=final_only))
+        states = np.asarray(result.states)
+        arrays = {"times_ns": result.times_ns}
+        if store == "final":
+            arrays["final_state"] = states[-1]
+        else:
+            arrays["states"] = states
         arrays.update({f"observable.{name}": value for name, value in result.expectations.items()})
-        engine, method, diagnostics = result.engine, result.method, result.diagnostics
-    return arrays, {"engine": engine, "method": method, "diagnostics": diagnostics}
+        details = {
+            "engine": result.engine,
+            "method": result.method,
+            "diagnostics": result.diagnostics,
+        }
+        data = trajectory(system, result.times_ns, states, result.expectations)
+    computed, unavailable = evaluate(definition.quantities, data, loaded.functions)
+    arrays.update(computed)
+    return arrays, {**details, "unavailable": unavailable}
+
+
+def point_values(loaded, arrays):
+    return reported_values(loaded.request.observables if loaded.request else {}, arrays)
 
 
 def execute(plan: Path) -> None:
@@ -54,7 +95,7 @@ def execute(plan: Path) -> None:
     if loaded.digest != launch["plan_sha256"]:
         raise ValueError("frozen execution plan digest changed")
     arrays, details = compute(loaded)
-    engine, method, diagnostics = details["engine"], details["method"], details["diagnostics"]
+    reported = point_values(loaded, arrays)
     output = run / "artifacts/output.npz"
     np.savez(output, **arrays)
     artifacts = {"output": {"path": "artifacts/output.npz", "sha256": _digest(output.read_bytes())}}
@@ -82,8 +123,8 @@ def execute(plan: Path) -> None:
         axes.set(xlabel="Time (ns)", ylabel="Declared observable expectation")
         if loaded.request.observables:
             axes.legend()
-    frame = diagnostics.get("frame", {}).get("kind", "lab")
-    axes.set_title(f"{engine} / {loaded.definition.device}; {frame} frame")
+    frame = details["diagnostics"].get("frame", {}).get("kind", "lab")
+    axes.set_title(f"{details['engine']} / {loaded.definition.device}; {frame} frame")
     plot = run / "artifacts/observables.png"
     figure.savefig(plot)
     plt.close(figure)
@@ -94,15 +135,15 @@ def execute(plan: Path) -> None:
     publish_toml(
         run / "result.toml",
         {
+            "record_version": 2,
             "kind": loaded.definition.kind,
-            "engine": engine,
-            "method": method,
             "device": loaded.definition.device,
             "dimensions": list(loaded.system.dimensions),
             "plan_sha256": loaded.digest,
-            "metrics": metric_values(loaded.definition.metrics, arrays),
+            "metrics": metrics_of(reported),
+            "archived_only": archived_only(reported),
             "summary": summary,
-            "diagnostics": diagnostics,
+            **details,
             "artifacts": artifacts,
         },
         replace=True,

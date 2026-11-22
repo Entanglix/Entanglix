@@ -35,10 +35,10 @@ class JaxEvolutionResult:
 def _compiled_evolution():
     import jax
 
-    return jax.jit(_evolve, static_argnames=("carrier_mask",))
+    return jax.jit(_evolve, static_argnames=("carrier_mask", "kets"))
 
 
-def _evolve(state, base, drives, collapse, controls, times, carriers, method, carrier_mask):
+def _evolve(state, base, drives, collapse, controls, times, carriers, method, carrier_mask, kets):
     import dynamiqs as dq
     import jax
     import jax.numpy as jnp
@@ -57,21 +57,20 @@ def _evolve(state, base, drives, collapse, controls, times, carriers, method, ca
                 total = total + value * operator
         return total
 
+    def solve(values, state, times):
+        options = {"method": method, "progress_meter": False}
+        if kets:
+            return dq.sesolve(hamiltonian(values), state, times, **options).states
+        return dq.mesolve(hamiltonian(values), collapse, state, times, **options).states
+
     if any(value.ndim for value in controls):
 
         def step(raw, inputs):
             start, end, interval_values = inputs
             selected = iter(interval_values)
             values = tuple(next(selected) if value.ndim else value for value in controls)
-            solved = dq.mesolve(
-                hamiltonian(values),
-                collapse,
-                dq.asqarray(raw, dims=state.dims),
-                jnp.stack([start, end]),
-                method=method,
-                progress_meter=False,
-            )
-            raw = solved.states[-1].to_jax()
+            solved = solve(values, dq.asqarray(raw, dims=state.dims), jnp.stack([start, end]))
+            raw = solved[-1].to_jax()
             return raw, raw
 
         initial = state.to_jax()
@@ -81,14 +80,7 @@ def _evolve(state, base, drives, collapse, controls, times, carriers, method, ca
             (times[:-1], times[1:], tuple(value for value in controls if value.ndim)),
         )
         return jnp.concatenate([initial[None], states])
-    return dq.mesolve(
-        hamiltonian(controls),
-        collapse,
-        state,
-        times,
-        method=method,
-        progress_meter=False,
-    ).states.to_jax()
+    return solve(controls, state, times).to_jax()
 
 
 class DynamiqsIntegrator:
@@ -98,7 +90,7 @@ class DynamiqsIntegrator:
 
     def capabilities(self) -> EngineCapabilities:
         return EngineCapabilities(
-            "dynamiqs", "cuda" if self.device_kind == "gpu" else "cpu", True, True
+            "dynamiqs", "cuda" if self.device_kind == "gpu" else "cpu", True, True, kets=True
         )
 
     def evolve(self, system: ConstructedSystem, request: EvolutionInput) -> EvolutionResult:
@@ -168,7 +160,10 @@ class DynamiqsIntegrator:
                     raise EvolutionInputError(f"drive {name!r} amplitude must be finite")
                 controls[name] = value.astype(jnp.float64)
             piecewise = any(value.ndim == 1 for value in controls.values())
-            state = dq.asqarray(prepared.initial_density(normalized), dims=system.dimensions)
+            initial = prepared.initial_state(normalized)
+            state = dq.asqarray(
+                initial[:, None] if request.kets else initial, dims=system.dimensions
+            )
             collapse = [
                 dq.asqarray(matrix(terms), dims=system.dimensions) for terms in prepared.collapse
             ]
@@ -204,7 +199,10 @@ class DynamiqsIntegrator:
                 ).reshape(len(names), 2),
                 method,
                 carrier_mask=tuple(carrier is not None for carrier in carriers),
+                kets=request.kets,
             )
+            if request.kets:
+                raw = raw[..., 0]
             if str(raw.dtype) != "complex128":
                 raise RuntimeError("dynamiqs returned states with the wrong dtype")
             if not isinstance(raw, jax.core.Tracer):
@@ -212,8 +210,9 @@ class DynamiqsIntegrator:
                 if any(item != device for item in raw.devices()):
                     raise RuntimeError("dynamiqs returned states on the wrong device")
             raw = prepared.lab_states(raw, normalized.times_ns, xp=jnp)
+            formula = ("ti,ij,tj->t", raw.conj()) if request.kets else ("ij,tji->t",)
             expectations = {
-                name: jnp.einsum("ij,tji->t", jnp.asarray(operator), raw)
+                name: jnp.einsum(*formula, jnp.asarray(operator), raw)
                 for name, operator in normalized.observables.items()
             }
         return JaxEvolutionResult(

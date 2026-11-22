@@ -1,7 +1,7 @@
 ---
 name: simulate
 description: Run and inspect one Entanglix spectrum or dynamics computation, request relevant checks, or replay frozen inputs.
-version: 0.1.4
+version: 0.1.5
 ---
 
 # One computation
@@ -9,9 +9,11 @@ version: 0.1.4
 Read workspace `reference/operations/protocols.md` when writing a simulation or
 check request, and `reference/operations/runs.md` for lifecycle and record fields.
 
-Identify the reported quantity and choose spectrum or Lindblad dynamics. Declare
-initial-state meaning, observables, times, drives, and lab or explicit RWA frame.
-The frame is an approximation choice, not an automatic acceleration guarantee.
+Identify the reported quantity and choose a spectrum, Lindblad dynamics, or Schrödinger
+dynamics of a ket where the model has no positive dissipation rate. Request the
+quantities needed, and no others. Declare initial-state meaning, observables, times,
+drives, and lab or explicit RWA frame. The frame is an approximation choice, not an
+automatic acceleration guarantee.
 For a spectrum declare the lowest `levels` to report. Request CPU or CUDA through
 the protocol's needs, and gradients only when needed; engine choice expresses
 capability, not a measured performance crossover. Leave `engine` unset unless the

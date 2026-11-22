@@ -3,6 +3,8 @@
 Uses existing CPU sweep/simulate/check operations. Full inputs, arrays and check
 reports stay in git-ignored research_runs/m3-readout/. This probe has no agent
 runtime or investigation API and measures no agent acceleration.
+
+Run it from a checkout of 9957b16: it uses sweep format 1 and its declared expectation.
 """
 
 import argparse

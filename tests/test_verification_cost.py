@@ -51,7 +51,6 @@ def test_same_engine_segment_scientific_regressions(tmp_path, case, engine_name)
         observables={"number": "r.number"},
         drive_amplitudes_ghz={"drive": 0.15},
     )
-    spec["metrics"] = {"number": {"kind": "endpoint_real", "observable": "number"}}
     if case == "strong_drive":
         evolution["carriers"] = {"drive": {"frequency_ghz": 0.2}}
     if case == "top_fock":
@@ -170,6 +169,8 @@ def test_same_engine_loose_tolerance_and_slow_drift(tmp_path, engine_name, slow)
         atol=1e-5 if slow else 0.1,
     )
     if slow:
+        # A solver drift below the default per window needs the user's tighter tolerance.
+        plan["segment_tolerance"] = 1e-6
         document = tomllib.loads((tmp_path / "system.toml").read_text())
         document.pop("dissipators", None)
         (tmp_path / "system.toml").write_text(tomli_w.dumps(document))
@@ -225,7 +226,6 @@ def test_same_frame_readout_false_alarm_cases(tmp_path, ej, amplitude):
             "q": {"retained_levels_step": 1, "cutoff_steps": {"cutoff": 2}},
             "r": {"retained_levels_step": 2},
         },
-        metrics={},
     )
     spec["evolution"] = {
         "array_file": "state.npz",
