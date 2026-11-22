@@ -101,11 +101,13 @@ Sweeps appear as `protocol = "sweep"`. Their frozen inputs include the base prot
 under `spec/points/<index>/`. Point indices follow grid order with the last axis
 varying fastest. `artifacts/points/<index>/` contains `output.npz` and an atomic
 `result.toml` with its plan digest, metrics, dimensions, engine, solver and diagnostics.
-A point result is published only after its archive is complete. `read_run.sweep_progress`
-shows completed points and archive errors even after interruption. The final
-`artifacts/output.npz` contains the metric grids; aggregate `result.toml` links point
-artifacts and metric plots. The [protocol reference](protocols.md#serial-grid-sweeps)
-describes sweep checks, coverage and full-grid replay.
+A point result is published only after its archive is complete. A failed point's
+directory holds `failure.toml` instead, with its coordinate, plan digest and error.
+`read_run.sweep_progress` shows completed points, archive errors and failed points even
+after interruption. The final `artifacts/output.npz` contains the metric grids; aggregate
+`result.toml` (`record_version = 2`) lists `failed_points` and links point artifacts and
+metric plots. The [protocol reference](protocols.md#serial-grid-sweeps) describes sweep
+checks, coverage and full-grid replay.
 
 ## Corrector policy and verification records
 

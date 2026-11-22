@@ -8,6 +8,8 @@ import io
 import itertools
 import math
 import tomllib
+from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Literal
@@ -134,7 +136,7 @@ class CircuitSpec(StrictModel):
     kind: Literal["circuit"]
     nodes: list[int]
     ground: int
-    offset_charges: dict[str, float]
+    offset_charges: dict[str, float | ParameterRef]
     branches: list[Branch]
     transformation: list[list[float]] | None = None
     external_fluxes: list[FluxBias] = Field(default_factory=list)
@@ -157,7 +159,7 @@ class SubsystemSpec(StrictModel):
     josephson_energy: Value | None = None
     charging_energy: Value | None = None
     inductive_energy: Value | None = None
-    ng: float | None = None
+    ng: float | ParameterRef | None = None
     flux: Value | None = None
     cutoff: int | None = None
     retained_levels: int | None = None
@@ -191,7 +193,9 @@ class SubsystemSpec(StrictModel):
             raise ValueError("subsystem retained_levels must be at least 2")
         if self.cutoff is not None and self.cutoff < 1:
             raise ValueError("subsystem cutoff must be positive")
-        if self.ng is not None and not math.isfinite(self.ng):
+        if self.ng is not None and not (
+            isinstance(self.ng, ParameterRef) or math.isfinite(self.ng)
+        ):
             raise ValueError("ng must be finite")
         return self
 
@@ -236,7 +240,7 @@ class Drive(StrictModel):
 
 
 class SystemSpec(StrictModel):
-    format_version: Literal[1, 2]
+    format_version: Literal[1, 2, 3]
     id: str = Field(min_length=1)
     units: Units
     parameters: dict[str, Parameter] = Field(default_factory=dict)
@@ -249,6 +253,15 @@ class SystemSpec(StrictModel):
     def check_version(self) -> SystemSpec:
         if self.format_version == 1 and self.truncation and self.truncation.hierarchy is not None:
             raise ValueError("truncation.hierarchy requires format_version = 2")
+        offsets = (
+            [item.ng for item in self.model.subsystems]
+            if isinstance(self.model, CompositeSpec)
+            else list(self.model.offset_charges.values())
+            if isinstance(self.model, CircuitSpec)
+            else []
+        )
+        if self.format_version < 3 and any(isinstance(value, ParameterRef) for value in offsets):
+            raise ValueError("an offset charge parameter reference requires format_version = 3")
         return self
 
 
@@ -375,6 +388,14 @@ def _resolved(value: Value, parameters: dict[str, Parameter], unit: str, label: 
     return quantity.value
 
 
+def _offset(value: float | ParameterRef, parameters: dict[str, Parameter], label: str) -> float:
+    if isinstance(value, ParameterRef):
+        return _resolved(value, parameters, "dimensionless", label)
+    if not math.isfinite(value):
+        raise SpecError(f"{label}: expected a finite value")
+    return value
+
+
 def _positive(value: float, label: str) -> float:
     if not math.isfinite(value) or value <= 0:
         raise SpecError(f"{label}: expected a positive finite value")
@@ -466,7 +487,8 @@ def _array(value: np.ndarray, dimension: int, label: str) -> np.ndarray:
     return np.asarray(value, dtype=np.complex128)
 
 
-def _construct_operators(spec: SystemSpec, source: Path):
+def _construct_operators(file: _SystemFile):
+    spec, source = file.spec, file.source
     model = spec.model
     if spec.truncation is not None:
         raise SpecError("operators model has a declared basis; omit truncation")
@@ -485,7 +507,7 @@ def _construct_operators(spec: SystemSpec, source: Path):
     if not asset.is_file():
         raise SpecError(f"model.array_file: missing NPZ file beside the spec: {model.array_file!r}")
     try:
-        content = asset.read_bytes()
+        content = file.read(model.array_file)
     except OSError as exc:
         raise SpecError(f"model.array_file: cannot read {model.array_file!r}: {exc}") from exc
     dimension = model.dimensions[0]
@@ -537,10 +559,23 @@ def _primitive(columns: list[list[int]]) -> bool:
     return math.gcd(*minors) == 1
 
 
-def _construct_circuit(spec: SystemSpec):
-    scq = _scqubits()
+@dataclass(frozen=True)
+class _CircuitValues:
+    """A circuit specification's numbers, as its scqubits circuit takes them."""
 
-    model = spec.model
+    # (branch index, "EJ", "EC" or "EL"), in GHz.
+    branches: dict[tuple[int, str], float]
+    fluxes: tuple[float, ...]
+    # One per non-ground node, in node order.
+    offsets: tuple[float, ...]
+
+
+_BRANCH_QUANTITIES = {"L": ("EL",), "C": ("EC",), "JJ": ("EJ", "EC")}
+
+
+def _circuit_values(spec: SystemSpec) -> _CircuitValues:
+    """Check the declarations and resolve the values, without building the circuit."""
+    model, parameters = spec.model, spec.parameters
     if model.ground != 0 or model.nodes != list(range(len(model.nodes))) or len(model.nodes) < 2:
         raise SpecError("circuit nodes must be [0, ..., N] with ground 0")
     if len({branch.id for branch in model.branches}) != len(model.branches):
@@ -549,35 +584,105 @@ def _construct_circuit(spec: SystemSpec):
         raise SpecError("circuit branch endpoints must be declared nodes")
     if not model.branches or not any(branch.kind in ("JJ", "L") for branch in model.branches):
         raise SpecError("circuit requires at least one JJ or L branch")
-    truncation = spec.truncation
-    if truncation is None:
+    if spec.truncation is None:
         raise SpecError("circuit requires truncation.cutoffs and retained_levels")
-    lines = ["branches:"]
-    converted = {}
-    for branch in model.branches:
-        first, second = branch.nodes
+    branches = {}
+    for index, branch in enumerate(model.branches):
         if branch.kind == "L":
-            el = _inductive_energy(branch, spec.parameters)
-            converted[branch.id] = {
-                "supplied": branch.model_dump(exclude_none=True),
-                "inductive_energy_ghz": el,
-            }
-            lines.append(f"- [L, {first}, {second}, {el:.17g}]")
+            branches[index, "EL"] = _inductive_energy(branch, parameters)
             continue
-        ec = _charging_energy(branch, spec.parameters)
-        converted[branch.id] = {
-            "supplied": branch.model_dump(exclude_none=True),
-            "charging_energy_ghz": ec,
-        }
+        branches[index, "EC"] = _charging_energy(branch, parameters)
         if branch.kind == "JJ":
-            ej = _positive(
-                _resolved(branch.josephson_energy, spec.parameters, "GHz", branch.id), branch.id
+            branches[index, "EJ"] = _positive(
+                _resolved(branch.josephson_energy, parameters, "GHz", branch.id), branch.id
             )
-            converted[branch.id]["josephson_energy_ghz"] = ej
-            lines.append(f"- [JJ, {first}, {second}, {ej:.17g}, {ec:.17g}]")
-        else:
-            lines.append(f"- [C, {first}, {second}, {ec:.17g}]")
+    fluxes = tuple(
+        _resolved(bias.value, parameters, "Phi0", f"external_fluxes.{bias.branch}")
+        if isinstance(bias.value, ParameterRef)
+        else bias.value
+        for bias in model.external_fluxes
+    )
+    nodes = [str(index) for index in model.nodes[1:]]
+    if not set(model.offset_charges) <= set(nodes):
+        raise SpecError("offset_charges must use finite values on declared non-ground nodes")
+    offsets = tuple(
+        _offset(model.offset_charges.get(node, 0.0), parameters, f"offset_charges.{node}")
+        for node in nodes
+    )
+    return _CircuitValues(branches, fluxes, offsets)
+
+
+def _circuit_structure(spec: SystemSpec) -> dict:
+    """Everything a circuit's construction depends on besides its values."""
+    model = spec.model
+    return {
+        "branches": [(branch.id, branch.kind, branch.nodes) for branch in model.branches],
+        "nodes": model.nodes,
+        "transformation": model.transformation,
+        "closures": [bias.branch for bias in model.external_fluxes],
+        "offsets": sorted(model.offset_charges),
+        "truncation": spec.truncation.model_dump(),
+    }
+
+
+@contextmanager
+def _circuit_errors():
     try:
+        yield
+    except SpecError:
+        raise
+    except (ValueError, RuntimeError, KeyError, AttributeError, np.linalg.LinAlgError) as exc:
+        raise SpecError(f"circuit construction failed: {exc}") from exc
+
+
+class _Circuit:
+    """A scqubits circuit built once for its structure, with its current values solved."""
+
+    def __init__(self, spec: SystemSpec, values: _CircuitValues, varied: set[str]):
+        self.structure = _circuit_structure(spec)
+        self.values = values
+        # Only a varied parameter's branch values become scqubits symbols, set in place later.
+        self.symbols = {}
+        for index, branch in enumerate(spec.model.branches):
+            sources = {
+                "EJ": branch.josephson_energy,
+                "EC": branch.charging_energy or branch.capacitance,
+                "EL": branch.inductive_energy or branch.inductance,
+            }
+            for quantity in _BRANCH_QUANTITIES[branch.kind]:
+                source = sources[quantity]
+                if isinstance(source, ParameterRef) and source.parameter in varied:
+                    self.symbols[index, quantity] = f"{quantity}b{index}"
+        with _circuit_errors():
+            self._build(spec)
+            self._solve()
+
+    def accepts(self, spec: SystemSpec, values: _CircuitValues) -> bool:
+        """Whether the specification differs only in values this circuit can set in place."""
+        return self.structure == _circuit_structure(spec) and all(
+            key in self.symbols or value == self.values.branches[key]
+            for key, value in values.branches.items()
+        )
+
+    def update(self, values: _CircuitValues) -> None:
+        if values != self.values:
+            with _circuit_errors():
+                self._set(values)
+                self._solve()
+
+    def _build(self, spec: SystemSpec) -> None:
+        scq = _scqubits()
+        model, truncation = spec.model, spec.truncation
+        lines = ["branches:"]
+        for index, branch in enumerate(model.branches):
+            entries = []
+            for quantity in _BRANCH_QUANTITIES[branch.kind]:
+                symbol = self.symbols.get((index, quantity))
+                value = f"{self.values.branches[index, quantity]:.17g}"
+                entries.append(f"{symbol} = {value}" if symbol else value)
+            lines.append(
+                f"- [{branch.kind}, {branch.nodes[0]}, {branch.nodes[1]}, {', '.join(entries)}]"
+            )
         circuit = scq.Circuit.from_yaml_string(
             "\n".join(lines) + "\n",
             truncated_dim=truncation.retained_levels,
@@ -616,26 +721,17 @@ def _construct_circuit(spec: SystemSpec):
             raise SpecError("external_fluxes: unknown closure branch")
         if any(model.branches[branch_ids[branch_id]].kind == "C" for branch_id in closure_ids):
             raise SpecError("external_fluxes: a capacitor cannot close a flux loop")
+        closures = [circuit.branches[branch_ids[key]] for key in closure_ids] or None
         if model.transformation is not None or closure_ids:
             circuit.configure(
                 transformation_matrix=matrix if model.transformation is not None else None,
-                closure_branches=[circuit.branches[branch_ids[key]] for key in closure_ids]
-                if closure_ids
-                else None,
+                closure_branches=closures,
                 ext_basis="harmonic",
             )
         if len(circuit.external_fluxes) != len(closure_ids):
             raise SpecError(
                 "external_fluxes: give one closure branch and value per independent loop"
             )
-        fluxes = [
-            _resolved(bias.value, spec.parameters, "Phi0", f"external_fluxes.{bias.branch}")
-            if isinstance(bias.value, ParameterRef)
-            else bias.value
-            for bias in model.external_fluxes
-        ]
-        for index, flux in enumerate(fluxes, start=1):
-            setattr(circuit, f"Φ{index}", flux)
         categories = circuit.var_categories
         # scqubits counts a column outside the periodic subspace as extended, with a warning only.
         if (
@@ -717,11 +813,6 @@ def _construct_circuit(spec: SystemSpec):
             )
             if truncation.retained_levels > basis_size:
                 raise SpecError("truncation: insufficient cutoff for retainable levels")
-        node_keys = {str(index) for index in range(1, count + 1)}
-        if not set(model.offset_charges) <= node_keys or any(
-            not math.isfinite(value) for value in model.offset_charges.values()
-        ):
-            raise SpecError("offset_charges must use finite values on declared non-ground nodes")
         # A node reaches a periodic coordinate through a nonzero entry in that coordinate's column.
         required = {
             str(node)
@@ -734,49 +825,66 @@ def _construct_circuit(spec: SystemSpec):
                 "offset_charges requires an explicit value for every node reaching a periodic "
                 f"coordinate; missing: {missing}"
             )
-        node_offsets = np.array(
-            [model.offset_charges.get(str(index), 0.0) for index in range(1, count + 1)]
-        )
-        coordinate_offsets = matrix.T @ node_offsets
-        dropped_offsets = {
-            f"theta{index}": float(coordinate_offsets[index - 1])
-            for index in categories["extended"]
-            if coordinate_offsets[index - 1] != 0
-        }
-        for index in categories["extended"]:
-            coordinate_offsets[index - 1] = 0
-        for index in categories["periodic"]:
-            setattr(circuit, f"ng{index}", -coordinate_offsets[index - 1])
+        self.circuit = circuit
+        self.matrix = matrix
+        self.categories = {name: list(categories[name]) for name in ("periodic", "extended")}
+        self.coordinates = coordinates
+        self.retained_levels = truncation.retained_levels
+        self.has_junction = any(branch.kind == "JJ" for branch in model.branches)
+        self._set(self.values, initial=True)
         if groups is not None:
             # scqubits sizes each group from the cutoffs set before the hierarchy is configured;
             # fluxes and offsets carry over.
             circuit.configure(
                 transformation_matrix=matrix,
-                closure_branches=[circuit.branches[branch_ids[key]] for key in closure_ids]
-                if closure_ids
-                else None,
+                closure_branches=closures,
                 system_hierarchy=groups,
                 subsystem_trunc_dims=levels,
                 ext_basis="harmonic",
             )
-        eigenvalues, eigenvectors = circuit.eigensys(evals_count=truncation.retained_levels)
-        charge_vectors = (
-            np.asarray(eigenvectors) if count == 1 and categories["periodic"] == [1] else None
-        )
-        unavailable = {}
+
+    def _set(self, values: _CircuitValues, *, initial=False) -> None:
+        """Set the values that differ from the circuit's own, or every one of them initially."""
+        for key, symbol in self.symbols.items():
+            if values.branches[key] != self.values.branches[key]:
+                setattr(self.circuit, symbol, values.branches[key])
+        for index, flux in enumerate(values.fluxes, start=1):
+            if initial or flux != self.values.fluxes[index - 1]:
+                setattr(self.circuit, f"Φ{index}", flux)
+        offsets = self.matrix.T @ np.array(values.offsets)
+        self.dropped_offsets = {
+            f"theta{index}": float(offsets[index - 1])
+            for index in self.categories["extended"]
+            if offsets[index - 1] != 0
+        }
+        for index in self.categories["extended"]:
+            offsets[index - 1] = 0
+        for index in self.categories["periodic"]:
+            if initial or offsets[index - 1] != self.offsets[index - 1]:
+                setattr(self.circuit, f"ng{index}", -offsets[index - 1])
+        self.offsets = offsets
+        self.values = values
+
+    def _solve(self) -> None:
+        circuit, matrix = self.circuit, self.matrix
+        periodic = self.categories["periodic"]
+        count = len(matrix)
+        eigenvalues, eigenvectors = circuit.eigensys(evals_count=self.retained_levels)
+        self.charge_vectors = np.asarray(eigenvectors) if count == 1 and periodic == [1] else None
+        self.unavailable = {}
         # Operators are built in the circuit's own basis, then projected on its eigenvectors.
         coordinate_charges = {
-            index: _shifted(getattr(circuit, f"n{index}_operator")(), coordinate_offsets[index - 1])
-            if index in categories["periodic"]
+            index: _shifted(getattr(circuit, f"n{index}_operator")(), self.offsets[index - 1])
+            if index in periodic
             else getattr(circuit, f"Q{index}_operator")()
-            for index in active
+            for index in range(1, count + 1)
         }
         if count == 1:
             direction = float(matrix[0, 0])
             native = {"charge": coordinate_charges[1] / direction}
-            if 1 not in categories["periodic"]:
+            if not periodic:
                 native["phase"] = direction * circuit.θ1_operator()
-            if 1 in categories["periodic"] or any(branch.kind == "JJ" for branch in model.branches):
+            if periodic or self.has_junction:
                 native["cos_phase"] = circuit.cosθ1_operator()
                 native["sin_phase"] = direction * circuit.sinθ1_operator()
         else:
@@ -784,7 +892,7 @@ def _construct_circuit(spec: SystemSpec):
             native = {
                 f"node{node}.charge": sum(
                     inverse_transpose[node - 1, index - 1] * coordinate_charges[index]
-                    for index in sorted(active)
+                    for index in range(1, count + 1)
                 )
                 for node in range(1, count + 1)
             }
@@ -792,12 +900,12 @@ def _construct_circuit(spec: SystemSpec):
             for node in range(1, count + 1):
                 weights = {
                     index: matrix[node - 1, index - 1]
-                    for index in sorted(active)
+                    for index in range(1, count + 1)
                     if matrix[node - 1, index - 1] != 0
                 }
-                blocking = [f"theta{index}" for index in weights if index in categories["periodic"]]
+                blocking = [f"theta{index}" for index in weights if index in periodic]
                 if blocking:
-                    unavailable[f"node{node}.phase"] = (
+                    self.unavailable[f"node{node}.phase"] = (
                         f"node {node}'s phase depends on periodic coordinate {', '.join(blocking)}"
                     )
                 else:
@@ -806,64 +914,106 @@ def _construct_circuit(spec: SystemSpec):
                         for index, weight in weights.items()
                     )
         projection = eigenvectors.conj().T
-        operators = {
+        self.hamiltonian = np.diag(eigenvalues)
+        self.operators = {
             name: np.asarray(projection @ operator @ eigenvectors)
             for name, operator in native.items()
         }
-    except SpecError:
-        raise
-    except (ValueError, RuntimeError, KeyError, AttributeError, np.linalg.LinAlgError) as exc:
-        raise SpecError(f"circuit construction failed: {exc}") from exc
-    provenance = {
-        "scqubits_version": scq.__version__,
-        "converted_branches": converted,
-        "node_offsets": dict(model.offset_charges),
-        "coordinate_offsets": coordinate_offsets.tolist(),
-        "dropped_offsets": dropped_offsets,
-        "transformation": matrix.tolist(),
-        "transformation_source": "authored"
-        if model.transformation is not None
-        else "scqubits default",
-        "cutoffs": dict(truncation.cutoffs),
-        "coordinates": coordinates,
-        **({"hierarchy": groups, "hierarchy_levels": levels} if groups is not None else {}),
-        **({"unavailable_operators": unavailable} if unavailable else {}),
-        "oriented_loops": [
-            {
-                "branch": bias.branch,
-                "nodes": list(model.branches[branch_ids[bias.branch]].nodes),
-                "value": flux,
-                "unit": "Phi0",
-                **(
-                    {"parameter": bias.value.parameter}
-                    if isinstance(bias.value, ParameterRef)
-                    else {}
-                ),
-            }
-            for bias, flux in zip(model.external_fluxes, fluxes, strict=True)
-        ],
-    }
-    return (
-        np.diag(eigenvalues),
-        operators,
-        (truncation.retained_levels,),
-        "isolated_eigenstates",
-        provenance,
-        charge_vectors,
-        _Leaf(circuit, eigenvalues, eigenvectors, native),
-    )
+        self.leaf = _Leaf(circuit, eigenvalues, eigenvectors, native)
+
+    def export(self, spec: SystemSpec):
+        """The solved circuit as its specification declares it."""
+        model, truncation = spec.model, spec.truncation
+        names = {
+            "EC": "charging_energy_ghz",
+            "EJ": "josephson_energy_ghz",
+            "EL": "inductive_energy_ghz",
+        }
+        converted = {
+            branch.id: {"supplied": branch.model_dump(exclude_none=True)}
+            for branch in model.branches
+        }
+        for (index, quantity), value in self.values.branches.items():
+            converted[model.branches[index].id][names[quantity]] = value
+        branches = {branch.id: branch for branch in model.branches}
+        provenance = {
+            "scqubits_version": _scqubits().__version__,
+            "converted_branches": converted,
+            "node_offsets": {
+                node: self.values.offsets[int(node) - 1] for node in model.offset_charges
+            },
+            "coordinate_offsets": self.offsets.tolist(),
+            "dropped_offsets": dict(self.dropped_offsets),
+            "transformation": self.matrix.tolist(),
+            "transformation_source": "authored"
+            if model.transformation is not None
+            else "scqubits default",
+            "cutoffs": dict(truncation.cutoffs),
+            "coordinates": dict(self.coordinates),
+            **(
+                {
+                    "hierarchy": truncation.hierarchy,
+                    "hierarchy_levels": truncation.hierarchy_levels,
+                }
+                if truncation.hierarchy is not None
+                else {}
+            ),
+            **({"unavailable_operators": dict(self.unavailable)} if self.unavailable else {}),
+            "oriented_loops": [
+                {
+                    "branch": bias.branch,
+                    "nodes": list(branches[bias.branch].nodes),
+                    "value": flux,
+                    "unit": "Phi0",
+                    **(
+                        {"parameter": bias.value.parameter}
+                        if isinstance(bias.value, ParameterRef)
+                        else {}
+                    ),
+                }
+                for bias, flux in zip(model.external_fluxes, self.values.fluxes, strict=True)
+            ],
+        }
+        return (
+            self.hamiltonian,
+            dict(self.operators),
+            (truncation.retained_levels,),
+            "isolated_eigenstates",
+            provenance,
+            self.charge_vectors,
+            self.leaf,
+        )
+
+
+def _constructor_values(item: SubsystemSpec, parameters: dict[str, Parameter]) -> dict[str, float]:
+    """A constructor's numbers, checked without building it."""
+
+    def energy(value):
+        return _positive(_resolved(value, parameters, "GHz", item.id), item.id)
+
+    if item.kind == "oscillator":
+        return {"E_osc": energy(item.frequency)}
+    values = {"EJ": energy(item.josephson_energy), "EC": energy(item.charging_energy)}
+    if item.kind == "transmon":
+        if item.retained_levels > 2 * item.cutoff + 1:
+            raise SpecError(f"{item.id}: retained_levels exceed charge cutoff basis")
+        return {**values, "ng": _offset(item.ng, parameters, f"{item.id}: ng")}
+    values["EL"] = energy(item.inductive_energy)
+    values["flux"] = _resolved(item.flux, parameters, "Phi0", item.id)
+    if item.retained_levels > item.cutoff:
+        raise SpecError(f"{item.id}: retained_levels exceed harmonic cutoff")
+    return values
 
 
 def _construct_named_subsystem(
-    item: SubsystemSpec, parameters: dict[str, Parameter]
+    item: SubsystemSpec, values: dict[str, float]
 ) -> tuple[ConstructedSystem, _Leaf]:
     scq = _scqubits()
 
     count = item.retained_levels
     try:
         if item.kind == "oscillator":
-            frequency = _positive(_resolved(item.frequency, parameters, "GHz", item.id), item.id)
-            source = scq.Oscillator(E_osc=frequency, truncated_dim=count)
+            source = scq.Oscillator(**values, truncated_dim=count)
             lower = np.asarray(source.annihilation_operator(), dtype=np.complex128)
             native = {
                 "annihilation": lower,
@@ -871,25 +1021,12 @@ def _construct_named_subsystem(
                 "position": lower + lower.conj().T,
             }
         else:
-            ej = _positive(_resolved(item.josephson_energy, parameters, "GHz", item.id), item.id)
-            ec = _positive(_resolved(item.charging_energy, parameters, "GHz", item.id), item.id)
-            cutoff = item.cutoff
             if item.kind == "transmon":
-                if count > 2 * cutoff + 1:
-                    raise SpecError(f"{item.id}: retained_levels exceed charge cutoff basis")
-                source = scq.Transmon(EJ=ej, EC=ec, ng=item.ng, ncut=cutoff, truncated_dim=count)
+                source = scq.Transmon(**values, ncut=item.cutoff, truncated_dim=count)
             else:
-                el = _positive(
-                    _resolved(item.inductive_energy, parameters, "GHz", item.id), item.id
-                )
-                flux = _resolved(item.flux, parameters, "Phi0", item.id)
-                if count > cutoff:
-                    raise SpecError(f"{item.id}: retained_levels exceed harmonic cutoff")
-                source = scq.Fluxonium(
-                    EJ=ej, EC=ec, EL=el, flux=flux, cutoff=cutoff, truncated_dim=count
-                )
+                source = scq.Fluxonium(**values, cutoff=item.cutoff, truncated_dim=count)
             native = {
-                "charge": _shifted(source.n_operator(), item.ng if item.kind == "transmon" else 0),
+                "charge": _shifted(source.n_operator(), values.get("ng", 0)),
                 "cos_phase": source.cos_phi_operator(),
                 "sin_phase": source.sin_phi_operator(),
             }
@@ -900,8 +1037,6 @@ def _construct_named_subsystem(
         operators = {
             name: projection @ operator @ eigenvectors for name, operator in native.items()
         }
-    except SpecError:
-        raise
     except (ValueError, RuntimeError, AttributeError, np.linalg.LinAlgError) as exc:
         raise SpecError(f"{item.id}: constructor failed: {exc}") from exc
     hamiltonian = np.diag(energies).astype(np.complex128)
@@ -947,27 +1082,43 @@ def _composite_factors(
     return tuple(factors)
 
 
-def _construct_composite(spec: SystemSpec, source: Path):
-    model = spec.model
+def _referenced(file: _SystemFile) -> dict[str, _SystemFile]:
+    """A composite's referenced subsystem files, by subsystem ID."""
+    spec, source = file.spec, file.source
     if spec.truncation is not None:
         raise SpecError("composite uses subsystem truncations; omit top-level truncation")
-    ids = [item.id for item in model.subsystems]
+    ids = [item.id for item in spec.model.subsystems]
     if len(set(ids)) != len(ids) or any("." in item_id for item_id in ids):
         raise SpecError("subsystem IDs must be unique and contain no dot")
-    leaves = []
-    for item in model.subsystems:
+    referenced = {}
+    for item in spec.model.subsystems:
         if item.source is None:
-            leaves.append(_construct_named_subsystem(item, spec.parameters))
             continue
         path = Path(item.source)
         if path.name != item.source or path.suffix != ".toml":
             raise SpecError(f"{item.id}: source must name a TOML file beside the composite")
-        leaf_path = (source.parent / path).resolve()
-        if leaf_path.parent != source.parent:
+        if (source.parent / path).resolve().parent != source.parent:
             raise SpecError(f"{item.id}: source resolves outside the composite directory")
-        leaf, bare = _load_system(leaf_path, allow_composite=False)
-        if leaf.drives or leaf.dissipators:
+        leaf = _read_system(source.parent / path, read=file.read)
+        if isinstance(leaf.spec.model, CompositeSpec):
+            raise SpecError("referenced subsystem cannot itself be a composite")
+        if leaf.spec.drives or leaf.spec.dissipators:
             raise SpecError(f"{item.id}: declare leaf drives and dissipators on the composite")
+        referenced[item.id] = leaf
+    return referenced
+
+
+def _construct_composite(file: _SystemFile, loader: SystemLoader):
+    spec = file.spec
+    model = spec.model
+    referenced = _referenced(file)
+    ids = [item.id for item in model.subsystems]
+    leaves = []
+    for item in model.subsystems:
+        if item.id not in referenced:
+            leaves.append(loader._constructor(item, spec.parameters))
+            continue
+        leaf, bare = _construct(referenced[item.id], loader, item.id)
         if len(leaf.dimensions) != 1:
             raise SpecError(f"{item.id}: source must be a single subsystem")
         leaves.append((leaf, bare or _declared_leaf(leaf)))
@@ -1030,22 +1181,43 @@ def _construct_composite(spec: SystemSpec, source: Path):
     )
 
 
-def _load_system(
-    path: str | Path,
-    *,
-    allow_composite: bool,
+@dataclass(frozen=True)
+class _SystemFile:
+    """A system file's bytes and validated specification, before anything is built."""
+
+    source: Path
+    content: bytes
+    spec: SystemSpec
+    # The bytes of a file named beside it, as a parameter override leaves them.
+    read: Callable[[str], bytes]
+
+
+def _reader(directory: Path, files: dict[str, bytes]) -> Callable[[str], bytes]:
+    """Read files beside a system, each once, keeping their bytes in ``files``."""
+
+    def read(name):
+        if name not in files:
+            files[name] = (directory / name).read_bytes()
+        return files[name]
+
+    return read
+
+
+def _read_system(
+    source: Path,
     content: bytes | None = None,
     parameters: dict[str, float] | None = None,
-) -> tuple[ConstructedSystem, _Leaf | None]:
-    """Validate a system file and construct the CPU model, with a circuit's leaf for composites."""
-    source = Path(path).resolve()
+    read: Callable[[str], bytes] | None = None,
+) -> _SystemFile:
+    read = read or _reader(source.parent, {})
+    changed = {}
     try:
-        content = source.read_bytes() if content is None else content
+        content = read(source.name) if content is None else content
         if parameters:
             # Imported here because the protocols package imports this module.
-            from entanglix.protocols import with_parameters
+            from entanglix.protocols import override_parameters
 
-            content = with_parameters(content, parameters)
+            content, changed = override_parameters(content, parameters, read)
         spec = SystemSpec.model_validate(tomllib.loads(content.decode("utf-8")))
     except OSError as exc:
         raise SpecError(f"cannot read system file {source}: {exc}") from exc
@@ -1058,12 +1230,53 @@ def _load_system(
             f"{'.'.join(map(str, error['loc']))}: {error['msg']}" for error in exc.errors()
         )
         raise SpecError(issues) from exc
+    return _SystemFile(
+        source, content, spec, lambda name: changed[name] if name in changed else read(name)
+    )
+
+
+def _rate(dissipator: Dissipator, parameters: dict[str, Parameter]) -> float:
+    rate = _resolved(dissipator.rate, parameters, "1/ns", dissipator.id)
+    if rate < 0:
+        raise SpecError(f"dissipators.{dissipator.id}: rate must be nonnegative")
+    return rate
+
+
+def _check_values(file: _SystemFile) -> dict[str, float]:
+    spec = file.spec
+    if isinstance(spec.model, CompositeSpec):
+        referenced = _referenced(file)
+        for item in spec.model.subsystems:
+            if item.id in referenced:
+                _check_values(referenced[item.id])
+            else:
+                _constructor_values(item, spec.parameters)
+        for index, interaction in enumerate(spec.model.interactions):
+            _resolved(
+                interaction.coefficient, spec.parameters, "GHz", f"model.interactions.{index}"
+            )
+    elif isinstance(spec.model, CircuitSpec):
+        _circuit_values(spec)
+    return {item.id: _rate(item, spec.parameters) for item in spec.dissipators}
+
+
+def check_values(path: str | Path) -> dict[str, float]:
+    """Refuse a system file's invalid declarations or values without building it.
+
+    Returns each dissipator's rate.
+    """
+    return _check_values(_read_system(Path(path).resolve()))
+
+
+def _construct(
+    file: _SystemFile, loader: SystemLoader, key: str = ""
+) -> tuple[ConstructedSystem, _Leaf | None]:
+    """Build the CPU model, with a circuit's leaf for composites."""
+    spec = file.spec
     charge_vectors = None
     leaf = None
     space = None
     if isinstance(spec.model, CompositeSpec):
-        if not allow_composite:
-            raise SpecError("referenced subsystem cannot itself be a composite")
         (
             hamiltonian,
             operators,
@@ -1074,15 +1287,15 @@ def _load_system(
             operator_factors,
             subsystem_ids,
             space,
-        ) = _construct_composite(spec, source)
+        ) = _construct_composite(file, loader)
     elif isinstance(spec.model, OperatorsSpec):
-        hamiltonian, operators, dimensions, basis, provenance = _construct_operators(spec, source)
+        hamiltonian, operators, dimensions, basis, provenance = _construct_operators(file)
         terms = (TensorTerm(1, (hamiltonian,)),)
         operator_factors = {name: (operator,) for name, operator in operators.items()}
         subsystem_ids = (spec.id,)
     else:
         hamiltonian, operators, dimensions, basis, provenance, charge_vectors, leaf = (
-            _construct_circuit(spec)
+            loader._circuit(spec, key)
         )
         if spec.truncation.hierarchy is not None:
             space = leaf.subsystem.hilbert_space
@@ -1117,15 +1330,12 @@ def _load_system(
             f"dissipators.{dissipator.id}",
             unavailable,
         )
-        rate = _resolved(dissipator.rate, spec.parameters, "1/ns", dissipator.id)
-        if rate < 0:
-            raise SpecError(f"dissipators.{dissipator.id}: rate must be nonnegative")
-        dissipators[dissipator.id] = (_tensor(factors), rate)
+        dissipators[dissipator.id] = (_tensor(factors), _rate(dissipator, spec.parameters))
         dissipator_factors[dissipator.id] = factors
     provenance["parameters"] = {
         name: parameter.model_dump(exclude_none=True) for name, parameter in spec.parameters.items()
     }
-    provenance["system_sha256"] = hashlib.sha256(content).hexdigest()
+    provenance["system_sha256"] = hashlib.sha256(file.content).hexdigest()
     system = ConstructedSystem(
         spec.id,
         np.asarray(hamiltonian, dtype=np.complex128),
@@ -1146,6 +1356,56 @@ def _load_system(
     return system, leaf
 
 
+class SystemLoader:
+    """Load system files that differ only in values, building each circuit once.
+
+    ``varied`` names the parameters that change between files, ``subsystem.name`` for one in a
+    referenced file. Every file gives the model `load_system` gives: a subsystem with unchanged
+    values is reused, a circuit's varied values are set in place, and anything else is built
+    again. A model's `hilbert_space()` holds until the next load.
+    """
+
+    def __init__(self, varied=()):
+        self._varied = frozenset(varied)
+        self._held = {}
+
+    def load(
+        self,
+        path: str | Path,
+        *,
+        content: bytes | None = None,
+        parameters: dict[str, float] | None = None,
+        files: dict[str, bytes] | None = None,
+    ) -> ConstructedSystem:
+        """Load as `load_system` does; ``files`` collects the bytes read, by name, for freezing."""
+        source = Path(path).resolve()
+        read = _reader(source.parent, {} if files is None else files)
+        return _construct(_read_system(source, content, parameters, read), self)[0]
+
+    # A held subsystem is put back only once it is solved, so a failed update builds it again.
+
+    def _circuit(self, spec: SystemSpec, key: str):
+        values = _circuit_values(spec)
+        held = self._held.pop(key, None)
+        if isinstance(held, _Circuit) and held.accepts(spec, values):
+            held.update(values)
+        else:
+            prefix = f"{key}." if key else ""
+            names = {name.removeprefix(prefix) for name in self._varied if name.startswith(prefix)}
+            held = _Circuit(spec, values, names)
+        self._held[key] = held
+        return held.export(spec)
+
+    def _constructor(self, item: SubsystemSpec, parameters: dict[str, Parameter]):
+        values = _constructor_values(item, parameters)
+        identity = (item.kind, item.cutoff, item.retained_levels, values)
+        held = self._held.pop(item.id, None)
+        if not isinstance(held, tuple) or held[0] != identity:
+            held = (identity, _construct_named_subsystem(item, values))
+        self._held[item.id] = held
+        return held[1]
+
+
 def load_system(
     path: str | Path,
     *,
@@ -1156,4 +1416,4 @@ def load_system(
 
     ``parameters`` sets declared parameter values as a job's ``[parameters]`` does.
     """
-    return _load_system(path, allow_composite=True, content=content, parameters=parameters)[0]
+    return SystemLoader().load(path, content=content, parameters=parameters)

@@ -131,7 +131,14 @@
         },
         "offset_charges": {
           "additionalProperties": {
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "$ref": "#/$defs/ParameterRef"
+              }
+            ]
           },
           "title": "Offset Charges",
           "type": "object"
@@ -584,6 +591,9 @@
               "type": "number"
             },
             {
+              "$ref": "#/$defs/ParameterRef"
+            },
+            {
               "type": "null"
             }
           ],
@@ -744,7 +754,8 @@
     "format_version": {
       "enum": [
         1,
-        2
+        2,
+        3
       ],
       "title": "Format Version",
       "type": "integer"

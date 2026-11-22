@@ -666,13 +666,27 @@ def record_reconciliation(run: Path, *, last_observed_state: str) -> None:
         os.close(descriptor)
 
 
-def _system_inputs(source: Path, constructed, *, reserved: set[str]) -> tuple[dict, dict]:
-    """Collect the files and loader digests of an already validated CPU model."""
+def _system_inputs(
+    source: Path, constructed, *, reserved: set[str], files: dict[str, bytes] | None = None
+) -> tuple[dict, dict]:
+    """Collect a validated system's files and digests.
+
+    The digests are the model's, else those of ``files`` (the bytes it was loaded from), else
+    those of the files as they are now.
+    """
+
+    def read(path):
+        return path.read_bytes() if files is None else files[path.name]
+
+    def digest(path, recorded, key):
+        # Reuse the loader's digests so freezing checks the bytes actually validated.
+        return recorded[key] if recorded else _digest(read(path))
+
+    provenance = constructed.provenance if constructed is not None else {}
     paths = {"system.toml": source}
-    # Reuse the loader's digests so freezing checks the bytes actually validated.
-    hashes = {"system.toml": constructed.provenance["system_sha256"]}
-    document = tomllib.loads(source.read_text())
-    documents = [(document, constructed.provenance)]
+    hashes = {"system.toml": digest(source, provenance, "system_sha256")}
+    document = tomllib.loads(read(source).decode("utf-8"))
+    documents = [(document, provenance)]
     for subsystem in document["model"].get("subsystems", []):
         if "source" in subsystem:
             name = subsystem["source"]
@@ -681,16 +695,16 @@ def _system_inputs(source: Path, constructed, *, reserved: set[str]) -> tuple[di
             if name in paths:
                 continue
             paths[name] = source.parent / name
-            provenance = constructed.provenance["subsystems"][subsystem["id"]]
-            hashes[name] = provenance["system_sha256"]
-            documents.append((tomllib.loads(paths[name].read_text()), provenance))
-    for document, provenance in documents:
+            child = provenance.get("subsystems", {}).get(subsystem["id"], {})
+            hashes[name] = digest(paths[name], child, "system_sha256")
+            documents.append((tomllib.loads(read(paths[name]).decode("utf-8")), child))
+    for document, recorded in documents:
         if "array_file" in document["model"]:
             name = document["model"]["array_file"]
             if name in {"system.toml", *reserved}:
                 raise ValueError(f"array file conflicts with reserved input: {name}")
             paths[name] = source.parent / name
-            hashes[name] = provenance["asset_sha256"]
+            hashes[name] = digest(paths[name], recorded, "asset_sha256")
     return paths, hashes
 
 
@@ -1361,6 +1375,15 @@ def _installation_summary(repository: Path) -> dict:
     }
 
 
+def _empty_as_none(values):
+    """Sweep metrics for a JSON reply, which has no `nan` for a failed point's empty entry."""
+    if isinstance(values, dict):
+        return {name: _empty_as_none(value) for name, value in values.items()}
+    if isinstance(values, list):
+        return [_empty_as_none(value) for value in values]
+    return None if isinstance(values, float) and math.isnan(values) else values
+
+
 def _read_attempt(run: Path) -> dict:
     """Read one attempt without modifying its records or reconciling it."""
     run = run.resolve()
@@ -1388,6 +1411,8 @@ def _read_attempt(run: Path) -> dict:
                     if label != "result":
                         raise
                     records["result_error"] = str(exc)
+        if records["manifest"]["protocol"] == "sweep" and "metrics" in records.get("result", {}):
+            records["result"]["metrics"] = _empty_as_none(records["result"]["metrics"])
         if "finished" in records:
             status = records["finished"]["status"]
         else:
@@ -1456,6 +1481,7 @@ def read_run(run: Path, *, wait_seconds: float = 0) -> dict:
         from entanglix.protocols.sweep import partial_results
 
         record["sweep_progress"] = partial_results(run)
+        record["failed_count"] = record["sweep_progress"]["failed_count"]
     return record
 
 

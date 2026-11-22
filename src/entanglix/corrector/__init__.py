@@ -149,9 +149,13 @@ def select_evidence(
     *,
     metric: np.ndarray | None = None,
     warnings: np.ndarray | None = None,
+    failed: frozenset[int] = frozenset(),
     policy: Policy | None = None,
 ) -> EvidenceSelection:
-    """Corners first, then extrema, steepest edge, and ranked truncation warnings."""
+    """Corners first, then extrema, steepest edge, and ranked truncation warnings.
+
+    A failed point is never selected.
+    """
     policy = policy or load_policy()
     if not shape or any(type(size) is not int or size <= 0 for size in shape):
         raise ValueError("grid shape must contain positive integers")
@@ -161,22 +165,28 @@ def select_evidence(
     candidates: dict[int, list[str]] = {}
 
     def add(index, reason):
+        if int(index) in failed:
+            return
         candidates.setdefault(int(index), []).append(reason)
 
     for corner in itertools.product(*[(0,) if size == 1 else (0, size - 1) for size in shape]):
         add(np.ravel_multi_index(corner, shape), "corner")
     if metric is not None:
         values = np.asarray(metric, dtype=float)
-        if values.shape != shape or not np.all(np.isfinite(values)):
+        if values.shape != shape or not np.all(
+            np.isfinite(np.delete(values.ravel(), sorted(failed)))
+        ):
             raise ValueError("metric must be finite and match the grid shape")
-        add(np.argmin(values), "metric_minimum")
-        add(np.argmax(values), "metric_maximum")
+        add(np.nanargmin(values), "metric_minimum")
+        add(np.nanargmax(values), "metric_maximum")
         edges = []
         for axis, size in enumerate(shape):
             if size == 1:
                 continue
             differences = np.abs(np.diff(values, axis=axis))
-            coordinate = np.unravel_index(np.argmax(differences), differences.shape)
+            if np.all(np.isnan(differences)):
+                continue
+            coordinate = np.unravel_index(np.nanargmax(differences), differences.shape)
             first = int(np.ravel_multi_index(coordinate, shape))
             second_coordinate = list(coordinate)
             second_coordinate[axis] += 1
@@ -273,7 +283,7 @@ def create_verification_run(
     result = _script_result(source)
     is_control = protocol == "control"
     loaded = _load_check_source(source / "spec", protocol)
-    point = loaded.points[0] if hasattr(loaded, "points") else loaded
+    point = loaded.base if protocol == "sweep" else loaded
     identity = IDENTITY.get(protocol, "plan_sha256")
     digest = _source_digest(loaded, protocol)
     if is_control:

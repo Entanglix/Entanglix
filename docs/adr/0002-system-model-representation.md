@@ -1,6 +1,6 @@
 # ADR-0002: System Model Representation
 
-**Date:** 2026-09-29, revised 2026-11-20
+**Date:** 2026-09-29, revised 2026-11-22
 **Status:** Accepted
 **Purpose:** fix how a system specification describes circuits, coupled subsystems, and explicit operators, so that an authored file keeps one physical meaning across scqubits versions and engine exports. The syntax and field reference are documented with the implementation.
 
@@ -20,6 +20,7 @@ A multi-node circuit's full construction basis is the product of its coordinates
 
 - A system is one of three kinds: `circuit` (grounded circuits built from C, L, and JJ branches), `composite` (ordered subsystems with interactions), or `operators` (finite-dimensional numerical arrays).
 - Composites reference leaf systems (circuit or operators specs) one level deep, or use a named constructor. A referenced spec cannot itself be composite, so reference cycles cannot occur.
+- A parameter override names a parameter of a referenced spec as `<subsystem>.<name>`. Subsystems may share a referenced file; an override changes it for the named subsystem only.
 - Named constructors are a closed list: `oscillator`, `transmon`, and `fluxonium`, built with scqubits' corresponding classes and exposing their conventional parameters. Others are added when a workflow needs them.
 - System specifications are data. No user-supplied Python expression is evaluated.
 
@@ -66,6 +67,7 @@ A multi-node circuit's full construction basis is the product of its coordinates
   - `validate` reports the derived offset of each coordinate.
 - Offsets enter charging terms as `n − ng` on every construction path. Adapters convert to each backend's convention, which differs between scqubits' `Circuit` (`n + ng`) and `Transmon` (`n − ng`) classes.
 - The `transmon` constructor keeps its conventional `ng`. The `fluxonium` constructor has no offset, because its coordinate is extended.
+- A node offset and `ng` are numbers or references to a dimensionless parameter. The reference form is part of system format version 3; files in earlier versions keep numbers.
 - **Static flux biases**, in `Phi0`, are attached to loops identified by closure branches:
   - the specification gives a complete closure set, one closure branch per independent loop, and each branch is passed to scqubits as a closure branch;
   - positive flux follows the closure branch's direction, from its first node to its second;
@@ -102,10 +104,11 @@ Operators are referenced as `<subsystem>.<name>`. Available names depend on the 
 - A composite is built as a scqubits `HilbertSpace` of its subsystems with the declared interactions:
   - during each load, a circuit or constructor subsystem's one eigensystem gives both the `HilbertSpace`'s bare states and the basis of the exported operators;
   - an explicit-operator subsystem enters with its declared basis states, in declared order, as bare states, with the diagonal of its declared Hamiltonian as bare energies; the rest of that Hamiltonian is a term on that subsystem alone.
+- Loads that differ only in values build each circuit once. A circuit's varied values are set in place and the circuit is diagonalized again; a subsystem whose values are unchanged is reused with its eigensystem. The result is the model that the same file gives when loaded alone, up to the arbitrary eigenvector phases. A circuit whose update fails is built again at the next load.
 - Interactions are sums of operator products with explicit coefficients.
 - Subsystem list order determines the tensor product, and the rightmost subsystem index varies fastest in flattened arrays. Exports keep dimension metadata and per-subsystem factors, with the local Hamiltonians first, in subsystem order, then the interactions in declared order.
 
-**Rationale:** the eigenbasis gives the smallest dimensions for composites and dynamics. Eigenvector phases are arbitrary, so comparisons use phase-invariant quantities or projectors. Building through `HilbertSpace` gives jobs and state labels (§2.9) one Hamiltonian, and uses scqubits' maintained composition. Reusing each circuit or constructor leaf's eigensystem keeps the exported factors in the same basis and avoids duplicate work within a load. Moving the off-diagonal part of an explicit Hamiltonian into a one-subsystem term keeps its declared basis exactly.
+**Rationale:** the eigenbasis gives the smallest dimensions for composites and dynamics. Eigenvector phases are arbitrary, so comparisons use phase-invariant quantities or projectors. Building through `HilbertSpace` gives jobs and state labels (§2.9) one Hamiltonian, and uses scqubits' maintained composition. Reusing each circuit or constructor leaf's eigensystem keeps the exported factors in the same basis and avoids duplicate work within a load. Moving the off-diagonal part of an explicit Hamiltonian into a one-subsystem term keeps its declared basis exactly. Most of a circuit's construction is the symbolic analysis of its topology, which a value change does not alter.
 
 ### 2.8 Explicit-operator arrays
 
@@ -148,5 +151,6 @@ Operators are referenced as `<subsystem>.<name>`. Available names depend on the 
 - The coordinate maps `Mᵀ` and `M⁻ᵀ`, the gauge and eliminated-coordinate rules, the transformation constraint, and the node-phase availability rule need tests. The custom two-mode circuit fixture exercises them.
 - Offset and flux signs need observable checks, such as charge expectations or a multi-loop case, because opposite signs can give identical spectra.
 - The partition rules, the convergence of group levels against the full basis where it is small enough, and a transformation that slows convergence need tests.
+- Models updated in place need tests against models built from the same values, with one alignment of the eigenstates applied to every operator.
 - Composite construction needs tests of the matrix, of the per-subsystem factors and their order, and of an explicit-operator subsystem whose declared Hamiltonian is off-diagonal and unsorted.
 - Branch-phase operators, further constructors, nested hierarchies, and additional units or bases are extensions.

@@ -1,14 +1,16 @@
 """Serial sweep gate and worker behind the runner's inherited start barrier."""
 
 import os
+import traceback
 from pathlib import Path
 
 import numpy as np
 
 from entanglix.corrector.metrics import metric_values
+from entanglix.engines.selection import EngineSelectionError
 from entanglix.protocols._plan_job import compute
 from entanglix.protocols.sweep import load_sweep
-from entanglix.runner import _digest, _load_record, publish_toml
+from entanglix.runner import _digest, _load_record, failure_message, publish_toml
 
 
 def draw_metric(axes, grid_axes, values, name):
@@ -31,21 +33,50 @@ def draw_metric(axes, grid_axes, values, name):
 def execute(path):
     run = Path(os.environ["ENTANGLIX_RUN_DIR"])
     loaded = load_sweep(path.parent)
-    if loaded.digest != _load_record(run / "run.toml")["launch"]["plan_sha256"]:
+    manifest = _load_record(run / "run.toml")
+    if loaded.digest != manifest["launch"]["plan_sha256"]:
         raise ValueError("frozen sweep digest changed")
-    artifacts, rows = {}, []
-    for index, point in enumerate(loaded.points):
-        arrays, details = compute(point)
+    frozen = {}
+    for name, digest in manifest["spec_sha256"].items():
+        frozen.setdefault(str(Path(name).parent), {})[name] = digest
+    artifacts, rows, completed, failed = {}, [], [], []
+    count = len(loaded.points)
+    for index, entry in enumerate(loaded.manifest["points"]):
         target = run / "artifacts/points" / f"{index:06d}"
         target.mkdir(parents=True)
+        error = None
+        try:
+            point = loaded.points[index]
+            arrays, details = compute(point)
+            metrics = metric_values(point.definition.metrics, arrays)
+        except EngineSelectionError:
+            raise
+        except Exception as exc:
+            traceback.print_exc()
+            error = failure_message(exc) or type(exc).__name__
+        # A failure is the point's own only on its frozen inputs; a changed one ends the sweep.
+        for name, digest in frozen[f"points/{index:06d}"].items():
+            if _digest((path.parent / name).read_bytes()) != digest:
+                raise ValueError(f"frozen input digest mismatch: {name}")
+        if error is not None:
+            failed.append({"index": index, "coordinate": entry["coordinate"], "error": error})
+            file = target / "failure.toml"
+            publish_toml(
+                file, {"record_version": 1, **failed[-1], "plan_sha256": entry["plan_sha256"]}
+            )
+            artifacts[f"point_{index}_failure"] = {
+                "path": str(file.relative_to(run)),
+                "sha256": _digest(file.read_bytes()),
+            }
+            print(f"point {index + 1}/{count} failed: {error}", flush=True)
+            continue
         temporary = target / "output.tmp.npz"
         np.savez(temporary, **arrays)
         output = target / "output.npz"
         temporary.replace(output)
-        metrics = metric_values(point.definition.metrics, arrays)
         record = {
             "index": index,
-            "coordinate": loaded.manifest["points"][index]["coordinate"],
+            "coordinate": entry["coordinate"],
             "plan_sha256": point.digest,
             "metrics": metrics,
             "dimensions": list(point.system.dimensions),
@@ -61,11 +92,16 @@ def execute(path):
                 "sha256": _digest(file.read_bytes()),
             }
         rows.append(metrics)
-        print(f"point {index + 1}/{len(loaded.points)} completed: {metrics}", flush=True)
-    grids = {
-        name: np.array([row[name] for row in rows]).reshape(loaded.manifest["shape"])
-        for name in rows[0]
-    }
+        completed.append(index)
+        print(f"point {index + 1}/{count} completed: {metrics}", flush=True)
+    if not rows:
+        raise ValueError(f"every point failed; point 0: {failed[0]['error']}")
+    grids = {}
+    for name in rows[0]:
+        # A failed point leaves its entry empty.
+        values = np.full(count, np.nan)
+        values[completed] = [row[name] for row in rows]
+        grids[name] = values.reshape(loaded.manifest["shape"])
     output = run / "artifacts/output.npz"
     np.savez(output, **grids)
     artifacts["output"] = {
@@ -91,19 +127,21 @@ def execute(path):
     publish_toml(
         run / "result.toml",
         {
+            "record_version": 2,
             "kind": loaded.manifest["kind"],
-            "engine": loaded.points[0].definition.engine,
-            "device": loaded.points[0].definition.device,
+            "engine": loaded.base.definition.engine,
+            "device": loaded.base.definition.device,
             "dimensions": list(loaded.system.dimensions),
             "plan_sha256": loaded.digest,
             "shape": loaded.manifest["shape"],
+            "failed_points": failed,
             "metrics": {name: values.tolist() for name, values in grids.items()},
             "summary": {
                 name: {
-                    "minimum": float(values.min()),
-                    "maximum": float(values.max()),
-                    "minimum_point": int(values.argmin()),
-                    "maximum_point": int(values.argmax()),
+                    "minimum": float(np.nanmin(values)),
+                    "maximum": float(np.nanmax(values)),
+                    "minimum_point": int(np.nanargmin(values)),
+                    "maximum_point": int(np.nanargmax(values)),
                 }
                 for name, values in grids.items()
             },

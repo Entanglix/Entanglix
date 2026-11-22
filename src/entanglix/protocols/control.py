@@ -16,13 +16,13 @@ from pydantic import Field, model_validator
 
 from entanglix.engines.frames import matrix, prepare_dynamics
 from entanglix.evolution import Carrier, EvolutionInput, RotatingFrame, normalize_input
-from entanglix.models import ConstructedSystem, StrictModel, load_system
+from entanglix.models import ConstructedSystem, StrictModel, SystemLoader
 from entanglix.protocols import (
     SystemSource,
     base_files,
+    override_parameters,
     override_system,
     read_inputs,
-    with_parameters,
     write_frozen,
 )
 from entanglix.protocols.plans import FrameSpec, Refinement
@@ -499,16 +499,16 @@ def load_control(
     _vary(document, values or {})
     spec = ControlSpec.model_validate(document)
     source, catalog = spec.resolve_system(protocol, runs_root, replay_source)
-    authored = source.read_bytes()
-    original = load_system(source, content=with_parameters(authored, spec.parameters))
+    source = source.resolve()
+    # Freezing checks the authored bytes the model was built from, before any override.
+    files = {}
+    original = SystemLoader().load(source, parameters=spec.parameters, files=files)
     if spec.evaluation is not None:
         # Only the names are checked here; the corrector builds each sampled model.
-        override_system(authored, dict.fromkeys(spec.evaluation.quantities, 0.0))
+        override_system(files[source.name], dict.fromkeys(spec.evaluation.quantities, 0.0))
     paths, hashes = _system_inputs(
-        source, original, reserved={"control.toml", "problem.toml", STARTING_PULSE}
+        source, None, reserved={"control.toml", "problem.toml", STARTING_PULSE}, files=files
     )
-    # Base digests and freezing checks use the authored bytes, before any override.
-    hashes["system.toml"] = hashlib.sha256(authored).hexdigest()
     if protocol in {path.resolve() for path in paths.values()}:
         raise ValueError("control spec must be distinct from its system inputs")
     paths["control.toml"] = protocol
@@ -712,7 +712,10 @@ def compile_control(
         definition["starting_pulse"] = {"file": STARTING_PULSE}
         frozen[STARTING_PULSE] = start_bytes
     frozen["control.toml"] = tomli_w.dumps(definition).encode("utf-8")
-    frozen["system.toml"] = with_parameters(frozen["system.toml"], loaded.definition.parameters)
+    frozen["system.toml"], files = override_parameters(
+        frozen["system.toml"], loaded.definition.parameters, frozen.__getitem__
+    )
+    frozen.update(files)
     frozen["problem.toml"] = loaded.problem_bytes
     frozen.update(base)
     write_frozen(directory, frozen)

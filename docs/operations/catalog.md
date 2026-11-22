@@ -49,7 +49,7 @@ Staging refuses:
 - a run that is not completed;
 - a run outside `<runs_root>/<system_id>/<run_id>`, or one whose frozen inputs no longer match their recorded digests;
 - a run that holds no design of the requested kind, such as a pulse from a simulation;
-- a sweep without `--point`, a point outside the grid, and a calibration with several solutions without `--solution`, or with no solution;
+- a sweep without `--point`, a point outside the grid, a failed point, and a calibration with several solutions without `--solution`, or with no solution;
 - a pulse not in the neutral form, or a published system file that does not validate;
 - an empty claim.
 

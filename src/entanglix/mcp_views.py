@@ -189,7 +189,10 @@ def attempt_data(record):
             if protocol == "sweep":
                 from entanglix.protocols.sweep import partial_results
 
-                item["points"] = partial_results(Path(a["path"]))["completed_count"]
+                progress = partial_results(Path(a["path"]))
+                item["points"] = progress["completed_count"]
+                if failed := progress.get("failed_count"):
+                    item["failed_points"] = failed
             else:
                 values = a["varied_values"]
                 values = values[0] if len(values) == 1 else {}

@@ -14,6 +14,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from entanglix.corrector import CHECK_DEFINITIONS
+from entanglix.protocols import target_fields
 from entanglix.runner import (
     _load_record,
     _read_attempt,
@@ -41,7 +42,7 @@ STOP_REASONS = (
     "review_handoff",
 )
 TARGET = re.compile(
-    r"^(parameters\.[^.]+|evolution\.drive_amplitudes_ghz\.[^.]+|"
+    r"^(parameters\.[^.]+(\.[^.]+)?|evolution\.drive_amplitudes_ghz\.[^.]+|"
     r"evolution\.carriers\.[^.]+\.frequency_ghz|evolution\.frame\.frequencies_ghz\.[^.]+|"
     r"pulse\.seed)$"
 )
@@ -566,7 +567,7 @@ def _in_scope(base, hashes, points, defaults):
             if target not in effective and defaults is not None:
                 cursor = defaults
                 try:
-                    for field in target.split("."):
+                    for field in target_fields(target):
                         cursor = cursor[field]
                 except (KeyError, TypeError) as exc:
                     raise ValueError(f"scope target is not declared in base: {target}") from exc

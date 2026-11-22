@@ -126,7 +126,7 @@ def _device(run: Path, system: Path, prefix: str, content: bytes | None = None):
     return files, sources
 
 
-def _sweep_point(run: Path, point: int | None) -> tuple[Path, dict]:
+def _sweep_point(run: Path, point: int | None, result: dict) -> tuple[Path, dict]:
     """A sweep point's frozen system, which holds its parameter values, and the point's values."""
     from entanglix.protocols.sweep import SweepSpec
     from entanglix.runner import _load_record
@@ -136,6 +136,9 @@ def _sweep_point(run: Path, point: int | None) -> tuple[Path, dict]:
     manifest = _load_record(run / "spec/sweep-manifest.toml")
     if type(point) is not int or not 0 <= point < len(manifest["points"]):
         raise ValueError(f"the sweep has no point {point!r}")
+    for failed in result.get("failed_points", []):
+        if failed["index"] == point:
+            raise ValueError(f"sweep point {point} failed: {failed['error']}")
     spec = SweepSpec.model_validate(_load_record(run / "spec/sweep.toml"))
     coordinate = manifest["points"][point]["coordinate"]
     values = {}
@@ -240,7 +243,7 @@ def register_result(
         content = None
         device = {"path": f"{folder}/device"}
         if protocol == "sweep":
-            system, context["sweep"] = _sweep_point(run, point)
+            system, context["sweep"] = _sweep_point(run, point, result)
             selected["point"] = point
         elif protocol == "calibrate":
             number = chosen_solution(result, solution, "stage")

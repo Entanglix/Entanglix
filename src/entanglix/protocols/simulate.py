@@ -22,8 +22,8 @@ from entanglix.corrector.dynamics import check_listing
 from entanglix.corrector.metrics import Metric
 from entanglix.engines.selection import EngineSelectionError, select_engine
 from entanglix.installation import environment_lease, missing_hint
-from entanglix.models import StrictModel, load_system
-from entanglix.protocols import SystemSource, with_parameters
+from entanglix.models import StrictModel, SystemLoader
+from entanglix.protocols import SystemSource, override_parameters
 from entanglix.protocols.plans import EvolutionSpec, Refinement, load_plan
 from entanglix.runner import (
     _cpu_job_context,
@@ -82,21 +82,23 @@ def _adjacent(root, name):
     return path
 
 
-def compile_simulation(
+def compile_simulation(*arguments, **options):
+    """Compile and check in the synchronized job environment, before admission."""
+    return compile_base(*arguments, **options)[0]
+
+
+def compile_base(
     protocol: Path,
     directory: Path,
     extras: list[str],
     repository: Path,
     *,
-    probe_device=True,
     values=None,
     retain_base=False,
     runs_root=Path("research_runs"),
     replay_source=None,
-    pinned_engine=None,
-    record_environment=True,
 ):
-    """Compile and check in the synchronized job environment, before admission."""
+    """The launch record of a simulation and its loaded plan, which a sweep's points vary."""
     content = protocol.read_bytes()
     raw = tomllib.loads(content.decode())
     original = SimulationSpec.model_validate(raw)
@@ -117,7 +119,8 @@ def compile_simulation(
     ):
         raise ValueError("timeout_seconds must be finite and positive")
     source, catalog = spec.resolve_system(protocol.resolve(), runs_root, replay_source)
-    system = load_system(source)
+    loader = SystemLoader(spec.parameters)
+    system = loader.load(source)
     inputs, hashes = _system_inputs(source, system, reserved={"plan.toml", "simulate.toml"})
     base_inputs = {}
     base_paths = {}
@@ -146,9 +149,15 @@ def compile_simulation(
         if _digest((directory / name).read_bytes()) != hashes[name]:
             raise ValueError(f"system input changed during compilation: {name}")
     if spec.parameters:
-        system_file = directory / "system.toml"
-        system_file.write_bytes(with_parameters(system_file.read_bytes(), spec.parameters))
-        system = load_system(system_file)
+        overridden, files = override_parameters(
+            (directory / "system.toml").read_bytes(),
+            spec.parameters,
+            lambda name: (directory / name).read_bytes(),
+        )
+        for name, data in {"system.toml": overridden, **files}.items():
+            (directory / name).write_bytes(data)
+            inputs[name] = directory / name
+        system = loader.load(directory / "system.toml")
     definition = {
         "format_version": 1,
         "kind": spec.kind,
@@ -195,10 +204,11 @@ def compile_simulation(
         definition["evolution"] = evolution
     plan = directory / "plan.toml"
     plan.write_text(tomli_w.dumps(definition))
-    loaded = load_plan(directory / "system.toml", plan)
+    loaded = load_plan(directory / "system.toml", plan, system=system)
     # A replay keeps its source run's engine, whatever the current default.
-    if replay_source is not None:
-        pinned_engine = _load_record(replay_source / "run.toml")["engine"]
+    pinned_engine = (
+        _load_record(replay_source / "run.toml")["engine"] if replay_source is not None else None
+    )
     if spec.kind == "spectrum":
         if spec.needs.device != "cpu" or spec.needs.gradients:
             raise ValueError("spectrum requires device cpu without gradients")
@@ -234,13 +244,13 @@ def compile_simulation(
                 ) from exc
         definition.update(engine=selection.engine, device=spec.needs.device)
         plan.write_text(tomli_w.dumps(definition))
-        loaded = load_plan(directory / "system.toml", plan)
+        loaded = load_plan(directory / "system.toml", plan, system=system)
     canonical = spec.model_dump(exclude_none=True)
     canonical.pop("system_entry", None)
     canonical["system"] = "system.toml"
     (directory / "simulate.toml").write_text(tomli_w.dumps(canonical))
     gpu_check = None
-    if spec.needs.device == "cuda" and probe_device:
+    if spec.needs.device == "cuda":
         descriptor = os.environ.get("ENTANGLIX_GPU_LOCK_FD")
         if descriptor is None:
             raise ValueError("GPU launch check requires the inherited device lock")
@@ -254,7 +264,7 @@ def compile_simulation(
         if selection
         else {}
     )
-    return {
+    gate = {
         **catalog,
         "base_inputs": base_inputs,
         "scope_values": [values or {}],
@@ -279,10 +289,9 @@ def compile_simulation(
             repository / "uv.lock",
             extras=tuple(extras),
             gpu=gpu_check["gpu"] if gpu_check else None,
-        )
-        if record_environment
-        else None,
+        ),
     }
+    return gate, loaded
 
 
 def simulate(
@@ -476,6 +485,10 @@ def _launch_leased(
                             "calibrate": "calibrate.toml",
                         }[operation],
                     )
+                    if operation == "sweep":
+                        from entanglix.protocols.sweep import failed_points
+
+                        result["failed_count"] = len(failed_points(run))
                 except (Exception, KeyboardInterrupt) as exc:
                     status, exit_code = (
                         ("aborted", 130) if isinstance(exc, KeyboardInterrupt) else ("failed", 64)

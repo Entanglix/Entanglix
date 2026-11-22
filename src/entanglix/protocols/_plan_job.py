@@ -34,12 +34,12 @@ def compute(loaded):
 
             integrator = QuTiPIntegrator()
         else:
-            from entanglix.engines.selection import load_engine
+            from entanglix.engines.selection import EngineSelectionError, load_engine
 
             integrator, identity = load_engine(loaded.definition.engine)
             launch = _load_record(Path(os.environ["ENTANGLIX_RUN_DIR"]) / "run.toml")["launch"]
             if identity["record_sha256"] != launch["selection"].get("record_sha256"):
-                raise ValueError("engine installation changed after launch validation")
+                raise EngineSelectionError("engine installation changed after launch validation")
         result = integrator.evolve(loaded.system, loaded.request)
         arrays = {"times_ns": result.times_ns, "states": np.asarray(result.states)}
         arrays.update({f"observable.{name}": value for name, value in result.expectations.items()})

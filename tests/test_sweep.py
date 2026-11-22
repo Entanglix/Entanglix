@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -451,3 +452,284 @@ def test_metric_plot_uses_varying_axes(shape):
                 assert axes.get_xlabel() == varying[0].id
     finally:
         plt.close(figure)
+
+
+def failing_sweep(
+    root,
+    repository,
+    indices,
+    *,
+    place="point = loaded.points[index]",
+    axes=1,
+    fault='raise MemoryError("injected")',
+):
+    """A sweep of three points, or 2×2, whose job fails at some, in building or in solving."""
+    path, grid = sweep_files(root, axes=axes)
+    if axes == 1:
+        grid["axes"][0]["values"] = [0.2, 0.25, 0.3]
+    path.write_text(tomli_w.dumps(grid))
+    worker = repository / "src/entanglix/protocols/_sweep_job.py"
+    source = worker.read_text()
+    assert place in source
+    worker.write_text(
+        source.replace(
+            place,
+            f"if index in {indices}:\n                {fault}\n            {place}",
+        )
+    )
+    return path, grid
+
+
+def test_a_failure_at_point_zero_leaves_the_other_points_usable(
+    tmp_path, runner_repository, capsys
+):
+    from entanglix.catalog import register_result
+    from entanglix.cli import main
+    from entanglix.mcp_views import attempt_data, run_view
+
+    path, grid = failing_sweep(tmp_path, runner_repository, (0,))
+    grid["expectation"] = {"metric": "excited_population", "axis": "f0", "direction": "decreasing"}
+    path.write_text(tomli_w.dumps(grid))
+    launched = sweep(path, runs_root=tmp_path / "runs", repository=runner_repository)
+    run = Path(launched["path"])
+    record = read_run(run)
+    assert launched["status"] == record["status"] == "completed", record["log_tail"]
+    assert launched["failed_count"] == record["failed_count"] == 1
+    result = record["result"]
+    assert result["record_version"] == 2
+    [failure] = result["failed_points"]
+    assert failure["index"] == 0 and failure["coordinate"] == [0]
+    assert failure["error"] == "out of memory: MemoryError: injected"
+    values = result["metrics"]["excited_population"]
+    # JSON has no nan, so replies give the missing entry as null and the archive keeps nan.
+    assert values[0] is None and np.isfinite(values[1:]).all()
+    with np.load(run / "artifacts/output.npz") as archive:
+        np.testing.assert_array_equal(np.isnan(archive["excited_population"]), [True, False, False])
+    capsys.readouterr()
+    assert main(["read-run", str(run)]) == 0
+    reply = json.loads(
+        capsys.readouterr().out, parse_constant=lambda name: pytest.fail(f"{name} in the reply")
+    )
+    assert reply["result"]["metrics"]["excited_population"] == values
+    attempt = {"path": str(run), "base": None, "status": "completed", "varied_values": []}
+    study = {"path": str(run.parent.parent / "_investigations/study"), "attempts": [attempt]}
+    for view in (record, run_view(record), attempt_data(study)):
+        json.dumps(view, default=str, allow_nan=False)
+    assert result["summary"]["excited_population"]["minimum_point"] in {1, 2}
+    progress = record["sweep_progress"]
+    assert progress["failed_points"][0]["error"] == failure["error"]
+    assert [row["coordinate"] for row in progress["completed_points"]] == [[1], [2]]
+    assert "Traceback" in record["log_tail"]
+    names = ("integrity", "segments", "diagnostics", "declared_expectation")
+    assert set(names) <= {item["name"] for item in check_run(run)["checks"]}
+    reports = check_report(run, names, runner_repository)
+    for item in reports:
+        assert item.get("outcome", "pass") == "pass"
+        assert item["coverage"]["checked_points"] in ([1, 2], [2, 1])
+        assert item["coverage"]["uncovered_points"] == item["coverage"]["failed_points"] == [0]
+    assert register_result(run, "device", claim="the middle point", point=1)
+    with pytest.raises(ValueError, match="sweep point 0 failed: out of memory"):
+        register_result(run, "device", claim="the failed point", point=0)
+    replay = rerun(run, repository=runner_repository)
+    assert replay["status"] == "completed" and replay["failed_count"] == 1
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        ("system.toml", "content + b'#'"),
+        ("system.toml", "b'['"),
+        ("plan.toml", "content + b'#'"),
+        ("system.toml", None),
+    ],
+)
+def test_a_frozen_input_changed_during_the_run_fails_the_sweep(
+    tmp_path, runner_repository, name, content
+):
+    from entanglix.catalog import register_result
+
+    change = (
+        "changed.unlink()"
+        if content is None
+        else f"content = changed.read_bytes(); changed.chmod(0o644); changed.write_bytes({content})"
+    )
+    path, _ = failing_sweep(
+        tmp_path,
+        runner_repository,
+        (1,),
+        fault=f'changed = path.parent / "points/000001/{name}"; {change}',
+    )
+    launched = sweep(path, runs_root=tmp_path / "runs", repository=runner_repository)
+    run = Path(launched["path"])
+    record = read_run(run)
+    assert launched["status"] == record["status"] == "failed"
+    reason = "No such file" if content is None else "frozen input digest mismatch"
+    assert f"{reason}" in record["log_tail"] and f"points/000001/{name}" in record["log_tail"]
+    # The finished point stays readable, the changed one is no point failure, and none follows.
+    progress = record["sweep_progress"]
+    assert [item["coordinate"] for item in progress["completed_points"]] == [[0]]
+    assert progress["failed_points"] == [] and launched["failed_count"] == 0
+    assert "result" not in record
+    with pytest.raises(ValueError, match="completed"):
+        check_run(run, ("integrity",), repository=runner_repository)
+    with pytest.raises(ValueError, match="needs a completed run"):
+        register_result(run, "device", claim="the finished point", point=0)
+
+
+def test_an_engine_changed_during_the_run_fails_the_sweep(tmp_path, runner_repository):
+    path, _ = failing_sweep(
+        tmp_path,
+        runner_repository,
+        (1,),
+        place="arrays, details = compute(point)",
+        fault='raise EngineSelectionError("engine installation changed")',
+    )
+    launched = sweep(path, runs_root=tmp_path / "runs", repository=runner_repository)
+    progress = read_run(Path(launched["path"]))["sweep_progress"]
+    assert launched["status"] == "failed" and launched["failed_count"] == 0
+    assert progress["completed_count"] == 1
+
+
+def test_expectation_covers_only_the_lines_it_compared(tmp_path, runner_repository):
+    path, grid = failing_sweep(tmp_path, runner_repository, (0,), axes=2)
+    grid["expectation"] = {"metric": "excited_population", "axis": "f0", "direction": "decreasing"}
+    path.write_text(tomli_w.dumps(grid))
+    run = Path(sweep(path, runs_root=tmp_path / "runs", repository=runner_repository)["path"])
+    [item] = check_report(run, ("declared_expectation",), runner_repository)
+    # Points 0 and 2 form one line along f0; point 2 alone has no trend.
+    assert item["outcome"] == "pass" and [c["line_index"] for c in item["checks"]] == [1]
+    assert item["coverage"]["checked_points"] == [1, 3]
+    assert item["coverage"]["uncovered_points"] == [0, 2]
+    assert item["coverage"]["failed_points"] == [0]
+
+
+def test_failed_evidence_points_leave_a_bounded_check_inapplicable(tmp_path, runner_repository):
+    path, grid = failing_sweep(
+        tmp_path, runner_repository, (0, 2), place="arrays, details = compute(point)"
+    )
+    del grid["evidence_metric"]
+    path.write_text(tomli_w.dumps(grid))
+    launched = sweep(path, runs_root=tmp_path / "runs", repository=runner_repository)
+    run = Path(launched["path"])
+    assert launched["status"] == "completed" and launched["failed_count"] == 2
+    integrity, segments = check_report(run, ("integrity", "segments"), runner_repository)
+    assert integrity["outcome"] == "pass"
+    assert integrity["coverage"]["checked_points"] == [1]
+    assert segments["outcome"] == "inapplicable"
+    assert segments["reason"] == "every point this check selects failed"
+    assert segments["coverage"]["checked_points"] == []
+
+
+@pytest.mark.parametrize("rates", [[0.0], [0.0, 0.02]])
+def test_a_point_the_selected_engine_cannot_run_refuses_the_sweep(tmp_path, monkeypatch, rates):
+    path, grid = sweep_files(tmp_path, axes=1)
+    document = _load_record(tmp_path / "system.toml")
+    document["parameters"]["rate"] = {"value": 0.0, "unit": "1/ns"}
+    document["dissipators"][0]["rate"] = {"parameter": "rate"}
+    (tmp_path / "system.toml").write_text(tomli_w.dumps(document))
+    base = _load_record(tmp_path / "simulate.toml")
+    base["parameters"]["rate"] = 0.0
+    base["engine"] = "closed"
+    (tmp_path / "simulate.toml").write_text(tomli_w.dumps(base))
+    grid["axes"][0].update(target="parameters.rate", values=rates)
+    path.write_text(tomli_w.dumps(grid))
+    closed = SimpleNamespace(
+        capabilities=lambda: SimpleNamespace(device_kind="cpu", open_system=False)
+    )
+    monkeypatch.setattr("entanglix.engines.selection.load_engine", lambda name: (closed, {}))
+    target = tmp_path / "compiled"
+    target.mkdir()
+    if len(rates) == 1:
+        assert compile_sweep(path, target, [], ROOT)["engine"] == "closed"
+        return
+    with pytest.raises(ValueError, match="point 1: engine closed does not support open-system"):
+        compile_sweep(path, target, [], ROOT)
+
+
+def test_a_sweep_fails_only_when_every_point_does(tmp_path, runner_repository):
+    path, _ = failing_sweep(tmp_path, runner_repository, (0, 1, 2))
+    launched = sweep(path, runs_root=tmp_path / "runs", repository=runner_repository)
+    record = read_run(Path(launched["path"]))
+    assert launched["status"] == record["status"] == "failed"
+    assert launched["failed_count"] == record["failed_count"] == 3
+    assert "every point failed; point 0: out of memory" in record["log_tail"]
+    assert "result" not in record and record["sweep_progress"]["completed_count"] == 0
+
+
+def test_integrity_covers_updated_points_and_earlier_results_stay_readable(
+    tmp_path, runner_repository
+):
+    """An off-diagonal observable compares the job's operators with separately built ones."""
+    system = _load_record(ROOT / "examples/fluxonium/system.toml")
+    system["parameters"] = {
+        "phi": {"value": 0.25, "unit": "Phi0"},
+        "EL": {"value": 0.4, "unit": "GHz"},
+    }
+    system["model"]["external_fluxes"] = [{"branch": "inductor", "value": {"parameter": "phi"}}]
+    system["model"]["branches"][1]["inductive_energy"] = {"parameter": "EL"}
+    (tmp_path / "system.toml").write_text(tomli_w.dumps(system))
+    state = np.zeros(6, dtype=complex)
+    state[0], state[1] = 1 / np.sqrt(2), 1j / np.sqrt(2)
+    np.savez(tmp_path / "state.npz", psi=state)
+    spec = {
+        "format_version": 1,
+        "system": "system.toml",
+        "parameters": {"phi": 0.25, "EL": 0.4},
+        "evolution": {
+            "initial_state": "psi",
+            "array_file": "state.npz",
+            "times_ns": {"start": 0, "stop": 1, "count": 3},
+            "observables": {"charge": "charge", "phase": "phase"},
+        },
+    }
+    (tmp_path / "simulate.toml").write_text(tomli_w.dumps(spec))
+    grid = {
+        "format_version": 1,
+        "base": "simulate.toml",
+        "axes": [
+            {"id": "phi", "target": "parameters.phi", "values": [0.1, 0.4]},
+            {"id": "EL", "target": "parameters.EL", "values": [0.3, 0.7]},
+        ],
+    }
+    path = tmp_path / "sweep.toml"
+    path.write_text(tomli_w.dumps(grid))
+    launched = sweep(path, runs_root=tmp_path / "runs", repository=runner_repository)
+    run = Path(launched["path"])
+    assert launched["failed_count"] == 0, read_run(run)["log_tail"]
+    [integrity] = check_report(run, ("integrity",), runner_repository)
+    assert integrity["outcome"] == "pass"
+    assert integrity["coverage"]["checked_points"] == [0, 1, 2, 3]
+    # A result from before this version has neither field.
+    result = _load_record(run / "result.toml")
+    assert result.pop("record_version") == 2 and result.pop("failed_points") == []
+    publish_toml(run / "result.toml", result, replace=True)
+    assert read_run(run)["failed_count"] == 0
+    assert check_report(run, ("integrity",), runner_repository)[0]["outcome"] == "pass"
+
+
+@pytest.mark.parametrize(
+    ("target", "value", "message"),
+    [
+        ("parameters.f0", -0.1, "positive finite"),
+        ("evolution.carriers.drive.frequency_ghz", 0.0, "greater than 0"),
+        ("evolution.frame.frequencies_ghz.r", -0.1, "greater than or equal to 0"),
+    ],
+)
+def test_invalid_point_domains_reject_before_admission(tmp_path, target, value, message):
+    path, grid = sweep_files(tmp_path, axes=1)
+    document = _load_record(tmp_path / "system.toml")
+    document["drives"] = [{"id": "drive", "factors": ["r.position"]}]
+    (tmp_path / "system.toml").write_text(tomli_w.dumps(document))
+    base = _load_record(tmp_path / "simulate.toml")
+    base["evolution"].update(
+        drive_amplitudes_ghz={"drive": 0.0},
+        carriers={"drive": {"frequency_ghz": 0.2, "phase_rad": 0.0}},
+        frame={"rwa": True, "frequencies_ghz": {"r": 0.2}},
+    )
+    (tmp_path / "simulate.toml").write_text(tomli_w.dumps(base))
+    grid["axes"][0].update(target=target, values=[0.2, value])
+    path.write_text(tomli_w.dumps(grid))
+    target = tmp_path / "compiled"
+    target.mkdir()
+    with pytest.raises(ValueError, match=message):
+        compile_sweep(path, target, [], ROOT)

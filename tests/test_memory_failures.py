@@ -29,8 +29,8 @@ def test_allocation_failure_identified_at_gate_or_in_retained_job(
         worker = runner_repository / "src/entanglix/protocols/simulate.py"
         worker.write_text(
             worker.read_text().replace(
-                "    system = load_system(source)",
-                "    " + ALLOCATION_FAILURE + "system = load_system(source)",
+                "    system = loader.load(source)",
+                "    " + ALLOCATION_FAILURE + "system = loader.load(source)",
                 1,
             )
         )

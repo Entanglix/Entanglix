@@ -17,7 +17,7 @@ from scipy.linalg import expm
 
 from entanglix.engines import QuTiPIntegrator
 from entanglix.evolution import Carrier, EvolutionInput, RotatingFrame
-from entanglix.models import load_system
+from entanglix.models import SystemLoader, load_system
 from entanglix.protocols import override_system
 from entanglix.protocols.control import (
     AMICODE_REVISION,
@@ -572,6 +572,25 @@ def test_carrier_mismatch_rejects_a_zero_projected_channel(control_files):
     path.write_text(tomli_w.dumps(definition))
     with pytest.raises(ValueError, match="channel 'x': exported drive is zero.*carrier frequency"):
         load_control(path)
+
+
+@pytest.mark.parametrize("name", ["system.toml", "operators.npz"])
+def test_input_changed_as_the_model_is_built_is_refused(control_files, tmp_path, monkeypatch, name):
+    path, _ = control_files
+    load = SystemLoader.load
+
+    def load_then_mutate(self, *args, **kwargs):
+        system = load(self, *args, **kwargs)
+        changed = path.parent / name
+        changed.write_bytes(changed.read_bytes() + b"\n")
+        return system
+
+    monkeypatch.setattr(SystemLoader, "load", load_then_mutate)
+    target = tmp_path / "compiled"
+    target.mkdir()
+    with pytest.raises(ValueError, match=f"changed during compilation: {name}"):
+        compile_control(path, target)
+    assert list(target.iterdir()) == []
 
 
 def test_changed_system_input_is_refused_before_freezing(control_files, tmp_path, monkeypatch):

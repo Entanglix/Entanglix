@@ -12,7 +12,7 @@ from entanglix.runner import _load_record
 
 def sweep_listing(loaded):
     policy = load_policy()
-    listing = check_listing(loaded.points[0], policy=policy)
+    listing = check_listing(loaded.base, policy=policy)
     corners = int(np.prod([1 if size == 1 else 2 for size in loaded.manifest["shape"]]))
     for entry in listing["checks"]:
         if entry["name"] in {"segments", "spectral_refinement"}:
@@ -59,38 +59,48 @@ def sweep_checks(loaded, source, request, declaration, policy):
     shape = tuple(loaded.manifest["shape"])
     with np.load(source / "artifacts/output.npz", allow_pickle=False) as archive:
         grids = {name: np.array(archive[name]) for name in archive.files}
+    count = len(loaded.points)
+    recorded = _load_record(source / "result.toml")
+    failed = {item["index"] for item in recorded.get("failed_points", [])}
+    successful = [index for index in range(count) if index not in failed]
     metric = grids[loaded.definition.evidence_metric] if loaded.definition.evidence_metric else None
-    if metric is not None and (metric.shape != shape or not np.isfinite(metric).all()):
+    if metric is not None and (
+        metric.shape != shape or not np.isfinite(metric.ravel()[successful]).all()
+    ):
         raise ValueError("stored sweep metric does not match the declared grid")
-    effective = [
-        replace(point, definition=point.definition.model_copy(update={"refinement": declaration}))
-        for point in loaded.points
-    ]
+
+    def effective(index):
+        point = loaded.points[index]
+        return replace(
+            point, definition=point.definition.model_copy(update={"refinement": declaration})
+        )
+
     diagnostic_rows = []
     warnings = None
     if "diagnostics" in request["checks"] and loaded.manifest["kind"] == "lindblad":
-        warning_values = []
-        for index, point in enumerate(effective):
+        warning_values = np.zeros(count)
+        for index in successful:
             _, arrays = _point_output(source, index)
-            item = diagnostics(point, arrays, policy)
+            item = diagnostics(effective(index), arrays, policy)
             diagnostic_rows.append({"index": index, **item})
-            warning_values.append(
-                max(
-                    (
-                        w["population"] if w["triggered"] else 0
-                        for w in item["values"]["top_level_population"]
-                    ),
-                    default=0,
-                )
+            warning_values[index] = max(
+                (
+                    w["population"] if w["triggered"] else 0
+                    for w in item["values"]["top_level_population"]
+                ),
+                default=0,
             )
-        warnings = np.array(warning_values).reshape(shape)
+        warnings = warning_values.reshape(shape)
     selection, reason = None, ""
     if set(request["checks"]) & {"segments", "spectral_refinement"}:
         try:
-            selection = select_evidence(shape, metric=metric, warnings=warnings, policy=policy)
+            selection = select_evidence(
+                shape, metric=metric, warnings=warnings, failed=frozenset(failed), policy=policy
+            )
         except ValueError as exc:
             reason = str(exc)
     outcomes = []
+    compared = set()
     for name in request["checks"]:
         dynamics = loaded.manifest["kind"] == "lindblad"
         if (name in {"integrity", "segments", "diagnostics"} and not dynamics) or (
@@ -114,21 +124,34 @@ def sweep_checks(loaded, source, request, declaration, policy):
                 grid_axis = loaded.definition.axes[axis].values
                 order = np.argsort(grid_axis)
                 lines = np.moveaxis(values, axis, -1).reshape(-1, shape[axis])[:, order]
-                checks = [
-                    dict(
-                        series_checks(
-                            loaded.manifest["kind"],
-                            line,
-                            monotonic_direction=expected.direction,
-                            policy=policy,
-                        )[0],
-                        line_index=index,
+                indices = np.moveaxis(np.arange(count).reshape(shape), axis, -1)
+                indices = indices.reshape(-1, shape[axis])[:, order]
+                checks = []
+                for index, (line, members) in enumerate(zip(lines, indices)):
+                    kept = [int(member) not in failed for member in members]
+                    # One value has no trend, unless the axis itself declares one value.
+                    if sum(kept) < min(2, shape[axis]):
+                        continue
+                    compared.update(members[kept].tolist())
+                    checks.append(
+                        dict(
+                            series_checks(
+                                loaded.manifest["kind"],
+                                line[kept],
+                                monotonic_direction=expected.direction,
+                                policy=policy,
+                            )[0],
+                            line_index=index,
+                        )
                     )
-                    for index, line in enumerate(lines)
-                ]
                 item = {
                     "name": name,
-                    "outcome": "fail" if any(c["outcome"] == "fail" for c in checks) else "pass",
+                    "outcome": "fail"
+                    if any(c["outcome"] == "fail" for c in checks)
+                    else "pass"
+                    if checks
+                    else "inapplicable",
+                    **({} if checks else {"reason": "every line has too few successful points"}),
                     "scope": "all grid lines along the declared axis, ordered by its numeric value",
                     "metric": expected.metric,
                     "axis": expected.axis,
@@ -144,12 +167,16 @@ def sweep_checks(loaded, source, request, declaration, policy):
         elif name in {"segments", "spectral_refinement"} and reason:
             item = inapplicable(name, reason, scope="bounded grid evidence")
         else:
-            indices = range(len(effective)) if name == "integrity" else selection.points
             rows = []
-            for index in indices:
+            reported_grids = (
+                {key: np.asarray(values) for key, values in recorded["metrics"].items()}
+                if name == "integrity"
+                else {}
+            )
+            for index in successful if name == "integrity" else selection.points:
                 result, arrays = _point_output(source, index)
-                point = effective[index]
-                if result["index"] != index or result["plan_sha256"] != loaded.points[index].digest:
+                point = effective(index)
+                if result["index"] != index or result["plan_sha256"] != point.digest:
                     raise ValueError("point result does not match its frozen plan")
                 item = (
                     integrity(point, arrays, result, policy)
@@ -160,10 +187,9 @@ def sweep_checks(loaded, source, request, declaration, policy):
                 )
                 if name == "integrity":
                     coordinate = tuple(loaded.manifest["points"][index]["coordinate"])
-                    aggregate = _load_record(source / "result.toml")["metrics"]
                     for metric_name in point.definition.metrics:
                         values = grids[metric_name]
-                        reported = np.asarray(aggregate[metric_name])
+                        reported = reported_grids[metric_name]
                         residual = (
                             float("inf")
                             if values.shape != shape or reported.shape != shape
@@ -195,8 +221,9 @@ def sweep_checks(loaded, source, request, declaration, policy):
                 "outcome": "fail"
                 if any(row["outcome"] == "fail" for row in rows)
                 else "inapplicable"
-                if any(row["outcome"] == "inapplicable" for row in rows)
+                if not rows or any(row["outcome"] == "inapplicable" for row in rows)
                 else "pass",
+                **({} if rows else {"reason": "every point this check selects failed"}),
                 "scope": "all retained points"
                 if name == "integrity"
                 else "selected points only; no convergence claim at unsampled points",
@@ -205,12 +232,13 @@ def sweep_checks(loaded, source, request, declaration, policy):
         checked = {
             row["index"] for row in item.get("points", []) if row.get("outcome") != "inapplicable"
         }
-        if name == "declared_expectation" and item.get("outcome") in {"pass", "fail"}:
-            checked = set(range(len(effective)))
+        if name == "declared_expectation":
+            checked = compared
         item["coverage"] = {
-            "point_count": len(effective),
+            "point_count": count,
             "checked_points": sorted(checked),
-            "uncovered_points": [i for i in range(len(effective)) if i not in checked],
+            "uncovered_points": [i for i in range(count) if i not in checked],
+            **({"failed_points": sorted(failed)} if failed else {}),
             "selection_reasons": {str(i): list(selection.reasons[i]) for i in selection.points}
             if selection and name in {"segments", "spectral_refinement"}
             else {},

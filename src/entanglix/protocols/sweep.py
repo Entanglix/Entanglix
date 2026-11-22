@@ -6,6 +6,7 @@ import itertools
 import json
 import math
 import tomllib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -13,14 +14,16 @@ from typing import Literal
 import tomli_w
 from pydantic import Field, model_validator
 
-from entanglix.models import StrictModel
-from entanglix.protocols.plans import load_plan
+from entanglix.engines.selection import EngineSelectionError, evolves_open_systems
+from entanglix.models import StrictModel, SystemLoader, check_values
+from entanglix.protocols import override_parameters, target_fields
+from entanglix.protocols.plans import LoadedPlan, load_plan, read_plan
 from entanglix.protocols.simulate import (
     _adjacent,
     _launch_protocol,
-    compile_simulation,
+    compile_base,
 )
-from entanglix.runner import _digest
+from entanglix.runner import _digest, _load_record
 
 
 class Axis(StrictModel):
@@ -70,10 +73,11 @@ class SweepSpec(StrictModel):
 
 
 def _set_target(document, target, value):
-    fields = target.split(".")
+    fields = target_fields(target)
     allowed = (
         len(fields) == 2
         and fields[0] == "parameters"
+        and fields[1].count(".") <= 1
         or len(fields) == 3
         and fields[:2] == ["evolution", "drive_amplitudes_ghz"]
         or len(fields) == 4
@@ -94,40 +98,73 @@ def _set_target(document, target, value):
     cursor[fields[-1]] = value
 
 
+class Points(Sequence):
+    """A sweep's points, each built when it is asked for and not kept."""
+
+    def __init__(self, root: Path, entries: list[dict], loader: SystemLoader):
+        self._root, self._entries, self._loader = root, entries, loader
+
+    def __len__(self):
+        return len(self._entries)
+
+    def __getitem__(self, index):
+        if not 0 <= index < len(self):
+            raise IndexError(index)
+        directory = self._root / "points" / f"{index:06d}"
+        system = self._loader.load(directory / "system.toml")
+        point = load_plan(directory / "system.toml", directory / "plan.toml", system=system)
+        if point.digest != self._entries[index]["plan_sha256"]:
+            raise ValueError(f"frozen point {index} plan digest changed")
+        return point
+
+
 @dataclass(frozen=True)
 class LoadedSweep:
     definition: SweepSpec
     manifest: dict
-    points: tuple
+    base: LoadedPlan
+    points: Points
     digest: str
     inputs: dict
     input_digests: dict
 
     @property
     def system(self):
-        return self.points[0].system
+        return self.base.system
 
 
-def load_sweep(root):
+def load_sweep(root, *, base=None):
+    """Check every frozen point's identity; points are built one at a time.
+
+    The base is built here unless it is given.
+    """
     root = Path(root).resolve()
     definition = SweepSpec.model_validate(tomllib.loads((root / "sweep.toml").read_text()))
     manifest = tomllib.loads((root / "sweep-manifest.toml").read_text())
-    points = []
+    loader = SystemLoader(
+        target.removeprefix("parameters.")
+        for axis in definition.axes
+        for target in [axis.target, *axis.linked_values]
+        if target.startswith("parameters.")
+    )
     inputs = {name: root / name for name in manifest["base_inputs"]}
     inputs.update({name: root / name for name in ("sweep.toml", "sweep-manifest.toml")})
     for index, entry in enumerate(manifest["points"]):
         directory = root / "points" / f"{index:06d}"
-        point = load_plan(directory / "system.toml", directory / "plan.toml")
+        point = read_plan(directory / "system.toml", directory / "plan.toml")
         if point.digest != entry["plan_sha256"]:
             raise ValueError(f"frozen point {index} plan digest changed")
-        points.append(point)
         inputs.update({str(path.relative_to(root)): path for path in point.inputs.values()})
     identity = {"spec": definition.model_dump(exclude_none=True), "manifest": manifest}
     digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    if base is None:
+        system = loader.load(root / "system.toml")
+        base = load_plan(root / "system.toml", root / "plan.toml", system=system)
     return LoadedSweep(
         definition,
         manifest,
-        tuple(points),
+        base,
+        Points(root, manifest["points"], loader),
         digest,
         inputs,
         {name: _digest(path.read_bytes()) for name, path in inputs.items()},
@@ -144,11 +181,11 @@ def compile_sweep(
     runs_root=Path("research_runs"),
     replay_source=None,
 ):
+    """Build the base once, then freeze every point after checking its declarations and values."""
     content = protocol.read_bytes()
     spec = SweepSpec.model_validate(tomllib.loads(content.decode()))
-    base_path = _adjacent(protocol.parent, spec.base)
-    gate = compile_simulation(
-        base_path,
+    gate, loaded_base = compile_base(
+        _adjacent(protocol.parent, spec.base),
         directory,
         extras,
         repository,
@@ -156,7 +193,7 @@ def compile_sweep(
         runs_root=runs_root,
         replay_source=replay_source,
     )
-    base = tomllib.loads((directory / "simulate.toml").read_text())
+    base = _load_record(directory / "simulate.toml")
     if (spec.evidence_metric is not None and spec.evidence_metric not in base["metrics"]) or (
         spec.expectation and spec.expectation.metric not in base["metrics"]
     ):
@@ -165,42 +202,43 @@ def compile_sweep(
     for axis in spec.axes:
         for target in [axis.target, *axis.linked_values]:
             _set_target(copy.deepcopy(base), target, axis.values[0])
+    plan = _load_record(directory / "plan.toml")
+    paths = read_plan(directory / "system.toml", directory / "plan.toml").inputs
+    frozen = {name: path.read_bytes() for name, path in paths.items() if name != "plan.toml"}
+    open_systems = gate["kind"] == "spectrum" or evolves_open_systems(gate["engine"])
     shape = [len(axis.values) for axis in spec.axes]
     points = []
     scope_values = []
     for index, coordinate in enumerate(itertools.product(*(range(n) for n in shape))):
-        point_spec = copy.deepcopy(base)
         varied = {}
         for axis, offset in zip(spec.axes, coordinate):
             varied[axis.target] = axis.values[offset]
-            _set_target(point_spec, axis.target, axis.values[offset])
-            for target, values in axis.linked_values.items():
-                varied[target] = values[offset]
-                _set_target(point_spec, target, values[offset])
+            varied.update({name: values[offset] for name, values in axis.linked_values.items()})
         scope_values.append(varied)
-        point_path = directory / "point-source.toml"
-        point_path.write_text(tomli_w.dumps(point_spec))
+        point = copy.deepcopy({"parameters": base["parameters"], **plan})
+        for name, value in varied.items():
+            _set_target(point, name, value)
+        system, files = override_parameters(
+            frozen["system.toml"], point.pop("parameters"), frozen.__getitem__
+        )
         target = directory / "points" / f"{index:06d}"
         target.mkdir(parents=True)
-        # Every point runs on the base's resolved engine.
-        point_gate = compile_simulation(
-            point_path,
-            target,
-            extras,
-            repository,
-            probe_device=False,
-            pinned_engine=gate["engine"],
-            record_environment=False,
-        )
-        (target / "simulate.toml").unlink()
-        points.append(
-            {
-                "index": index,
-                "coordinate": list(coordinate),
-                "plan_sha256": point_gate["plan_sha256"],
-            }
-        )
-    (directory / "point-source.toml").unlink()
+        files = {
+            **frozen,
+            **files,
+            "system.toml": system,
+            "plan.toml": tomli_w.dumps(point).encode(),
+        }
+        for name, data in files.items():
+            (target / name).write_bytes(data)
+        rates = check_values(target / "system.toml")
+        if not open_systems and any(rate > 0 for rate in rates.values()):
+            raise EngineSelectionError(
+                f"point {index}: engine {gate['engine']} does not support open-system evolution; "
+                "no other engine replaces it"
+            )
+        digest = read_plan(target / "system.toml", target / "plan.toml").digest
+        points.append({"index": index, "coordinate": list(coordinate), "plan_sha256": digest})
     canonical = spec.model_dump(exclude_none=True)
     canonical["base"] = "simulate.toml"
     (directory / "sweep.toml").write_text(tomli_w.dumps(canonical))
@@ -221,7 +259,7 @@ def compile_sweep(
         replay["base"] = "simulate.toml"
         (directory / "base/sweep.toml").write_text(tomli_w.dumps(replay))
         base_paths["base/sweep.toml"] = directory / "base/sweep.toml"
-    loaded = load_sweep(directory)
+    loaded = load_sweep(directory, base=loaded_base)
     from entanglix.corrector.sweeps import sweep_listing
 
     gate.update(
@@ -261,6 +299,16 @@ def sweep(
     )
 
 
+def failed_points(run):
+    failed = []
+    for path in sorted((run / "artifacts/points").glob("*/failure.toml")):
+        try:
+            failed.append(tomllib.loads(path.read_text()))
+        except (OSError, ValueError) as exc:
+            failed.append({"index": int(path.parent.name), "error": str(exc)})
+    return failed
+
+
 def partial_results(run):
     points = []
     for path in sorted((run / "artifacts/points").glob("*/result.toml")):
@@ -272,7 +320,10 @@ def partial_results(run):
             points.append(item)
         except (OSError, ValueError, KeyError) as exc:
             points.append({"index": int(path.parent.name), "error": str(exc)})
+    failed = failed_points(run)
     return {
         "completed_points": points,
         "completed_count": sum("error" not in item for item in points),
+        "failed_points": failed,
+        "failed_count": len(failed),
     }

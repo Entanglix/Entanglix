@@ -62,6 +62,12 @@ def load_engine(name: str):
     return entry.load()(), _identity(entry.dist)
 
 
+def evolves_open_systems(engine: str) -> bool:
+    """Whether a selected engine evolves positive dissipation rates."""
+    row = selection_table()["engines"].get(engine)
+    return row["open_system"] if row else load_engine(engine)[0].capabilities().open_system
+
+
 def select_engine(
     system: ConstructedSystem,
     request: EvolutionInput,

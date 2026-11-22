@@ -230,7 +230,8 @@ values = [0.2, 0.3, 0.4]
 ```
 
 Axis IDs and targets are unique. Values are finite and distinct, and the last
-axis varies fastest. Targets name declared scalar fields: `parameters.NAME`,
+axis varies fastest. Targets name declared scalar fields: `parameters.NAME`
+(`parameters.q.EJ` for parameter `EJ` in the file subsystem `q` references),
 `evolution.drive_amplitudes_ghz.NAME`,
 `evolution.carriers.NAME.frequency_ghz`, or
 `evolution.frame.frequencies_ghz.SUBSYSTEM`. A parameter must already appear in
@@ -241,11 +242,15 @@ paired with that axis's values. The [readout sweep](../../examples/readout/depha
 uses this for the carrier and frame frequencies at each `EJ`. It is explicit data,
 with no expressions or automatic frequency updates. A target belongs to one axis.
 Every point's effective model and plan are frozen before admission;
-refinement retains that point's frequencies and initial-state meaning.
+refinement retains that point's frequencies and initial-state meaning. The base is
+built once at launch. Each point's declarations and values are checked there without
+building it, so an unknown name, a wrong unit, an invalid value or a positive rate the
+selected engine cannot evolve refuses the sweep.
 
 An optional `[expectation]` declares `metric`, `axis`, and `direction = "increasing"`
 or `"decreasing"`. Request `declared_expectation` to check every grid line along
-that axis in numeric-value order, regardless of the declared value order.
+that axis in numeric-value order, regardless of the declared value order. A line that
+failed points leave with one value is not compared, and its points are uncovered.
 The check uses the corrector's numerical tolerance (`1e-6` for dynamic metrics,
 `1e-5 GHz` for spectral metrics). Its failure means "declared expectation violated";
 the expectation may itself be wrong. No expectation is inferred from the model.
@@ -258,7 +263,8 @@ entanglix rerun research_runs/<system_id>/<run_id>
 ```
 
 Points execute serially using the base's selected engine/device; a sweep rerun keeps
-the parent's engine. All states and
+the parent's engine. The job builds each circuit once and sets the swept values in it;
+a subsystem whose values are unchanged is not diagonalized again. All states and
 observables, or reported spectral arrays, remain in per-point artifacts. A point
 publishes its array archive first and then its atomic result. `read-run` shows
 completed points while the run is active or interrupted. No aggregate result
@@ -266,11 +272,24 @@ establishes completion until the runner writes `FINISHED`. The sweep result reta
 metric grids, extrema and plot links: line plots for one varying axis, heatmaps for two,
 and point-order plots for larger grids or a single point. No scientific diagnostic runs unless requested.
 
-On request, integrity and diagnostics cover every retained dynamic point. Segments
+A point that fails in building or solving is recorded and the sweep continues. Its
+grid entry is `nan` in `result.toml` and the array archive, and `null` in `read-run`
+and MCP replies. `result.toml` lists it under `failed_points` with its index,
+coordinate and error, and the traceback is in the run log. The run ends `completed`,
+or `failed` if every point fails; a job that stops early keeps the runner's outcome,
+`failed` or `aborted`. A changed frozen input or engine detected while processing a
+point is not a point failure: the sweep ends `failed`, with its finished points
+readable. A file edited after its point's final digest check is detected by a later
+check or staging request. The launch result and `read-run` show `failed_count` beside
+the status. Failed points are not investigated further unless requested.
+
+On request, integrity and diagnostics cover every retained dynamic point, and no
+check covers a failed one. Segments
 and spectral refinement select at most eight points: corners first, metric extrema,
 the first endpoint of the steepest grid edge, and ranked truncation warnings when
 `diagnostics` is requested in the same check run. Selection and ties are deterministic
-in grid order. Listings describe the checks once using the first point; reports
+in grid order. A failed point is never selected, and a check left without a point is
+inapplicable. Listings describe the checks once using the base; reports
 record the actual selection. Every warning is reported, and uncovered
 warning points are identified without expanding the bound. If corners alone exceed
 eight, the sweep still runs; the bounded checks are inapplicable. Other checks remain

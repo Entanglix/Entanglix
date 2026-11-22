@@ -1,6 +1,6 @@
 # ADR-0003: Run Records, Verification, and Engine Dispatch
 
-**Date:** 2026-09-30, revised 2026-11-20
+**Date:** 2026-09-30, revised 2026-11-22
 **Status:** Accepted
 **Purpose:** fix how runs are recorded, how a user checks completed runs, which engine runs a computation and how it reaches the GPU without a performance claim, and how driven evolution is represented in the lab and rotating frames. Field lists, formats, and threshold values are documented with the implementation.
 
@@ -26,8 +26,9 @@ Users may also supply their own engines and solvers as installed plugins.
 - One `rerun` operation replays a supported retained computation or script attempt by the protocol its manifest records, and refuses an active or uncertain attempt or a changed frozen input. A script rerun may override its recorded timeout; a protocol rerun keeps its frozen spec's limit.
 - Jobs write only `result.toml` and `artifacts/`. Runner records use separate, read-only paths.
 - A sweep is one run. Its points (static spectral points, or dynamic points that are undriven or driven, in either frame) run serially inside the job. Completed points stay in `artifacts/` if the run is interrupted. A rerun is a new linked run that recomputes the grid, and verification treats the sweep as one source run with per-point coverage.
+- A launch refuses a sweep when a point's declarations or values are invalid, or its rates need open-system evolution the selected engine does not support. An error in building or solving a valid point belongs to that point: it is recorded, the other points run, and the run ends `completed` with its failed points listed. If every point fails, or a changed frozen input or engine is detected while processing a point, the run ends `failed`; a job that stops early keeps the runner's outcome. Checks cover the successful points and list the failed ones as uncovered.
 
-**Rationale:** each attempt already has a unique directory and immutable runner-written files, which provide atomic per-attempt events and remove contention between concurrent runs without a ledger service. Recording start, allocation, and process ownership before computation keeps usage and ownership available when the runner dies and `FINISHED` never appears. Resuming a sweep from its completed points waits for a protocol with restart support.
+**Rationale:** each attempt already has a unique directory and immutable runner-written files, which provide atomic per-attempt events and remove contention between concurrent runs without a ledger service. Recording start, allocation, and process ownership before computation keeps usage and ownership available when the runner dies and `FINISHED` never appears. Resuming a sweep from its completed points waits for a protocol with restart support. One failed point in a large grid leaves the others valid, so they stay available to checks and the catalog.
 
 ### 2.2 Execution environment and process ownership
 

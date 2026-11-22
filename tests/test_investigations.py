@@ -181,7 +181,9 @@ def test_checkpoint_and_limits_are_explicit(terms, tmp_path):
     assert draft["revisions"][0]["terms"]["limits"] == {}
 
 
-@pytest.mark.parametrize("target", ["model.cutoff", "parameters.", "evolution.frame.other.q"])
+@pytest.mark.parametrize(
+    "target", ["model.cutoff", "parameters.", "parameters.a.b.EJ", "evolution.frame.other.q"]
+)
 def test_invalid_scope_targets_are_rejected(terms, tmp_path, target):
     terms["scope"]["bases"][0]["variations"][0]["target"] = target
     with pytest.raises(ValueError, match="sweep target syntax"):
@@ -205,6 +207,20 @@ def test_linked_parameter_values_and_named_checks(terms, tmp_path):
     terms["evidence_requirements"]["checks"] = {"missing": ["integrity"]}
     with pytest.raises(ValueError, match="unknown bases"):
         create_investigation(terms, runs_root=tmp_path)
+
+
+def test_a_referenced_subsystem_parameter_is_a_variation_target(terms, tmp_path):
+    from entanglix.investigations import _in_scope
+
+    base = terms["scope"]["bases"][0]
+    base["variations"] = [{"target": "parameters.q.EJ", "range": [10.0, 15.0]}]
+    create_investigation(terms, runs_root=tmp_path)
+    defaults = {"parameters": {"q.EJ": 12.0}}
+    for variation in base["variations"]:
+        variation.setdefault("linked_values", {})
+    _in_scope(base, base["inputs"], [{}, {"parameters.q.EJ": 14.0}], defaults)
+    with pytest.raises(ValueError, match="outside permitted range: parameters.q.EJ"):
+        _in_scope(base, base["inputs"], [{"parameters.q.EJ": 16.0}], defaults)
 
 
 def test_requested_check_names_follow_corrector_definitions(terms, tmp_path):

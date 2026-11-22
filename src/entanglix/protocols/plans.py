@@ -28,12 +28,12 @@ class Refinement(StrictModel):
 
 
 class CarrierSpec(StrictModel):
-    frequency_ghz: float
-    phase_rad: float = 0.0
+    frequency_ghz: float = Field(gt=0, allow_inf_nan=False)
+    phase_rad: float = Field(default=0.0, allow_inf_nan=False)
 
 
 class FrameSpec(StrictModel):
-    frequencies_ghz: dict[str, float]
+    frequencies_ghz: dict[str, Annotated[float, Field(ge=0, allow_inf_nan=False)]]
     rwa: Literal[True]
     excitation_numbers: dict[str, list[int]] = Field(default_factory=dict)
 
@@ -107,18 +107,29 @@ class LoadedPlan:
     input_digests: dict[str, str]
 
 
-def load_plan(system_path: Path, plan_path: Path) -> LoadedPlan:
+@dataclass(frozen=True)
+class FrozenPlan:
+    """A plan with its inputs and identity, as read without its model."""
+
+    definition: ExecutionPlan
+    digest: str
+    inputs: dict[str, Path]
+    input_digests: dict[str, str]
+    # The evolution's array file, from the bytes the digests cover.
+    arrays: bytes | None
+
+
+def read_plan(
+    system_path: Path, plan_path: Path, system: ConstructedSystem | None = None
+) -> FrozenPlan:
     from entanglix.runner import _system_inputs
 
     content = plan_path.read_bytes()
     plan = ExecutionPlan.model_validate(tomllib.loads(content.decode("utf-8")))
-    system = load_system(system_path)
     paths, hashes = _system_inputs(system_path.resolve(), system, reserved={"plan.toml"})
     paths["plan.toml"] = plan_path.resolve()
     hashes["plan.toml"] = hashlib.sha256(content).hexdigest()
-    if plan.levels is not None and plan.levels > math.prod(system.dimensions):
-        raise ValueError("spectrum levels exceed the model dimension")
-    request = None
+    arrays = None
     if plan.evolution is not None:
         spec = plan.evolution
         relative = Path(spec.array_file)
@@ -129,9 +140,31 @@ def load_plan(system_path: Path, plan_path: Path) -> LoadedPlan:
         path = plan_path.parent / relative
         if path.resolve().parent != plan_path.resolve().parent:
             raise ValueError("evolution.array_file must stay beside the plan")
-        data = path.read_bytes()
         # Hash the same bytes that are decoded, so gate/freezing detects input changes.
-        with np.load(io.BytesIO(data), allow_pickle=False) as archive:
+        arrays = path.read_bytes()
+        paths[spec.array_file] = path.resolve()
+        hashes[spec.array_file] = hashlib.sha256(arrays).hexdigest()
+    identity = {
+        "definition": plan.model_dump(exclude_none=True),
+        "inputs": {name: value for name, value in hashes.items() if name != "plan.toml"},
+    }
+    digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    return FrozenPlan(plan, digest, paths, hashes, arrays)
+
+
+def load_plan(
+    system_path: Path, plan_path: Path, *, system: ConstructedSystem | None = None
+) -> LoadedPlan:
+    """Load a plan with its model; ``system`` is that model where it is already built."""
+    system = load_system(system_path) if system is None else system
+    frozen = read_plan(system_path, plan_path, system)
+    plan = frozen.definition
+    if plan.levels is not None and plan.levels > math.prod(system.dimensions):
+        raise ValueError("spectrum levels exceed the model dimension")
+    request = None
+    if plan.evolution is not None:
+        spec = plan.evolution
+        with np.load(io.BytesIO(frozen.arrays), allow_pickle=False) as archive:
             state = np.array(archive[spec.initial_state])
         if state.dtype.kind not in "iufc":
             raise ValueError("initial_state must be a numeric array")
@@ -160,14 +193,7 @@ def load_plan(system_path: Path, plan_path: Path) -> LoadedPlan:
             RotatingFrame(**spec.frame.model_dump()) if spec.frame is not None else None,
         )
         prepare_dynamics(system, normalize_input(system, request))
-        paths[spec.array_file] = path.resolve()
-        hashes[spec.array_file] = hashlib.sha256(data).hexdigest()
-    identity = {
-        "definition": plan.model_dump(exclude_none=True),
-        "inputs": {name: value for name, value in hashes.items() if name != "plan.toml"},
-    }
-    digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
-    return LoadedPlan(plan, system, request, digest, paths, hashes)
+    return LoadedPlan(plan, system, request, frozen.digest, frozen.inputs, frozen.input_digests)
 
 
 def load_computation(root):

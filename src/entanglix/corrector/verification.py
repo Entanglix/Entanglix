@@ -190,7 +190,7 @@ def execute_verification(run: Path):
         from entanglix.corrector.sweeps import sweep_checks
 
         kind = loaded.manifest["kind"]
-        has_dynamics = loaded.points[0].request is not None
+        has_dynamics = loaded.base.request is not None
         outcomes = sweep_checks(loaded, source, request, declaration, policy)
     else:
         kind = loaded.definition.kind
