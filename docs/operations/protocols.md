@@ -208,7 +208,7 @@ reconcile its process ownership first. Matching provenance and numerical output
 agreement provide reproduction evidence. A replay runs no checks automatically.
 Plots and elapsed times need not match byte for byte.
 
-## Serial grid sweeps
+## Grid sweeps
 
 `entanglix sweep sweep.toml` runs one static or dynamic grid as one attempt.
 Version 1 requires an adjacent `base` simulation spec and at least one axis.
@@ -262,15 +262,25 @@ entanglix check research_runs/<system_id>/<run_id> integrity segments diagnostic
 entanglix rerun research_runs/<system_id>/<run_id>
 ```
 
-Points execute serially using the base's selected engine/device; a sweep rerun keeps
-the parent's engine. The job builds each circuit once and sets the swept values in it;
-a subsystem whose values are unchanged is not diagonalized again. All states and
+Points use the base's selected engine and device; a sweep rerun keeps the parent's
+engine. The job builds each circuit once and sets the swept values in it; a subsystem
+whose values are unchanged is not diagonalized again. All states and
 observables, or reported spectral arrays, remain in per-point artifacts. A point
 publishes its array archive first and then its atomic result. `read-run` shows
 completed points while the run is active or interrupted. No aggregate result
 establishes completion until the runner writes `FINISHED`. The sweep result retains
 metric grids, extrema and plot links: line plots for one varying axis, heatmaps for two,
 and point-order plots for larger grids or a single point. No scientific diagnostic runs unless requested.
+
+Points run one at a time unless the sweep declares `workers = N`, for device `cpu`
+only. Then N processes compute points, or one per point if there are fewer, each with
+its own model. Points finish in any order, and values agree within numerical precision.
+Each worker adds memory, and more workers can be slower than fewer, so try a modest
+number first. `result.toml` records `workers`, and `threads_per_worker` when there are
+several: the limit set for BLAS and OpenMP libraries in each worker. JAX can create
+additional threads. A worker that ends unexpectedly, as when memory runs out, ends the
+sweep `failed`. After an error that ends the sweep, points already given to a worker
+finish and no other starts.
 
 A point that fails in building or solving is recorded and the sweep continues. Its
 grid entry is `nan` in `result.toml` and the array archive, and `null` in `read-run`

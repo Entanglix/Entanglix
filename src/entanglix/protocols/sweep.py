@@ -1,4 +1,4 @@
-"""Explicit serial grids, frozen point plans, partial results and linked replay."""
+"""Explicit grids, frozen point plans, partial results and linked replay."""
 
 import copy
 import hashlib
@@ -59,6 +59,18 @@ class SweepSpec(StrictModel):
     evidence_metric: str | None = None
     expectation: Expectation | None = None
     timeout_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    # Processes that compute points; omitted, one. Earlier sweeps keep their digests.
+    workers: int | None = Field(default=None, strict=True, gt=0)
+
+    @property
+    def varied(self) -> frozenset[str]:
+        """The system parameters the axes set."""
+        return frozenset(
+            target.removeprefix("parameters.")
+            for axis in self.axes
+            for target in [axis.target, *axis.linked_values]
+            if target.startswith("parameters.")
+        )
 
     @model_validator(mode="after")
     def unique_axes(self):
@@ -120,6 +132,7 @@ class Points(Sequence):
 
 @dataclass(frozen=True)
 class LoadedSweep:
+    root: Path
     definition: SweepSpec
     manifest: dict
     base: LoadedPlan
@@ -132,6 +145,10 @@ class LoadedSweep:
     def system(self):
         return self.base.system
 
+    @property
+    def workers(self):
+        return min(self.definition.workers or 1, len(self.points))
+
 
 def load_sweep(root, *, base=None):
     """Check every frozen point's identity; points are built one at a time.
@@ -141,12 +158,7 @@ def load_sweep(root, *, base=None):
     root = Path(root).resolve()
     definition = SweepSpec.model_validate(tomllib.loads((root / "sweep.toml").read_text()))
     manifest = tomllib.loads((root / "sweep-manifest.toml").read_text())
-    loader = SystemLoader(
-        target.removeprefix("parameters.")
-        for axis in definition.axes
-        for target in [axis.target, *axis.linked_values]
-        if target.startswith("parameters.")
-    )
+    loader = SystemLoader(definition.varied)
     inputs = {name: root / name for name in manifest["base_inputs"]}
     inputs.update({name: root / name for name in ("sweep.toml", "sweep-manifest.toml")})
     for index, entry in enumerate(manifest["points"]):
@@ -161,6 +173,7 @@ def load_sweep(root, *, base=None):
         system = loader.load(root / "system.toml")
         base = load_plan(root / "system.toml", root / "plan.toml", system=system)
     return LoadedSweep(
+        root,
         definition,
         manifest,
         base,
@@ -193,6 +206,8 @@ def compile_sweep(
         runs_root=runs_root,
         replay_source=replay_source,
     )
+    if (spec.workers or 1) > 1 and gate["device"] == "cuda":
+        raise ValueError("more than one worker requires device cpu; CUDA points run one at a time")
     base = _load_record(directory / "simulate.toml")
     if (spec.evidence_metric is not None and spec.evidence_metric not in base["metrics"]) or (
         spec.expectation and spec.expectation.metric not in base["metrics"]

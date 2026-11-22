@@ -1,7 +1,7 @@
 ---
 name: design-sweep
 description: Plan and execute Entanglix static or dynamic parameter sweeps, interpret sampled trends, and choose bounded follow-up experiments.
-version: 0.1.2
+version: 0.1.3
 ---
 
 # Sweep and search
@@ -31,11 +31,12 @@ does not remove a check or prove the trend between samples. Use `sweep` for the
 declared grid and `simulate` for a small follow-up point when appropriate.
 
 Inspect the retained grid and per-point results, execution outcome, plots, and
-relevant checks. Sweeps run serially. A failed point leaves its grid entry empty and
-the rest run, so a `completed` sweep can have failed points: always report
-`failed_count` with the status, and look into a failed point only when asked. A rerun
-recomputes the whole frozen grid, rather than continuing it. Resolve pending launches
-before retrying.
+relevant checks. A sweep runs one point at a time unless it declares `workers` (CPU
+only); propose a modest number with its memory cost, and let the user choose. A failed
+point leaves its grid entry empty and the rest run, so a `completed` sweep can have
+failed points: always report `failed_count` with the status, and look into a failed
+point only when asked. A rerun recomputes the whole frozen grid, rather than
+continuing it. Resolve pending launches before retrying.
 
 When checks are requested, integrity/diagnostics cover applicable computed points;
 segments and spectral refinement use bounded evidence points. Read actual

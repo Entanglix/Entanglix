@@ -10,7 +10,7 @@ Operational entry points are the root README, the harness contract, and the rese
 - [../HARNESS_CONTRACT.md](../HARNESS_CONTRACT.md) — Shared interfaces, permissions, checks, and execution guarantees.
 - [operations/system-spec.md](operations/system-spec.md) — Implemented system syntax, units, operators, evolution, drive gradients, numerical checks, and engine selection. Other usage guides may be added under `operations/` as capabilities arrive.
 - [operations/runs.md](operations/runs.md) — Authored CPU jobs, listing and inspection, frozen inputs, environment and code provenance, record ownership, and execution outcomes.
-- [operations/protocols.md](operations/protocols.md) — Simulation and serial sweep specifications, metrics, CPU/CUDA dispatch, requested checks and coverage, and frozen-input replay.
+- [operations/protocols.md](operations/protocols.md) — Simulation and sweep specifications, metrics, CPU/CUDA dispatch, requested checks and coverage, and frozen-input replay.
 - [operations/control.md](operations/control.md) — CPU and CUDA control jobs, closed rotating-frame models, shared ProblemSpec export, solver selection, the pinned Piccolo/Julia adapter, neutral pulses, starting pulses, requested checks, investigation admission, linked reruns and MCP usage.
 - [operations/investigations.md](operations/investigations.md) — Investigation declarations, immutable revisions and findings, human starts and approvals, scoped admission, optional limits, checkpoints, named reviews, stop/resume, usage, and record inspection.
 - [operations/mcp.md](operations/mcp.md) — Stdio research tools, project setup and runtime settings, explicit server configuration, bounded waiting, launch recovery, and connection/call audit records.

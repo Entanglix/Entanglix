@@ -1,6 +1,6 @@
 # Run records
 
-`entanglix.runner` launches authored CPU scripts with optional timeouts, cancellation, live inspection, recovery, and linked reruns. It freezes inputs and code provenance and publishes records atomically. The [simulation protocol](protocols.md) runs built-in CPU/CUDA computations with linked checks on request. Per-device GPU allocation locks protect scientific dispatch; serial static/dynamic sweeps retain per-point results. Reconciliation checks ownership and recorded process-group liveness itself.
+`entanglix.runner` launches authored CPU scripts with optional timeouts, cancellation, live inspection, recovery, and linked reruns. It freezes inputs and code provenance and publishes records atomically. The [simulation protocol](protocols.md) runs built-in CPU/CUDA computations with linked checks on request. Per-device GPU allocation locks protect scientific dispatch; static/dynamic sweeps retain per-point results. Reconciliation checks ownership and recorded process-group liveness itself.
 
 ## Commands and examples
 
@@ -33,7 +33,7 @@ Before admission, a subprocess in the locked, synchronized runner environment co
 
 Jobs sharing one installation or checkout use the same extras set. An installation uses the set its components record: `differentiable` for the base, adding `cuquantum` and `differentiable-cuda12` with the GPU component (`entanglix components add gpu`). A checkout uses `[tool.entanglix.runner]` `extras = [...]` in `pyproject.toml`; the default is empty. The workstation-local `ENTANGLIX_RUNNER_EXTRAS` comma-separated list overrides either for all jobs, including CPU checks. Each launch resolves the set, so a server started earlier uses a component added since. Each check and job uses `uv run --locked --inexact` with that set and an absolute `UV_PROJECT_ENVIRONMENT` pointing to the ignored `.venv-runner/`; synchronizing it leaves the server's `.venv` alone. An installation's uv calls use its own uv and pinned Python and ignore uv configuration files; inherited variables that would select another environment, interpreter or cache, or skip synchronization, are removed. CPU jobs receive `CUDA_VISIBLE_DEVICES=""` and `JAX_PLATFORMS=cpu`. Keep the checkout and configuration stable while jobs run; use a separate checkout when reconstructing an earlier code revision.
 
-Each launch holds a shared lock on the job environment from before it resolves the set until its job and any surviving children end. Adding a component takes that lock exclusively without waiting: `components add` is refused while any launch or job runs, and launches are refused while a component is being added. A change that fails leaves the environment marked incomplete; launches are refused, naming the command, until that change is rerun and succeeds. A request for a bundled engine or solver that is not installed is refused before an attempt exists, with the component that adds it.
+Each launch holds a shared lock on the job environment from before it resolves the set until its job and any surviving children that inherited it end; sweep workers do not inherit it, and can briefly outlive it only if the supervisor and the job are both lost. Adding a component takes that lock exclusively without waiting: `components add` is refused while any launch or job runs, and launches are refused while a component is being added. A change that fails leaves the environment marked incomplete; launches are refused, naming the command, until that change is rerun and succeeds. A request for a bundled engine or solver that is not installed is refused before an attempt exists, with the component that adds it.
 
 The ignored `.venv-runner-extras.toml` records the pinned extras as one sorted,
 duplicate-free list, for example `extras = ["cuquantum", "differentiable-cuda12"]`.
@@ -106,7 +106,7 @@ directory holds `failure.toml` instead, with its coordinate, plan digest and err
 `read_run.sweep_progress` shows completed points, archive errors and failed points even
 after interruption. The final `artifacts/output.npz` contains the metric grids; aggregate
 `result.toml` (`record_version = 2`) lists `failed_points` and links point artifacts and
-metric plots. The [protocol reference](protocols.md#serial-grid-sweeps) describes sweep
+metric plots. The [protocol reference](protocols.md#grid-sweeps) describes sweep
 checks, coverage and full-grid replay.
 
 ## Corrector policy and verification records

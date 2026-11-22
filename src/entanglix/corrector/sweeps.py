@@ -1,4 +1,4 @@
-"""Requested checks and explicit coverage for retained serial grids."""
+"""Requested checks and explicit coverage for retained grids."""
 
 from dataclasses import replace
 
@@ -34,7 +34,7 @@ def sweep_listing(loaded):
                 "available": True,
             }
         )
-    listing["execution"].update(point_count=len(loaded.points), serial=True)
+    listing["execution"].update(point_count=len(loaded.points), workers=loaded.workers)
     if loaded.definition.timeout_seconds:
         listing["execution"]["timeout_seconds"] = loaded.definition.timeout_seconds
     listing["grid"] = {

@@ -277,7 +277,7 @@ def _main(argv: list[str] | None = None) -> int:
     )
     entry.add_argument("id", help="staged candidate or promoted entry ID")
     entry.add_argument("--runs-root", type=Path, default=Path("research_runs"))
-    grid = subcommands.add_parser("sweep", help="run a serial static or dynamic grid")
+    grid = subcommands.add_parser("sweep", help="run a static or dynamic grid")
     grid.add_argument("protocol", type=Path, help="path to sweep.toml")
     grid.add_argument("--runs-root", type=Path, default=Path("research_runs"))
     grid.add_argument("--parent-run", action="append", default=[])

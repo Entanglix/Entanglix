@@ -459,14 +459,17 @@ def failing_sweep(
     repository,
     indices,
     *,
-    place="point = loaded.points[index]",
+    place="point = points[index]",
     axes=1,
     fault='raise MemoryError("injected")',
+    workers=None,
 ):
     """A sweep of three points, or 2×2, whose job fails at some, in building or in solving."""
     path, grid = sweep_files(root, axes=axes)
     if axes == 1:
         grid["axes"][0]["values"] = [0.2, 0.25, 0.3]
+    if workers is not None:
+        grid["workers"] = workers
     path.write_text(tomli_w.dumps(grid))
     worker = repository / "src/entanglix/protocols/_sweep_job.py"
     source = worker.read_text()
@@ -474,7 +477,7 @@ def failing_sweep(
     worker.write_text(
         source.replace(
             place,
-            f"if index in {indices}:\n                {fault}\n            {place}",
+            f"if index in {indices}:\n            {fault}\n        {place}",
         )
     )
     return path, grid
@@ -557,7 +560,7 @@ def test_a_frozen_input_changed_during_the_run_fails_the_sweep(
         tmp_path,
         runner_repository,
         (1,),
-        fault=f'changed = path.parent / "points/000001/{name}"; {change}',
+        fault=f'changed = run / "spec/points/000001/{name}"; {change}',
     )
     launched = sweep(path, runs_root=tmp_path / "runs", repository=runner_repository)
     run = Path(launched["path"])
@@ -656,8 +659,9 @@ def test_a_sweep_fails_only_when_every_point_does(tmp_path, runner_repository):
     assert "result" not in record and record["sweep_progress"]["completed_count"] == 0
 
 
+@pytest.mark.parametrize("workers", [None, 2])
 def test_integrity_covers_updated_points_and_earlier_results_stay_readable(
-    tmp_path, runner_repository
+    tmp_path, runner_repository, workers
 ):
     """An off-diagonal observable compares the job's operators with separately built ones."""
     system = _load_record(ROOT / "examples/fluxonium/system.toml")
@@ -690,6 +694,7 @@ def test_integrity_covers_updated_points_and_earlier_results_stay_readable(
             {"id": "phi", "target": "parameters.phi", "values": [0.1, 0.4]},
             {"id": "EL", "target": "parameters.EL", "values": [0.3, 0.7]},
         ],
+        **({"workers": workers} if workers else {}),
     }
     path = tmp_path / "sweep.toml"
     path.write_text(tomli_w.dumps(grid))
@@ -733,3 +738,180 @@ def test_invalid_point_domains_reject_before_admission(tmp_path, target, value, 
     target.mkdir()
     with pytest.raises(ValueError, match=message):
         compile_sweep(path, target, [], ROOT)
+
+
+@pytest.mark.parametrize("kind", ["lindblad", "spectrum"])
+def test_workers_agree_with_one_process(tmp_path, runner_repository, kind):
+    path, grid = sweep_files(tmp_path, kind=kind)
+    runs = []
+    for workers in (None, 2, 8):
+        if workers is not None:
+            grid["workers"] = workers
+        path.write_text(tomli_w.dumps(grid))
+        launched = sweep(path, runs_root=tmp_path / "runs", repository=runner_repository)
+        runs.append(Path(launched["path"]))
+        assert launched["status"] == "completed", read_run(runs[-1])["log_tail"]
+    one, two, eight = (read_run(run)["result"] for run in runs)
+    assert "workers" not in _load_record(runs[0] / "spec/sweep.toml")
+    assert one["workers"] == 1 and "threads_per_worker" not in one
+    assert two["workers"] == 2 and two["threads_per_worker"] == 1
+    # No more workers than points.
+    assert eight["workers"] == 4
+    for name, values in one["metrics"].items():
+        np.testing.assert_allclose(two["metrics"][name], values, atol=1e-9)
+        np.testing.assert_allclose(eight["metrics"][name], values, atol=1e-9)
+    for index in range(4):
+        with (
+            np.load(runs[0] / f"artifacts/points/{index:06d}/output.npz") as first,
+            np.load(runs[1] / f"artifacts/points/{index:06d}/output.npz") as second,
+        ):
+            assert first.files == second.files
+            for name in first.files:
+                np.testing.assert_allclose(second[name], first[name], atol=1e-9)
+    assert [item["index"] for item in read_run(runs[1])["sweep_progress"]["completed_points"]] == [
+        0,
+        1,
+        2,
+        3,
+    ]
+    replay = rerun(runs[1], repository=runner_repository)
+    assert read_run(Path(replay["path"]))["result"]["workers"] == 2
+
+
+def test_workers_are_declared_and_previewed(tmp_path):
+    path, grid = sweep_files(tmp_path, axes=1)
+    grid["workers"] = 5
+    path.write_text(tomli_w.dumps(grid))
+    target = tmp_path / "compiled"
+    target.mkdir()
+    gate = compile_sweep(path, target, [], ROOT)
+    assert gate["preview"]["execution"]["workers"] == 2
+    for value in (0, -1, 1.5, True, "auto"):
+        grid["workers"] = value
+        path.write_text(tomli_w.dumps(grid))
+        with pytest.raises(ValueError, match="workers"):
+            compile_sweep(path, tmp_path / "refused", [], ROOT)
+
+
+def test_cuda_points_run_one_at_a_time(tmp_path, monkeypatch):
+    path, grid = sweep_files(tmp_path, axes=1)
+    grid["workers"] = 2
+    path.write_text(tomli_w.dumps(grid))
+    target = tmp_path / "compiled"
+    target.mkdir()
+    monkeypatch.setattr(
+        "entanglix.protocols.sweep.compile_base",
+        lambda *args, **kwargs: ({"device": "cuda", "kind": "lindblad"}, None),
+    )
+    with pytest.raises(ValueError, match="CUDA points run one at a time"):
+        compile_sweep(path, target, [], ROOT)
+
+
+def test_a_point_failing_on_one_worker_leaves_the_others(tmp_path, runner_repository):
+    path, _ = failing_sweep(tmp_path, runner_repository, (1,), workers=2)
+    launched = sweep(path, runs_root=tmp_path / "runs", repository=runner_repository)
+    record = read_run(Path(launched["path"]))
+    assert launched["status"] == "completed" and launched["failed_count"] == 1
+    assert [item["index"] for item in record["result"]["failed_points"]] == [1]
+    assert record["sweep_progress"]["completed_count"] == 2
+    assert "out of memory: MemoryError: injected" in record["log_tail"]
+
+
+# Waits until point 0 is published, so the fault cannot win the race with it.
+AFTER_FIRST = (
+    'import time\n            while not (run / "artifacts/points/000000/result.toml").exists(): '
+    "time.sleep(0.01)\n            "
+)
+
+
+@pytest.mark.parametrize("fault", ["killed worker", "killed job", "changed input"])
+def test_a_lost_process_or_changed_input_fails_a_parallel_sweep(tmp_path, runner_repository, fault):
+    path, _ = failing_sweep(
+        tmp_path,
+        runner_repository,
+        (2,),
+        workers=2,
+        fault=AFTER_FIRST
+        + {
+            "killed worker": "os.kill(os.getpid(), 9)",
+            # The worker outlives its parent unless it ends with it.
+            "killed job": "os.kill(os.getppid(), 9); time.sleep(60)",
+            "changed input": 'changed = run / "spec/points/000002/plan.toml"; '
+            'changed.chmod(0o644); changed.write_bytes(b"#" + changed.read_bytes())',
+        }[fault],
+    )
+    launched = sweep(path, runs_root=tmp_path / "runs", repository=runner_repository)
+    run = Path(launched["path"])
+    record = read_run(run)
+    assert launched["status"] == record["status"] == "failed"
+    assert record["finished"]["usage"]["wall_seconds"] < 30
+    assert 0 in [item["index"] for item in record["sweep_progress"]["completed_points"]]
+    assert "result" not in record and launched["failed_count"] == 0
+    with pytest.raises(ProcessLookupError):
+        os.killpg(record["start"]["process_group"], 0)
+    expected = {
+        "killed worker": "a sweep worker ended unexpectedly; exhausted memory is a possible cause",
+        "killed job": "SIGKILL",
+        "changed input": "frozen input digest mismatch: points/000002/plan.toml",
+    }[fault]
+    assert expected in record["log_tail"]
+
+
+def test_a_fatal_error_starts_no_queued_point(tmp_path, runner_repository):
+    """Point 1 is running when point 0 ends the sweep, so it finishes; point 2 never starts."""
+    path, _ = failing_sweep(
+        tmp_path,
+        runner_repository,
+        (0, 1),
+        workers=2,
+        fault="import time\n            if index == 0:\n"
+        '                while not (run / "artifacts/points/000001").exists(): time.sleep(0.01)\n'
+        '                raise EngineSelectionError("engine installation changed")\n'
+        "            time.sleep(1)",
+    )
+    launched = sweep(path, runs_root=tmp_path / "runs", repository=runner_repository)
+    run = Path(launched["path"])
+    record = read_run(run)
+    assert launched["status"] == "failed" and launched["failed_count"] == 0
+    assert "engine installation changed" in record["log_tail"]
+    assert [item["index"] for item in record["sweep_progress"]["completed_points"]] == [1]
+    assert sorted(path.name for path in (run / "artifacts/points").iterdir()) == [
+        "000000",
+        "000001",
+    ]
+
+
+def test_cancelling_a_parallel_sweep_leaves_no_worker(tmp_path, runner_repository):
+    from entanglix.runner import abort_run
+
+    path, _ = failing_sweep(
+        tmp_path,
+        runner_repository,
+        (1, 2),
+        workers=2,
+        fault=AFTER_FIRST + '(run / "artifacts/ready").touch(); time.sleep(60)',
+    )
+    runs = tmp_path / "runs"
+    supervisor = subprocess.Popen(
+        [sys.executable, "-m", "entanglix", "sweep", str(path), "--runs-root", str(runs)],
+        env=os.environ | {"PYTHONPATH": str(runner_repository / "src")},
+        cwd=runner_repository,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        run = wait_for(
+            lambda: next((p.parent.parent for p in runs.glob("*/*/artifacts/ready")), None)
+        )
+        abort_run(run)
+        supervisor.communicate(timeout=20)
+        record = read_run(run)
+        assert record["status"] == "aborted"
+        assert record["sweep_progress"]["completed_count"] == 1
+        with pytest.raises(ProcessLookupError):
+            os.killpg(record["start"]["process_group"], 0)
+    finally:
+        if supervisor.poll() is None:
+            supervisor.kill()
+            supervisor.communicate(timeout=10)
