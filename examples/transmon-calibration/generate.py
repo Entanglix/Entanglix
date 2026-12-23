@@ -48,7 +48,7 @@ def lines(bias):
     for value in bias:
         document["parameters"]["phi"]["value"] = float((value - OFFSET) / PERIOD)
         system = load_system(path, content=tomli_w.dumps(document).encode())
-        energies = np.linalg.eigvalsh(system.hamiltonian_ghz)
+        energies = np.linalg.eigvalsh(system.hamiltonian_ghz.full())
         rows.append([(energies[f] - energies[i]) / k for i, f, k in VISIBLE])
     return np.array(rows)
 

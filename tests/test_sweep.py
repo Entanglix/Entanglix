@@ -260,14 +260,14 @@ def test_readout_coherence_and_dressed_frequency_conventions():
     psi = np.zeros(30, dtype=complex)
     psi[0], psi[6] = 1 / np.sqrt(2), 1j / np.sqrt(2)
     density = np.outer(psi, psi.conj())
-    operator = observable_operator(system, Coherence(kind="coherence", subsystem="q"))
+    operator = observable_operator(system, Coherence(kind="coherence", subsystem="q")).full()
     expectation = np.trace(density @ operator)
     assert expectation == pytest.approx(-0.5j)
     # The operator is not Hermitian, so its expectation is reported as a complex value.
     reported = reported_values({"c": operator}, {"observable.c": np.array([expectation])})
     assert reported["observable.c"] == pytest.approx(-0.5j)
     definitions = {"chi": DispersiveShift(kind="dispersive_shift", qubit="q", resonator="r")}
-    spectrum = solve_spectrum(system, 5, definitions)
+    spectrum = solve_spectrum(system, 5)
     labels = [(0, 0), (0, 1), (1, 0), (1, 1)]
     assert [spectrum.dressed_index(label) for label in labels] == [0, 2, 1, 4]
     arrays, unavailable = evaluate(definitions, spectrum, {})

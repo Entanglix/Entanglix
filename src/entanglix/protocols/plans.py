@@ -16,9 +16,11 @@ from entanglix.engines.frames import prepare_dynamics
 from entanglix.evolution import Carrier, EvolutionInput, RotatingFrame, normalize_input
 from entanglix.models import ConstructedSystem, FormatVersion, StrictModel, load_system
 from entanglix.quantities import (
+    Labels,
     Observable,
     PythonQuantity,
     Quantity,
+    check_labels,
     check_quantities,
     observable_operator,
 )
@@ -70,6 +72,8 @@ class ExecutionPlan(StrictModel):
     evolution: EvolutionSpec | None = None
     refinement: dict[str, Refinement] = Field(default_factory=dict)
     quantities: dict[QuantityName, Quantity] = Field(default_factory=dict)
+    # Omitted, DE.
+    labels: Labels | None = None
     # The segments check's trace distance; omitted, the policy's.
     segment_tolerance: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
@@ -94,10 +98,9 @@ class ExecutionPlan(StrictModel):
         if self.kind == "spectrum":
             if self.segment_tolerance is not None:
                 raise ValueError("segment_tolerance requires evolution")
-            orderings = {getattr(item, "ordering", "DE") for item in self.quantities.values()}
-            if len(orderings - {"DE"}) > 1:
-                raise ValueError("one run uses one eigensystem, so LX or BE ordering, not both")
         else:
+            if self.labels is not None:
+                raise ValueError("labels requires spectrum")
             for name, item in self.quantities.items():
                 if not isinstance(item, PythonQuantity):
                     raise ValueError(f"quantity {name}: {item.kind} requires spectrum")
@@ -182,6 +185,7 @@ def load_plan(
     if plan.levels is not None and plan.levels > math.prod(system.dimensions):
         raise ValueError("spectrum levels exceed the model dimension")
     check_quantities(system, plan.quantities)
+    check_labels(system, plan.labels, plan.levels)
     request = None
     if plan.evolution is not None:
         spec = plan.evolution
@@ -190,7 +194,8 @@ def load_plan(
         if state.dtype.kind not in "iufc":
             raise ValueError("initial_state must be a numeric array")
         operators = {
-            name: observable_operator(system, value) for name, value in spec.observables.items()
+            name: observable_operator(system, value).full()
+            for name, value in spec.observables.items()
         }
         request = EvolutionInput(
             state,

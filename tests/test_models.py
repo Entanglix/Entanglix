@@ -72,15 +72,15 @@ def test_session_parameters_build_the_job_model(tmp_path):
     content = PAIR.replace("value = 0.01", "value = 0.02").encode()
     session = load_system(path, content=content, parameters={"EJt": 15.0})
     job = load_system(path, content=with_parameters(content, {"EJt": 15.0}))
-    np.testing.assert_array_equal(session.hamiltonian_ghz, job.hamiltonian_ghz)
+    np.testing.assert_array_equal(session.hamiltonian_ghz.full(), job.hamiltonian_ghz.full())
     assert session.operators.keys() == job.operators.keys()
     for name, operator in session.operators.items():
-        np.testing.assert_array_equal(operator, job.operators[name])
+        np.testing.assert_array_equal(operator.full(), job.operators[name].full())
     assert session.provenance["system_sha256"] == job.provenance["system_sha256"]
     assert session.provenance["parameters"]["EJt"]["value"] == 15.0
     assert session.subsystem_ids == ("q", "t")
     unchanged = load_system(path, content=content)
-    assert not np.allclose(unchanged.hamiltonian_ghz, session.hamiltonian_ghz)
+    assert not np.allclose(unchanged.hamiltonian_ghz.full(), session.hamiltonian_ghz.full())
 
 
 @pytest.mark.parametrize("parameters", [{"missing": 1.0}, {"EJt": float("nan")}])
@@ -94,9 +94,8 @@ def test_session_parameters_must_be_declared_and_finite(tmp_path, parameters):
 
 def test_explicit_model_decay_and_closed_coherence():
     model = load_system(TWO_LEVEL)
-    np.testing.assert_allclose(model.hamiltonian_ghz, np.diag([0, 0.2]))
-    np.testing.assert_allclose(model.qutip_hamiltonian().full(), model.hamiltonian_ghz)
-    np.testing.assert_allclose(model.operators["lower"], [[0, 1], [0, 0]])
+    np.testing.assert_allclose(model.hamiltonian_ghz.full(), np.diag([0, 0.2]))
+    np.testing.assert_allclose(model.operators["lower"].full(), [[0, 1], [0, 0]])
     assert model.basis == "ground_excited"
     assert len(model.provenance["asset_sha256"]) == 64
 
@@ -108,7 +107,7 @@ def test_explicit_model_decay_and_closed_coherence():
     assert np.isrealobj(result.expectations["excited"])
     assert all(abs(np.trace(state) - 1) < 1e-9 for state in result.states)
 
-    closed = replace(model, dissipators={})
+    closed = replace(model, dissipator_terms={})
     plus = np.array([1, 1], dtype=complex) / np.sqrt(2)
     closed_result = evolve_cpu(closed, plus, np.linspace(0, 2, 9))
     expected = 0.5 * np.exp(1j * 2 * np.pi * 0.2 * closed_result.times_ns)
@@ -121,28 +120,27 @@ def test_junction_shunt_matches_transmon_at_nonzero_offset():
     e_total = e**2 / (2 * h * (c_junction + 60e-15) * 1e9)
     reference = scq.Transmon(EJ=15.0, EC=e_total, ng=0.23, ncut=30, truncated_dim=6)
     evals, evecs = reference.eigensys(evals_count=6)
-    np.testing.assert_allclose(np.diag(model.hamiltonian_ghz), evals, rtol=0, atol=1e-8)
+    np.testing.assert_allclose(np.diag(model.hamiltonian_ghz.full()), evals, rtol=0, atol=1e-8)
     assert model.dimensions == (6,) and model.basis == "isolated_eigenstates"
     # Eigenvector signs may differ; diagonal charge expectations do not.
     expected_charge = evecs.conj().T @ reference.n_operator() @ evecs - 0.23 * np.eye(6)
     np.testing.assert_allclose(
-        np.diag(model.operators["charge"]), np.diag(expected_charge), rtol=0, atol=1e-8
+        np.diag(model.operators["charge"].full()), np.diag(expected_charge), rtol=0, atol=1e-8
     )
     expected_cos = evecs.conj().T @ reference.cos_phi_operator() @ evecs
     np.testing.assert_allclose(
-        np.diag(model.operators["cos_phase"]), np.diag(expected_cos), rtol=0, atol=1e-8
+        np.diag(model.operators["cos_phase"].full()), np.diag(expected_cos), rtol=0, atol=1e-8
     )
     np.testing.assert_allclose(
-        np.abs(model.operators["cos_phase"]), np.abs(expected_cos), rtol=0, atol=1e-8
+        np.abs(model.operators["cos_phase"].full()), np.abs(expected_cos), rtol=0, atol=1e-8
     )
     expected_sin = evecs.conj().T @ reference.sin_phi_operator() @ evecs
     assert np.linalg.norm(expected_sin) > 0.1
     np.testing.assert_allclose(
-        np.abs(model.operators["sin_phase"]), np.abs(expected_sin), rtol=0, atol=1e-8
+        np.abs(model.operators["sin_phase"].full()), np.abs(expected_sin), rtol=0, atol=1e-8
     )
-    np.testing.assert_allclose(
-        model.operators["sin_phase"], model.operators["sin_phase"].conj().T, atol=1e-8
-    )
+    sine = model.operators["sin_phase"].full()
+    np.testing.assert_allclose(sine, sine.conj().T, atol=1e-8)
     assert model.provenance["converted_branches"]["shunt"]["charging_energy_ghz"] > 0
 
 

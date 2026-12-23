@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import qutip as qt
 
-from entanglix.engines.frames import matrix, prepare_dynamics
+from entanglix.engines.frames import prepare_dynamics
 from entanglix.evolution import (
     EngineCapabilities,
     EvolutionInput,
@@ -13,7 +13,7 @@ from entanglix.evolution import (
     expectation,
     normalize_input,
 )
-from entanglix.models import ConstructedSystem
+from entanglix.models import ConstructedSystem, full_matrix
 
 
 def timed_hamiltonian(base, drives, amplitudes: dict[str, float], carriers) -> qt.QobjEvo:
@@ -43,14 +43,14 @@ class QuTiPIntegrator:
         qdims = [dimensions, dimensions]
         initial = prepared.initial_state(normalized)
         state = qt.Qobj(initial, dims=[dimensions, [1]] if request.kets else qdims)
-        # Sparse operators keep reference-size CPU solves practical without changing vern9.
-        collapse = [qt.Qobj(matrix(terms), dims=qdims, dtype="CSR") for terms in prepared.collapse]
-        base = system.hamiltonian_ghz if normalized.frame is None else matrix(prepared.hamiltonian)
-        base_hamiltonian = qt.Qobj(2 * np.pi * base, dims=qdims, dtype="CSR")
-        drives = {
-            name: qt.Qobj(2 * np.pi * matrix(terms), dims=qdims, dtype="CSR")
-            for name, terms in prepared.drives.items()
-        }
+
+        def operator(terms):
+            # Sparse operators keep reference-size CPU solves practical without changing vern9.
+            return full_matrix(terms, system.dimensions).to("CSR")
+
+        collapse = [operator(terms) for terms in prepared.collapse]
+        base_hamiltonian = 2 * np.pi * operator(prepared.hamiltonian)
+        drives = {name: 2 * np.pi * operator(terms) for name, terms in prepared.drives.items()}
         # A rotating frame has already absorbed the carriers.
         carriers = normalized.carriers if normalized.frame is None else {}
 

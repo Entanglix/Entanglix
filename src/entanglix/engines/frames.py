@@ -1,26 +1,15 @@
 """Numeric rotating-wave projection, retaining local tensor factors for all engines."""
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import product
 
 import numpy as np
 
 from entanglix.evolution import EvolutionInputError, NormalizedInput
-from entanglix.models import ConstructedSystem, TensorTerm
+from entanglix.models import ConstructedSystem, TensorTerm, full_matrix
 
 FREQUENCY_ATOL_GHZ = 1e-10
-
-
-def matrix(terms):
-    return sum(term.coefficient_ghz * tensor(term.factors) for term in terms)
-
-
-def tensor(factors):
-    value = np.array([[1.0]], dtype=complex)
-    for factor in factors:
-        value = np.kron(value, factor)
-    return value
 
 
 @dataclass(frozen=True)
@@ -51,6 +40,8 @@ class PreparedDynamics:
 
 
 def _sectors(factor, levels):
+    if factor is None:
+        return [(0.0, None)]
     differences = levels[:, None] - levels[None, :]
     remaining = np.abs(factor) > 0
     parts = []
@@ -72,14 +63,12 @@ def _split(term, levels):
 
 
 def prepare_dynamics(system: ConstructedSystem, request: NormalizedInput) -> PreparedDynamics:
-    hamiltonian = system.hamiltonian_terms or (TensorTerm(1, (system.hamiltonian_ghz,)),)
-    drives = {
-        name: (TensorTerm(1, system.drive_factors.get(name, (operator,))),)
-        for name, operator in system.drives.items()
-    }
+    hamiltonian, drives = system.hamiltonian_terms, system.drive_terms
     collapse = tuple(
-        (TensorTerm(math.sqrt(rate), system.dissipator_factors.get(name, (operator,))),)
-        for name, (operator, rate) in system.dissipators.items()
+        tuple(
+            replace(term, coefficient_ghz=math.sqrt(rate) * term.coefficient_ghz) for term in terms
+        )
+        for terms, rate in system.dissipator_terms.values()
         if rate > 0
     )
     carriers = {
@@ -126,20 +115,21 @@ def prepare_dynamics(system: ConstructedSystem, request: NormalizedInput) -> Pre
         total_levels += local.reshape(shape)
     if not np.all(np.isfinite(total_levels)):
         raise EvolutionInputError("total frame frequencies must be finite")
-    if any(len(term.factors) != len(levels) for term in hamiltonian):
-        raise EvolutionInputError("rotating frames require local Hamiltonian factors")
-    identities = tuple(np.eye(d) for d in system.dimensions)
-    static, removed_shifts = [], set()
+
+    def norm(terms):
+        return float(full_matrix(terms, system.dimensions).norm("fro")) if terms else 0.0
+
+    untouched = (None,) * len(levels)
+    static, removed, removed_shifts = [], [], set()
     for term in hamiltonian:
         for shift, projected in _split(term, levels):
             if abs(shift) <= FREQUENCY_ATOL_GHZ:
                 static.append(projected)
             else:
+                removed.append(projected)
                 removed_shifts.add(shift)
-    static_matrix = matrix(static) if static else np.zeros_like(system.hamiltonian_ghz)
-    removed_hamiltonian = float(np.linalg.norm(system.hamiltonian_ghz - static_matrix))
     for axis, local in enumerate(levels):
-        factors = list(identities)
+        factors = list(untouched)
         factors[axis] = np.diag(local)
         static.append(TensorTerm(-1, tuple(factors)))
 
@@ -172,11 +162,9 @@ def prepare_dynamics(system: ConstructedSystem, request: NormalizedInput) -> Pre
                     dropped_terms.append(projected)
         # A zero drive remains a valid control, including a differentiated override.
         if not retained:
-            retained = [TensorTerm(0, identities)]
+            retained = [TensorTerm(0, untouched)]
         projected_drives[name] = tuple(retained)
-        removed_drives[name] = (
-            float(np.linalg.norm(matrix(dropped_terms))) if dropped_terms else 0.0
-        )
+        removed_drives[name] = norm(dropped_terms)
         removed_drive_shifts[name] = sorted(dropped)
 
     for terms in collapse:
@@ -191,7 +179,7 @@ def prepare_dynamics(system: ConstructedSystem, request: NormalizedInput) -> Pre
         "frequencies_ghz": dict(frame.frequencies_ghz),
         "excitation_numbers": numbers,
         "frequency_atol_ghz": FREQUENCY_ATOL_GHZ,
-        "removed_hamiltonian_frobenius_ghz": removed_hamiltonian,
+        "removed_hamiltonian_frobenius_ghz": norm(removed),
         "removed_hamiltonian_shifts_ghz": sorted(removed_shifts),
         "removed_drive_frobenius": removed_drives,
         "removed_drive_shifts_ghz": removed_drive_shifts,

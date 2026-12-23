@@ -174,7 +174,7 @@ def test_simulation_device_holds_its_override_and_the_run_is_unchanged(tmp_path)
     assert system.read_bytes() == frozen.read_bytes()
     assert tomllib.loads(system.read_text())["parameters"]["f0"]["value"] == 0.25
     np.testing.assert_array_equal(
-        load_system(system).hamiltonian_ghz, load_system(frozen).hamiltonian_ghz
+        load_system(system).hamiltonian_ghz.full(), load_system(frozen).hamiltonian_ghz.full()
     )
     prefix = f"oscillator/{run.name}"
     result = read_run(run)["result"]
@@ -305,7 +305,8 @@ def test_calibration_device_carries_every_fitted_value_and_lists_the_undetermine
         ),
     )
     np.testing.assert_array_equal(
-        load_system(folder / "device/system.toml").hamiltonian_ghz, expected.hamiltonian_ghz
+        load_system(folder / "device/system.toml").hamiltonian_ghz.full(),
+        expected.hamiltonian_ghz.full(),
     )
     assert staged["context"] == {
         "calibration": {

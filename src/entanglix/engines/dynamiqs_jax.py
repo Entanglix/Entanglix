@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 import numpy as np
 
-from entanglix.engines.frames import matrix, prepare_dynamics
+from entanglix.engines.frames import prepare_dynamics
 from entanglix.evolution import (
     EngineCapabilities,
     EvolutionInput,
@@ -16,7 +16,7 @@ from entanglix.evolution import (
     EvolutionResult,
     normalize_input,
 )
-from entanglix.models import ConstructedSystem
+from entanglix.models import ConstructedSystem, full_matrix
 
 
 @dataclass(frozen=True)
@@ -83,6 +83,31 @@ def _evolve(state, base, drives, collapse, controls, times, carriers, method, ca
     return solve(controls, state, times).to_jax()
 
 
+def _qarrays(operators, dimensions):
+    """QuTiP operators for dynamiqs: by diagonals when QuTiP stores all of them sparse, else dense.
+
+    One dense operator would make dynamiqs convert the rest, with a warning each time.
+    """
+    import dynamiqs as dq
+    from qutip.core.data import Dense
+
+    if any(isinstance(operator.data, Dense) for operator in operators):
+        return [dq.asqarray(operator.full(), dims=dimensions) for operator in operators]
+    arrays = []
+    for operator in operators:
+        # Passed one by one: dynamiqs forms the dense matrix of a QuTiP operator first.
+        stored = operator.to("Dia").data.as_scipy()
+        size = stored.shape[0]
+        diagonals = {
+            int(offset): values[max(offset, 0) : size + min(offset, 0)]
+            for offset, values in zip(stored.offsets, stored.data)
+        }
+        # A zero operator stores no diagonal, and dynamiqs needs one.
+        diagonals = diagonals or {0: np.zeros(size, dtype=complex)}
+        arrays.append(dq.sparsedia_from_dict(diagonals, dims=dimensions))
+    return arrays
+
+
 class DynamiqsIntegrator:
     def __init__(self, device_kind: Literal["cpu", "gpu"] = "gpu", device_id: int = 0) -> None:
         self.device_kind = device_kind
@@ -142,9 +167,9 @@ class DynamiqsIntegrator:
                 **normalized.drive_amplitudes_ghz,
                 **(drive_amplitudes_ghz or {}),
             }.items():
-                if name not in system.drives:
+                if name not in system.drive_terms:
                     raise EvolutionInputError(
-                        f"unknown drive {name!r}; available: {sorted(system.drives)}"
+                        f"unknown drive {name!r}; available: {sorted(system.drive_terms)}"
                     )
                 value = jnp.asarray(amplitude)
                 if value.dtype.kind not in "iuf" or value.shape not in (
@@ -164,22 +189,19 @@ class DynamiqsIntegrator:
             state = dq.asqarray(
                 initial[:, None] if request.kets else initial, dims=system.dimensions
             )
-            collapse = [
-                dq.asqarray(matrix(terms), dims=system.dimensions) for terms in prepared.collapse
-            ]
-            base = (
-                system.hamiltonian_ghz if normalized.frame is None else matrix(prepared.hamiltonian)
+            names = sorted(controls)
+            hamiltonians = [prepared.hamiltonian, *(prepared.drives[name] for name in names)]
+            base_hamiltonian, *operators = _qarrays(
+                [
+                    *(2 * np.pi * full_matrix(terms, system.dimensions) for terms in hamiltonians),
+                    *(full_matrix(terms, system.dimensions) for terms in prepared.collapse),
+                ],
+                system.dimensions,
             )
-            base_hamiltonian = dq.asqarray(2 * np.pi * base, dims=system.dimensions)
-            drives = {
-                name: dq.asqarray(2 * np.pi * matrix(terms), dims=system.dimensions)
-                for name, terms in prepared.drives.items()
-            }
 
             method = dq.method.Tsit5(
                 atol=normalized.atol, rtol=normalized.rtol, max_steps=normalized.max_steps
             )
-            names = sorted(controls)
             carriers = [
                 normalized.carriers.get(name) if normalized.frame is None else None
                 for name in names
@@ -187,8 +209,8 @@ class DynamiqsIntegrator:
             raw = _compiled_evolution()(
                 state,
                 base_hamiltonian,
-                tuple(drives[name] for name in names),
-                tuple(collapse),
+                tuple(operators[: len(names)]),
+                tuple(operators[len(names) :]),
                 tuple(controls[name] for name in names),
                 jnp.asarray(normalized.times_ns),
                 jnp.asarray(

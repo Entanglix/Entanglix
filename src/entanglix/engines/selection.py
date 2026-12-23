@@ -134,7 +134,7 @@ def select_engine(
         unmet.append("batching")
     if request.kets and not row["kets"]:
         unmet.append("Schrödinger evolution")
-    if any(rate > 0 for _, rate in system.dissipators.values()) and not row["open_system"]:
+    if any(rate > 0 for _, rate in system.dissipator_terms.values()) and not row["open_system"]:
         unmet.append("open-system evolution")
     if unmet:
         raise EngineSelectionError(

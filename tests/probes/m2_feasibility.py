@@ -64,7 +64,7 @@ def construct(ej, dimensions):
 
 def spectrum(system, document):
     nq, nr = system.dimensions
-    energies, vectors = np.linalg.eigh(system.hamiltonian_ghz)
+    energies, vectors = np.linalg.eigh(system.hamiltonian_ghz.full())
     labels = {}
     for q, r in ((0, 0), (0, 1), (1, 0), (1, 1)):
         weights = abs(vectors[q * nr + r]) ** 2
@@ -75,7 +75,7 @@ def spectrum(system, document):
     e = {name: energies[value["index"]] for name, value in labels.items()}
     ground_resonance = e["0,1"] - e["0,0"]
     excited_resonance = e["1,1"] - e["1,0"]
-    charge = np.array(system.operator_factors["q.charge"][0])
+    charge = np.array(system.operator_terms["q.charge"][0].factors[0])
     coupling = document["model"]["interactions"][0]["coefficient"]["value"]
     resonator_frequency = document["model"]["subsystems"][1]["frequency"]["value"]
     loss_rate = document["dissipators"][0]["rate"]["value"]
@@ -114,8 +114,8 @@ def solve(
     nq, nr = dimensions
     qdims = [list(dimensions)] * 2
     numbers = (np.arange(nq)[:, None] + np.arange(nr)[None, :]).ravel()
-    h = system.hamiltonian_ghz
-    position = system.drives["readout"]
+    h = system.hamiltonian_ghz.full()
+    position = system.drives["readout"].full()
     frequency = spectral["drive_frequency_ghz"] if frequency is None else frequency
     if frame == "rotating":
         # R = exp(i 2 pi f t N); retain only excitation-conserving interaction
@@ -148,7 +148,7 @@ def solve(
         ket = embed_state(source, system, source_ket)
     initial = qt.Qobj(np.outer(ket, ket.conj()), dims=qdims)
     collapse = [
-        qt.Qobj(np.sqrt(rate) * operator, dims=qdims, dtype="CSR")
+        qt.Qobj(np.sqrt(rate) * operator.full(), dims=qdims, dtype="CSR")
         for operator, rate in system.dissipators.values()
     ]
     times = np.linspace(0, duration, int(round(duration / spacing)) + 1)
@@ -171,7 +171,7 @@ def solve(
     states = np.array([state.full() for state in result.states])
     reduced = np.trace(states.reshape(-1, nq, nr, nq, nr), axis1=2, axis2=4)
     coherence = 2 * abs(reduced[:, 0, 1])
-    photons = np.einsum("tij,ji->t", states, system.operators["r.number"]).real
+    photons = np.einsum("tij,ji->t", states, system.operators["r.number"].full()).real
     populations = np.diagonal(states, axis1=1, axis2=2).real.reshape(-1, nq, nr)
     record = {
         "kind": kind,

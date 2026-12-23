@@ -18,7 +18,7 @@ from entanglix.corrector.checks import output_checks
 from entanglix.corrector.dynamics import check_listing, refined_segments
 from entanglix.corrector.reference import embed_state, prepare_refinement
 from entanglix.corrector.verification import check_run
-from entanglix.models import load_system
+from entanglix.models import TensorTerm, load_system
 from entanglix.protocols.plans import load_plan
 from entanglix.protocols.simulate import simulate
 from entanglix.runner import _digest, _load_record, publish_toml, read_run
@@ -74,10 +74,13 @@ def test_initial_state_embedding_preserves_complex_operator_gauge(tmp_path):
     system = load_system(tmp_path / "system.toml")
     phase = np.exp(1j * np.arange(6) * 0.3)
     operators = {
-        name: phase[:, None].conj() * value * phase[None, :]
+        name: phase[:, None].conj() * value.full() * phase[None, :]
         for name, value in system.operators.items()
     }
-    refined = replace(system, operators=operators)
+    refined = replace(
+        system,
+        operator_terms={name: (TensorTerm(1, (value,)),) for name, value in operators.items()},
+    )
     rng = np.random.default_rng(43)
     initial = rng.normal(size=6) + 1j * rng.normal(size=6)
     initial /= np.linalg.norm(initial)
@@ -85,7 +88,7 @@ def test_initial_state_embedding_preserves_complex_operator_gauge(tmp_path):
     for name in operators:
         np.testing.assert_allclose(
             mapped.conj() @ operators[name] @ mapped,
-            initial.conj() @ system.operators[name] @ initial,
+            initial.conj() @ system.operators[name].full() @ initial,
             atol=1e-10,
         )
 

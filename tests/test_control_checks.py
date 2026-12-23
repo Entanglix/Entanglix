@@ -13,6 +13,7 @@ from test_control import control_files as control_files
 from entanglix.corrector import load_policy
 from entanglix.corrector.control import constraints, control_checks, control_listing, replay_values
 from entanglix.corrector.verification import check_run
+from entanglix.models import TensorTerm
 from entanglix.protocols.control import compile_control, load_control
 from entanglix.runner import (
     CodeSnapshot,
@@ -185,9 +186,11 @@ def test_control_replay_complex_goal_and_leakage(candidate):
     h = np.array([[0, 0.1j, 0.07], [-0.1j, 0.2, 0.06j], [0.07, -0.06j, 0.3]])
     model = replace(
         loaded.system,
-        hamiltonian_ghz=h,
         dimensions=(3,),
-        drives={name: np.zeros((3, 3)) for name in loaded.system.drives},
+        hamiltonian_terms=(TensorTerm(1, (h,)),),
+        drive_terms={
+            name: (TensorTerm(1, (np.zeros((3, 3)),)),) for name in loaded.system.drive_terms
+        },
     )
     scale = float(1 / np.sqrt(2))
     goal = loaded.definition.goal.model_copy(

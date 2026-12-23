@@ -38,8 +38,6 @@ class CuQuantumIntegrator:
         if request.kets:
             raise EvolutionInputError("cuDensityMat evolves density matrices, not kets")
         prepared = prepare_dynamics(system, normalized)
-        if not system.hamiltonian_terms:
-            raise EvolutionInputError("cuDensityMat requires factorized Hamiltonian terms")
         try:
             import cupy as cp
             import qutip as qt
@@ -56,9 +54,10 @@ class CuQuantumIntegrator:
         with device, qcu.CuQuantumBackend(WorkStream(device_id=self.device_id)):
             properties = cp.cuda.runtime.getDeviceProperties(self.device_id)
 
-            def tensor_operator(factors: tuple[np.ndarray, ...]):
+            def tensor_operator(factors: tuple[np.ndarray | None, ...]):
                 locals_ = []
-                for factor in factors:
+                for factor, size in zip(factors, dimensions):
+                    factor = np.eye(size) if factor is None else factor
                     selected = local_storage(factor)
                     local = qt.Qobj(factor, dtype=selected).to("CuOperator")
                     input_data = type(local.data.terms[0].prod_terms[0].operator).__name__
@@ -69,7 +68,7 @@ class CuQuantumIntegrator:
                             "selected": selected,
                             "qutip_data": input_data,
                             "cudensitymat_data": actual,
-                            "dimension": factor.shape[0],
+                            "dimension": size,
                         }
                     )
                     locals_.append(local)

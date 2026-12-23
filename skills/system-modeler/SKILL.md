@@ -39,22 +39,18 @@ Specs and numeric NPZ data stay beside one another; no pickle data or nested
 composite file references.
 
 Dressed-state labels are modeling work on the user's request, not part of every
-model or job. `load_system(path).hilbert_space()` returns the scqubits
-`HilbertSpace` of a composite or a hierarchical circuit; other models, and a
-control job's rotating-frame model, have none. Call its `generate_lookup()` and
-read labels with `bare_index` and `dressed_index`. Keep the default ordering
-(`DE`, by dressed energy and overlap), and report a state the lookup cannot
-assign (`dressed_index` gives `None`, `bare_index` raises) as unassigned rather
-than guessing. Use branch analysis (`ordering="LX"`) only when each subsystem's
-declared order is its intended excitation ladder and its first state the intended
-ground state; an explicit subsystem declared out of energy order breaks that, and
-`LX` fails when a subsystem or group other than an oscillator retains one state,
-so keep `DE` there. To label at other parameters, load the model again, with
-`load_system(path, parameters=...)` or a changed spec: editing the returned
-`HilbertSpace` changes its lookup but not the loaded model's matrices. A
-label has one entry per subsystem in tensor order, or per group of a hierarchical
-circuit; a circuit inside a composite takes one entry, its eigenstate index. Only
-dressed indices below a circuit's `retained_levels` belong to its exported basis.
+model or job. A composite and a hierarchical circuit have them; other models, and
+a control job's rotating-frame model, have none. `modeling.md` gives the session
+call, and a spectral run's quantities use the same labels. Keep the default
+method, `DE`, which matches states by an overlap above one half, and report a
+state without a match as unassigned rather than guessing. Use `LX`, which climbs
+each subsystem's ladder, only when each subsystem's declared order is its intended
+excitation ladder and its first state the intended ground state; an explicit
+subsystem declared out of energy order breaks that. `LX` assigns states whatever
+their overlap, so read the overlaps with its labels. A label has one entry per
+subsystem in tensor order, or per group of a hierarchical circuit; a circuit
+inside a composite takes one entry, its eigenstate index. Only dressed indices
+below a circuit's `retained_levels` belong to its exported basis.
 
 Choose retained levels and cutoffs for the reported quantity. A populated lossy
 mode exercises loss; a ground-state mode does not. Describe convergence evidence

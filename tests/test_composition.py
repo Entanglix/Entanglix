@@ -6,17 +6,25 @@ from shutil import copyfile
 
 import numpy as np
 import pytest
-import qutip as qt
 import scqubits as scq
 from scipy.constants import e, h
 
 from entanglix.engines import EvolutionInputError, evolve_cpu
-from entanglix.models import SpecError, load_system
+from entanglix.models import SpecError, TensorTerm, full_matrix, load_system
+from entanglix.quantities import Labels, solve_spectrum
 
 ROOT = Path(__file__).resolve().parents[1]
 QUBIT_RESONATOR = ROOT / "examples/qubit-resonator/system.toml"
 THREE = ROOT / "examples/three-subsystem/system.toml"
 TWO_LEVEL = ROOT / "examples/two-level/system.toml"
+
+
+def tensor(factors, dimensions):
+    """The full matrix of one term's factors, by NumPy alone."""
+    full = np.eye(1)
+    for factor, size in zip(factors, dimensions, strict=True):
+        full = np.kron(full, np.eye(size) if factor is None else factor)
+    return full
 
 
 def test_qubit_resonator_agrees_with_independent_transmon_reference():
@@ -35,36 +43,36 @@ def test_qubit_resonator_agrees_with_independent_transmon_reference():
         + 0.05 * np.kron(charge, position)
     )
     np.testing.assert_allclose(
-        np.linalg.eigvalsh(model.hamiltonian_ghz), np.linalg.eigvalsh(reference), rtol=0, atol=2e-8
+        np.linalg.eigvalsh(model.hamiltonian_ghz.full()),
+        np.linalg.eigvalsh(reference),
+        rtol=0,
+        atol=2e-8,
     )
-    np.testing.assert_allclose(model.operators["r.position"], np.kron(np.eye(6), position))
+    np.testing.assert_allclose(model.operators["r.position"].full(), np.kron(np.eye(6), position))
     assert model.dimensions == (6, 5) and model.subsystem_ids == ("q", "r")
-    assert model.qutip_hamiltonian().dims == [[6, 5], [6, 5]]
+    assert model.hamiltonian_ghz.dims == [[6, 5], [6, 5]]
     assert len(model.hamiltonian_terms) == 3
     assert all(len(term.factors) == 2 for term in model.hamiltonian_terms)
     np.testing.assert_allclose(
         sum(
-            (term.coefficient_ghz * np.kron(*term.factors) for term in model.hamiltonian_terms),
-            np.zeros((30, 30)),
+            term.coefficient_ghz * tensor(term.factors, model.dimensions)
+            for term in model.hamiltonian_terms
         ),
-        model.hamiltonian_ghz,
+        model.hamiltonian_ghz.full(),
     )
-    assert set(model.drive_factors) == set(model.drives) == {"charge_drive"}
-    assert set(model.dissipator_factors) == set(model.dissipators) == {"resonator_loss"}
-    for name, factors in model.drive_factors.items():
-        assert tuple(factor.shape for factor in factors) == ((6, 6), (5, 5))
-        np.testing.assert_allclose(np.kron(*factors), model.drives[name], rtol=0, atol=1e-12)
-    for name, factors in model.dissipator_factors.items():
-        assert tuple(factor.shape for factor in factors) == ((6, 6), (5, 5))
-        np.testing.assert_allclose(
-            np.kron(*factors), model.dissipators[name][0], rtol=0, atol=1e-12
-        )
-    np.testing.assert_allclose(model.drive_factors["charge_drive"][1], np.eye(5))
-    np.testing.assert_allclose(model.dissipator_factors["resonator_loss"][0], np.eye(6))
+    assert set(model.drives) == {"charge_drive"} and set(model.dissipators) == {"resonator_loss"}
+    # Each acts on one subsystem and stores nothing for the other.
+    [drive] = model.drive_terms["charge_drive"]
+    [loss], rate = model.dissipator_terms["resonator_loss"]
+    assert drive.factors[1] is None and loss.factors[0] is None and rate == 0.01
+    np.testing.assert_allclose(np.diag(drive.factors[0]), np.diag(charge), atol=1e-10)
+    np.testing.assert_allclose(loss.factors[1], lower)
+    full, same_rate = model.dissipators["resonator_loss"]
+    np.testing.assert_allclose(full.full(), np.kron(np.eye(6), lower), rtol=0, atol=1e-12)
+    assert same_rate == rate
     np.testing.assert_allclose(
-        np.diag(model.drive_factors["charge_drive"][0]), np.diag(charge), atol=1e-10
+        model.drives["charge_drive"].full(), np.kron(drive.factors[0], np.eye(5)), atol=1e-12
     )
-    np.testing.assert_allclose(model.dissipator_factors["resonator_loss"][1], lower)
     assert model.provenance["subsystems"]["q"]["parameters"]["Csh"]["prior"]["kind"] == "uniform"
 
 
@@ -82,8 +90,8 @@ def test_qubit_resonator_refines_cutoff_and_retained_levels_separately(tmp_path)
             composite_text.replace("retained_levels = 5", f"retained_levels = {resonator_levels}")
         )
         model = load_system(tmp_path / "system.toml")
-        energies, vectors = np.linalg.eigh(model.hamiltonian_ghz)
-        occupation = np.vdot(vectors[:, 0], model.operators["r.number"] @ vectors[:, 0]).real
+        energies, vectors = np.linalg.eigh(model.hamiltonian_ghz.full())
+        occupation = np.vdot(vectors[:, 0], model.operators["r.number"].full() @ vectors[:, 0]).real
         return energies[:4] - energies[0], occupation
 
     baseline = result(30, 6, 5)
@@ -94,10 +102,7 @@ def test_qubit_resonator_refines_cutoff_and_retained_levels_separately(tmp_path)
 
 def test_resonator_loss_acts_on_populated_state():
     model = load_system(QUBIT_RESONATOR)
-    uncoupled = sum(
-        (np.kron(*term.factors) for term in model.hamiltonian_terms[:2]), np.zeros((30, 30))
-    )
-    model = replace(model, hamiltonian_ghz=uncoupled)
+    model = replace(model, hamiltonian_terms=model.hamiltonian_terms[:2])
     initial = np.zeros(30)
     initial[1] = 1  # q ground, one resonator excitation; rightmost index varies fastest.
     one_photon = np.kron(np.eye(6), np.diag([0, 1, 0, 0, 0]))
@@ -105,7 +110,7 @@ def test_resonator_loss_acts_on_populated_state():
     result = evolve_cpu(model, initial, times, observables={"one": one_photon})
     np.testing.assert_allclose(result.expectations["one"].real, np.exp(-0.01 * times), atol=2e-7)
     lossless = evolve_cpu(
-        replace(model, dissipators={}), initial, times, observables={"one": one_photon}
+        replace(model, dissipator_terms={}), initial, times, observables={"one": one_photon}
     )
     np.testing.assert_allclose(lossless.expectations["one"].real, np.ones(len(times)), atol=2e-8)
 
@@ -116,12 +121,12 @@ def test_nonuniform_tensor_dimensions_and_order():
     assert model.subsystem_ids == ("q1", "q2", "r")
     lower = scq.Oscillator(E_osc=6.2, truncated_dim=5).annihilation_operator()
     np.testing.assert_allclose(
-        model.operators["r.position"], np.kron(np.eye(12), lower + lower.conj().T)
+        model.operators["r.position"].full(), np.kron(np.eye(12), lower + lower.conj().T)
     )
     assert len(model.hamiltonian_terms) == 5
-    assert all(
-        tuple(f.shape[0] for f in term.factors) == (3, 4, 5) for term in model.hamiltonian_terms
-    )
+    acted = [tuple(f is not None for f in term.factors) for term in model.hamiltonian_terms]
+    assert acted[:3] == [(True, False, False), (False, True, False), (False, False, True)]
+    assert acted[3:] == [(True, False, True), (False, True, True)]
 
 
 def test_fluxonium_constructor_matches_direct_class(tmp_path):
@@ -152,14 +157,14 @@ retained_levels = 2
     reference = scq.Fluxonium(EJ=5.7, EC=1.2, EL=0.4, flux=0.25, cutoff=60, truncated_dim=6)
     energies, vectors = reference.eigensys(evals_count=6)
     np.testing.assert_allclose(
-        np.diag(model.hamiltonian_ghz)[::2] - np.diag(model.hamiltonian_ghz)[0],
+        np.diag(model.hamiltonian_ghz.full())[::2] - np.diag(model.hamiltonian_ghz.full())[0],
         energies - energies[0],
         rtol=0,
         atol=2e-8,
     )
     expected_phase = vectors.conj().T @ reference.phi_operator() @ vectors
     np.testing.assert_allclose(
-        np.diag(model.operators["f.phase"])[::2], np.diag(expected_phase), rtol=0, atol=2e-8
+        np.diag(model.operators["f.phase"].full())[::2], np.diag(expected_phase), rtol=0, atol=2e-8
     )
     circuit_text = (ROOT / "examples/fluxonium/system.toml").read_text()
     forward_path = tmp_path / "forward.toml"
@@ -174,12 +179,15 @@ retained_levels = 2
     forward = load_system(forward_path)
     reversed_circuit = load_system(reversed_path)
     for name in ("phase", "sin_phase"):
-        constructor_diagonal = np.diag(model.operators[f"f.{name}"])[::2]
+        constructor_diagonal = np.diag(model.operators[f"f.{name}"].full())[::2]
         np.testing.assert_allclose(
-            constructor_diagonal, np.diag(reversed_circuit.operators[name]), rtol=0, atol=1e-7
+            constructor_diagonal,
+            np.diag(reversed_circuit.operators[name].full()),
+            rtol=0,
+            atol=1e-7,
         )
         np.testing.assert_allclose(
-            constructor_diagonal, -np.diag(forward.operators[name]), rtol=0, atol=1e-7
+            constructor_diagonal, -np.diag(forward.operators[name].full()), rtol=0, atol=1e-7
         )
 
 
@@ -190,20 +198,22 @@ def test_transmon_constructor_keeps_conventional_ng(tmp_path):
     reference = scq.Transmon(EJ=15, EC=0.25, ng=0.23, ncut=20, truncated_dim=3)
     energies, vectors = reference.eigensys(evals_count=3)
     np.testing.assert_allclose(
-        np.diag(model.hamiltonian_ghz)[::20] - model.hamiltonian_ghz[0, 0],
+        np.diag(model.hamiltonian_ghz.full())[::20] - model.hamiltonian_ghz[0, 0],
         energies - energies[0],
         rtol=0,
         atol=1e-8,
     )
     charge = vectors.conj().T @ reference.n_operator() @ vectors - 0.23 * np.eye(3)
     np.testing.assert_allclose(
-        np.diag(model.operators["q1.charge"])[::20], np.diag(charge), rtol=0, atol=1e-8
+        np.diag(model.operators["q1.charge"].full())[::20], np.diag(charge), rtol=0, atol=1e-8
     )
 
 
 def test_constant_and_piecewise_drives_use_ghz_once():
     model = load_system(TWO_LEVEL)
-    model = replace(model, hamiltonian_ghz=np.zeros((2, 2)), dissipators={})
+    model = replace(
+        model, hamiltonian_terms=(TensorTerm(1, (np.zeros((2, 2)),)),), dissipator_terms={}
+    )
     initial = np.array([1, 0])
     excited = np.diag([0, 1])
     times = np.array([0.0, 1.0, 2.0])
@@ -258,7 +268,7 @@ add_hermitian_conjugate = true
     expected = np.kron(np.diag([0, 0.2]), np.eye(3)) + np.kron(np.eye(2), np.diag([0, 6.2, 12.4]))
     exchange = np.kron(lower_q, lower_r)
     expected += 0.05 * (exchange + exchange.conj().T)
-    np.testing.assert_allclose(model.hamiltonian_ghz, expected)
+    np.testing.assert_allclose(model.hamiltonian_ghz.full(), expected)
     assert len(model.hamiltonian_terms) == 4
     source.write_text(
         source.read_text().replace(
@@ -293,7 +303,7 @@ def _levels(directory):
     return declared, x
 
 
-def test_composite_matches_its_leaves_and_keeps_term_order(tmp_path, monkeypatch):
+def test_composite_matches_its_leaves_and_keeps_term_order(tmp_path):
     """A hierarchical circuit beside one unsorted, non-diagonal explicit leaf used twice."""
     copyfile(ROOT / "examples/two-mode-circuit/system.toml", tmp_path / "circuit.toml")
     declared, x = _levels(tmp_path)
@@ -325,31 +335,21 @@ add_hermitian_conjugate = true
 coefficient = { value = 0.01, unit = "GHz" }
 factors = ["c.node2.charge", "c.node2.charge"]
 """)
-    # QuTiP's process-wide cleanup stays on: other threads may be using QuTiP meanwhile.
-    cleanup = []
-    assemble = scq.HilbertSpace.hamiltonian
-
-    def observed(space, **options):
-        cleanup.append(qt.settings.core["auto_tidyup"])
-        return assemble(space, **options)
-
-    monkeypatch.setattr(scq.HilbertSpace, "hamiltonian", observed)
     model = load_system(source)
-    assert cleanup and all(cleanup)
     circuit = load_system(tmp_path / "circuit.toml")
     leaf = load_system(tmp_path / "levels.toml")
-    one, three = np.eye(6), np.eye(3)
-    product = leaf.operators["lower"] @ leaf.operators["x"]
+    lower = leaf.operators["lower"].full()
+    product = lower @ leaf.operators["x"].full()
     # Products on one leaf multiply its retained-basis operators, in authored order.
-    square = circuit.operators["node2.charge"] @ circuit.operators["node2.charge"]
+    square = circuit.operators["node2.charge"].full() @ circuit.operators["node2.charge"].full()
     expected = [
-        (1, (circuit.hamiltonian_ghz, three, three)),
-        (1, (one, declared, three)),
-        (1, (one, three, declared)),
-        (0.03, (circuit.operators["node1.charge"], x, three)),
-        (0.02, (one, product, leaf.operators["lower"])),
-        (0.02, (one, product.conj().T, leaf.operators["lower"].T)),
-        (0.01, (square, three, three)),
+        (1, (circuit.hamiltonian_ghz.full(), None, None)),
+        (1, (None, declared, None)),
+        (1, (None, None, declared)),
+        (0.03, (circuit.operators["node1.charge"].full(), x, None)),
+        (0.02, (None, product, lower)),
+        (0.02, (None, product.conj().T, lower.T)),
+        (0.01, (square, None, None)),
     ]
     assert model.dimensions == (6, 3, 3)
     assert len(model.hamiltonian_terms) == len(expected)
@@ -357,11 +357,13 @@ factors = ["c.node2.charge", "c.node2.charge"]
     for term, (coefficient, factors) in zip(model.hamiltonian_terms, expected, strict=True):
         assert term.coefficient_ghz == coefficient
         for factor, value in zip(term.factors, factors, strict=True):
-            np.testing.assert_allclose(factor, value, rtol=0, atol=1e-13)
-        reference += coefficient * np.kron(np.kron(factors[0], factors[1]), factors[2])
+            assert (factor is None) == (value is None)
+            if value is not None:
+                np.testing.assert_allclose(factor, value, rtol=0, atol=1e-13)
+        reference += coefficient * tensor(factors, model.dimensions)
     # The explicit leaf keeps its declared basis, order and off-diagonal part.
     np.testing.assert_array_equal(model.hamiltonian_terms[1].factors[1], declared)
-    np.testing.assert_allclose(model.hamiltonian_ghz, reference, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(model.hamiltonian_ghz.full(), reference, rtol=0, atol=1e-12)
 
 
 def test_labels_follow_an_explicit_leaf_in_declared_order(tmp_path):
@@ -381,17 +383,13 @@ def test_labels_follow_an_explicit_leaf_in_declared_order(tmp_path):
         + 'factors = ["e.x", "r.position"]\n'
     )
     model = load_system(source)
-    space = model.hilbert_space()
-    space.generate_lookup()
-    np.testing.assert_allclose(
-        space["evals"][0], np.linalg.eigvalsh(model.hamiltonian_ghz), rtol=0, atol=1e-10
-    )
-    assert space.bare_index(0) == (1, 0)
-    # Branch analysis assumes the first declared state is the ground state.
-    space.generate_lookup(ordering="LX")
-    assert space.bare_index(0) == (0, 0)
-    with pytest.raises(ValueError, match="provides no HilbertSpace"):
-        load_system(tmp_path / "leaf.toml").hilbert_space()
+    assert solve_spectrum(model, 6).bare_label(0) == (1, 0)
+    # The ladder starts from the dressed ground state, taken for the first declared states.
+    assert solve_spectrum(model, 6, Labels(method="LX")).bare_label(0) == (0, 0)
+    alone = solve_spectrum(load_system(tmp_path / "leaf.toml"), 2)
+    assert alone.bare_label(0) is None
+    with pytest.raises(ValueError, match="has no bare product states"):
+        alone.dressed_index((0,))
 
 
 def test_explicit_composite_ignores_the_scqubits_unit_setting(tmp_path, monkeypatch):
@@ -405,7 +403,7 @@ def test_explicit_composite_ignores_the_scqubits_unit_setting(tmp_path, monkeypa
     monkeypatch.setattr(scq, "get_units", lambda: "MHz")
     model = load_system(source)
     np.testing.assert_allclose(
-        model.hamiltonian_ghz, np.kron(declared, np.eye(3)) + np.kron(np.eye(3), declared)
+        model.hamiltonian_ghz.full(), np.kron(declared, np.eye(3)) + np.kron(np.eye(3), declared)
     )
 
 
@@ -439,3 +437,52 @@ def test_invalid_uniform_prior_is_reported(tmp_path):
     )
     with pytest.raises(SpecError, match="lower < upper"):
         load_system(source)
+
+
+@pytest.mark.parametrize("second", ["raise", "lower"])
+def test_interactions_that_are_hermitian_only_together(tmp_path, second):
+    _levels(tmp_path)
+    source = tmp_path / "system.toml"
+    source.write_text(
+        THREE.read_text().split("[[model.subsystems]]")[0]
+        + '[[model.subsystems]]\nid = "e"\nsource = "levels.toml"\n'
+        + '[[model.subsystems]]\nid = "r"\nkind = "oscillator"\n'
+        + 'frequency = { value = 7.0, unit = "GHz" }\nretained_levels = 3\n'
+        + "".join(
+            '[[model.interactions]]\ncoefficient = { value = 0.05, unit = "GHz" }\n'
+            f'factors = ["e.{name}", "r.position"]\n'
+            for name in ("lower", second)
+        )
+    )
+    with np.load(tmp_path / "levels.npz") as archive:
+        arrays = dict(archive)
+    np.savez(tmp_path / "levels.npz", **arrays, **{"raise": np.eye(3, k=-1)})
+    leaf = tmp_path / "levels.toml"
+    leaf.write_text(leaf.read_text().replace('lower = "lower"', 'lower = "lower", raise = "raise"'))
+    if second == "lower":
+        with pytest.raises(SpecError, match="must be Hermitian"):
+            load_system(source)
+    else:
+        full = load_system(source).hamiltonian_ghz.full()
+        np.testing.assert_allclose(full, full.conj().T, rtol=0, atol=1e-14)
+
+
+def test_full_matrices_are_formed_when_first_read_in_the_format_of_their_factors(monkeypatch):
+    model = load_system(THREE)
+    formed = []
+
+    def counted(terms, dimensions):
+        formed.append(len(terms))
+        return full_matrix(terms, dimensions)
+
+    monkeypatch.setattr("entanglix.models.full_matrix", counted)
+    assert "r.position" in model.operators and sorted(model.operators)[0] == "q1.charge"
+    assert formed == []
+    position = model.operators["r.position"]
+    assert model.operators["r.position"] is position and formed == [1]
+    # Diagonal and banded factors give a matrix stored by diagonals; so does an identity slot.
+    assert type(position.data).__name__ == "Dia"
+    assert type(model.hamiltonian_ghz.data).__name__ == "Dia"
+    lone = load_system(ROOT / "examples/junction-shunt/system.toml")
+    assert type(lone.hamiltonian_ghz.data).__name__ == "Dia"
+    assert type(lone.operators["charge"].data).__name__ == "Dense"

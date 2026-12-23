@@ -151,20 +151,19 @@ def composite():
     }
 
 
-def vectors(leaf):
-    """A leaf's retained eigenvectors in its construction basis, groups included."""
-    circuit = leaf.subsystem
-    if getattr(circuit, "hierarchical_diagonalization", False):
+def vectors(held):
+    """A circuit's retained eigenvectors in its construction basis, groups included."""
+    if held.circuit.hierarchical_diagonalization:
         groups = np.eye(1)
-        for group in circuit.hilbert_space["bare_evecs"]:
+        for group in held.circuit.hilbert_space["bare_evecs"]:
             groups = np.kron(groups, np.asarray(group[0]))
-        return groups @ leaf.vectors
-    return np.asarray(leaf.vectors)
+        return groups @ held.vectors
+    return held.vectors
 
 
 def build(path, parameters=None, loader=None):
-    file = models._read_system(Path(path).resolve(), None, parameters)
-    return models._construct(file, loader or SystemLoader())
+    loader = loader or SystemLoader()
+    return loader.load(path, parameters=parameters), loader._held[""]
 
 
 def assert_equal(updated, fresh, atol=1e-8):
@@ -175,11 +174,15 @@ def assert_equal(updated, fresh, atol=1e-8):
     overlaps = np.diag(vectors(reference_leaf).conj().T @ vectors(leaf))
     np.testing.assert_allclose(abs(overlaps), 1, atol=atol)
     phases = overlaps / abs(overlaps)
-    np.testing.assert_allclose(model.hamiltonian_ghz, reference.hamiltonian_ghz, atol=atol)
+    np.testing.assert_allclose(
+        model.hamiltonian_ghz.full(), reference.hamiltonian_ghz.full(), atol=atol
+    )
     assert model.operators.keys() == reference.operators.keys()
     for name, operator in reference.operators.items():
         np.testing.assert_allclose(
-            model.operators[name], phases.conj()[:, None] * operator * phases, atol=atol
+            model.operators[name].full(),
+            phases.conj()[:, None] * operator.full() * phases,
+            atol=atol,
         )
 
 
@@ -214,8 +217,10 @@ def test_diagonal_charge_keeps_its_sign_under_an_offset_update(tmp_path):
     for offset in (0.3, -0.3, 0.15):
         values = {"ng": offset, "EJ": 1.0}
         updated = loader.load(path, parameters=values)
-        diagonal = np.diag(updated.operators["node1.charge"]).real
-        reference = np.diag(load_system(path, parameters=values).operators["node1.charge"]).real
+        diagonal = np.diag(updated.operators["node1.charge"].full()).real
+        reference = np.diag(
+            load_system(path, parameters=values).operators["node1.charge"].full()
+        ).real
         assert abs(diagonal[0]) > 1e-3 and np.sign(diagonal[0]) == -np.sign(offset)
         np.testing.assert_allclose(diagonal, reference, atol=1e-9)
 
@@ -232,7 +237,7 @@ def test_degenerate_levels_span_the_same_subspace(tmp_path):
     build(path, {"EJ": 10.0, "C": 50.0}, loader)
     values = {"EJ": 14.0, "C": 65.0}
     (model, leaf), (_, reference_leaf) = build(path, values, loader), build(path, values)
-    energies = np.diag(model.hamiltonian_ghz).real
+    energies = np.diag(model.hamiltonian_ghz.full()).real
     assert energies[2] - energies[1] < 1e-8 < energies[1] - energies[0]
     ours, theirs = vectors(leaf)[:, 1:3], vectors(reference_leaf)[:, 1:3]
     np.testing.assert_allclose(ours @ ours.conj().T, theirs @ theirs.conj().T, atol=1e-6)
@@ -255,23 +260,24 @@ def test_updated_composite_equals_a_fresh_one(tmp_path):
         model, fresh = loader.load(path, parameters=step), load_system(path, parameters=step)
         assert model.provenance == fresh.provenance
         np.testing.assert_allclose(
-            np.linalg.eigvalsh(model.hamiltonian_ghz),
-            np.linalg.eigvalsh(fresh.hamiltonian_ghz),
+            np.linalg.eigvalsh(model.hamiltonian_ghz.full()),
+            np.linalg.eigvalsh(fresh.hamiltonian_ghz.full()),
             atol=1e-9,
         )
         # One phase per subsystem level relates every operator of that subsystem.
         for axis, owner in enumerate(model.subsystem_ids):
             names = [name for name in model.operators if name.startswith(f"{owner}.")]
-            charge = model.operator_factors[f"{owner}.charge"][axis]
-            reference = fresh.operator_factors[f"{owner}.charge"][axis]
+            charge = model.operator_terms[f"{owner}.charge"][0].factors[axis]
+            reference = fresh.operator_terms[f"{owner}.charge"][0].factors[axis]
             phases = np.ones(len(charge), dtype=complex)
             for level in range(1, len(charge)):
                 ratio = charge[level - 1, level] / reference[level - 1, level]
                 phases[level] = phases[level - 1] * ratio / abs(ratio)
             for name in names:
+                [ours], [theirs] = model.operator_terms[name], fresh.operator_terms[name]
                 np.testing.assert_allclose(
-                    model.operator_factors[name][axis],
-                    phases.conj()[:, None] * fresh.operator_factors[name][axis] * phases,
+                    ours.factors[axis],
+                    phases.conj()[:, None] * theirs.factors[axis] * phases,
                     atol=1e-8,
                 )
 
@@ -344,7 +350,7 @@ def test_offset_references_need_a_dimensionless_parameter(tmp_path):
     literal = load_system(write(tmp_path, document))
     document["model"]["offset_charges"] = {"1": 0.1, "2": 0.2}
     numeric = load_system(write(tmp_path, document))
-    np.testing.assert_array_equal(literal.hamiltonian_ghz, numeric.hamiltonian_ghz)
+    np.testing.assert_array_equal(literal.hamiltonian_ghz.full(), numeric.hamiltonian_ghz.full())
     assert literal.provenance["node_offsets"] == {"1": 0.1, "2": 0.2}
     document["model"]["offset_charges"] = {"1": ref("ng"), "2": 0.2}
     document["parameters"]["ng"]["unit"] = "GHz"
@@ -362,7 +368,7 @@ def test_qualified_names_reach_one_subsystem_of_a_shared_file(tmp_path):
     leaf["parameters"]["EJ"]["value"] = 4.0
     document["model"]["subsystems"][0]["source"] = "own.toml"
     reference = load_system(write(separate, document, leaf=fluxonium("leaf"), own=leaf))
-    np.testing.assert_array_equal(changed.hamiltonian_ghz, reference.hamiltonian_ghz)
+    np.testing.assert_array_equal(changed.hamiltonian_ghz.full(), reference.hamiltonian_ghz.full())
     subsystems = changed.provenance["subsystems"]
     assert subsystems["a"]["parameters"]["EJ"]["value"] == 4.0
     assert subsystems["b"]["parameters"]["EJ"]["value"] == 5.7
@@ -440,14 +446,14 @@ def test_a_sweep_builds_each_circuit_once_per_process(tmp_path, monkeypatch):
         counts[key] = 0
     loaded = load_sweep(frozen)
     assert counts == {"build": 2, "solve": 2, "constructor": 1, "assembly": 1}
-    energies = [np.linalg.eigvalsh(point.system.hamiltonian_ghz) for point in loaded.points]
+    energies = [np.linalg.eigvalsh(point.system.hamiltonian_ghz.full()) for point in loaded.points]
     # One solve for each change of a's EJ; the base's own value counts as one.
     assert counts == {"build": 2, "solve": 5, "constructor": 1, "assembly": 7}
     assert len(loaded.points) == len(energies) == 6
     for index, (ej, g) in enumerate((ej, g) for ej in (4.0, 5.0, 6.5) for g in (0.0, 0.1)):
         fresh = load_system(tmp_path / "system.toml", parameters={"a.EJ": ej, "b.phi": 0.1, "g": g})
         np.testing.assert_allclose(
-            energies[index], np.linalg.eigvalsh(fresh.hamiltonian_ghz), atol=1e-9
+            energies[index], np.linalg.eigvalsh(fresh.hamiltonian_ghz.full()), atol=1e-9
         )
 
 
@@ -501,7 +507,7 @@ def test_a_point_is_refused_if_its_frozen_files_change_after_loading(tmp_path):
 def test_one_load_reads_a_shared_file_once(tmp_path, monkeypatch):
     path = write(tmp_path, composite(), leaf=fluxonium("leaf"))
     authored = (tmp_path / "leaf.toml").read_bytes()
-    expected = load_system(path, parameters={"a.EJ": 5.0}).hamiltonian_ghz
+    expected = load_system(path, parameters={"a.EJ": 5.0}).hamiltonian_ghz.full()
     override = protocols.override_parameters
 
     def change_after_reading(*args):
@@ -512,7 +518,7 @@ def test_one_load_reads_a_shared_file_once(tmp_path, monkeypatch):
     monkeypatch.setattr(protocols, "override_parameters", change_after_reading)
     files = {}
     loaded = SystemLoader().load(path, parameters={"a.EJ": 5.0}, files=files)
-    np.testing.assert_array_equal(loaded.hamiltonian_ghz, expected)
+    np.testing.assert_array_equal(loaded.hamiltonian_ghz.full(), expected)
     assert files == {"system.toml": path.read_bytes(), "leaf.toml": authored}
 
 

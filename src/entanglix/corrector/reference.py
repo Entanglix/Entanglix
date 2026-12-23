@@ -12,11 +12,11 @@ from entanglix.models import load_system
 from entanglix.protocols.plans import load_plan
 
 
-def _phases(original, refined, count):
+def _phases(pairs, count):
     # Align independently diagonalized retained eigenstates using local operators.
     # A spanning forest allows symmetries that split the operator algebra into sectors.
     edges = []
-    for old, new in zip(original, refined):
+    for old, new in pairs:
         for first in range(count):
             for second in range(first + 1, count):
                 weight = min(abs(old[first, second]), abs(new[first, second]))
@@ -50,15 +50,13 @@ def _phases(original, refined, count):
 def embed_state(system, refined, state):
     phases = np.array([1], dtype=complex)
     for axis, count in enumerate(system.dimensions):
-        names = sorted(system.operators)
-        if len(system.dimensions) == 1:
-            original = [system.operators[name] for name in names]
-            target = [refined.operators[name] for name in names]
-        else:
-            names = [name for name in names if name.startswith(system.subsystem_ids[axis] + ".")]
-            original = [system.operator_factors[name][axis] for name in names]
-            target = [refined.operator_factors[name][axis] for name in names]
-        phases = np.kron(phases, _phases(original, target, count))
+        pairs = [
+            (old.factors[axis], new.factors[axis])
+            for name, terms in sorted(system.operator_terms.items())
+            for old, new in zip(terms, refined.operator_terms[name], strict=True)
+            if old.factors[axis] is not None
+        ]
+        phases = np.kron(phases, _phases(pairs, count))
     indices = np.ravel_multi_index(
         np.unravel_index(np.arange(len(phases)), system.dimensions), refined.dimensions
     )
@@ -129,7 +127,7 @@ def prepare_refinement(loaded, directory: Path, policy):
     refined = load_system(
         write_refined_system(loaded.inputs, loaded.definition.refinement, directory)
     )
-    plan = loaded.definition.model_dump(exclude_none=True, exclude={"quantities"})
+    plan = loaded.definition.model_dump(exclude_none=True, exclude={"quantities", "labels"})
     if loaded.request is not None:
         # Checks compare the refined model's states, so it needs no observable or quantity.
         plan["evolution"]["observables"] = {}

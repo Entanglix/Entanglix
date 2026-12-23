@@ -7,11 +7,11 @@ explore. `reference/operations/system-spec.md` defines the file fields. Each
 entry gives the purpose, when it applies, the call, what the output means, and
 what it does not check.
 
-Three kinds of object have different methods:
+Two kinds of object have different methods:
 
 - Entanglix's `ConstructedSystem`, from `entanglix.models.load_system`;
-- scqubits' `HilbertSpace`, from `ConstructedSystem.hilbert_space()`;
-- scqubits' `Circuit`, reached through that `HilbertSpace` or built in the session.
+- scqubits' objects, such as the `Circuit` from `entanglix.models.load_circuit` or
+  one built in the session.
 
 ## Charging and inductive energies
 
@@ -34,8 +34,8 @@ Three kinds of object have different methods:
 - Call: a circuit with a hierarchy of one group per mode, or a composite of
   per-mode subsystems with derived couplings.
 - Output: the circuit gives the device's dressed eigenstates as one block, with
-  its modes labelled through `hilbert_space()`; the composite gives the product of
-  the modes' eigenbases, with each subsystem's operators.
+  its modes labelled through its groups; the composite gives the product of the
+  modes' eigenbases, with each subsystem's operators.
 - Limits: the circuit needs no coupling derivation; its job observables include
   node operators such as `node1.charge` and populations of dressed states, which
   the labels identify per mode, but not a mode's population summed over the other
@@ -76,57 +76,51 @@ Three kinds of object have different methods:
 - Call: `system = load_system("system.toml")`; at other declared parameter values,
   `load_system("system.toml", parameters={"EJ": 15.2})`, which sets them as a
   job's `[parameters]` does.
-- Output: a `ConstructedSystem` with `hamiltonian_ghz` (dense, in the retained
-  basis), `operators` (named dimensionless matrices in that basis),
-  `dimensions`, `subsystem_ids`, `provenance` (converted branch energies under
-  `converted_branches`, and `system_sha256`), `qutip_hamiltonian()`, and, for a
-  composite or a hierarchical circuit, `hilbert_space()`.
-  `numpy.linalg.eigvalsh(system.hamiltonian_ghz)` is the model's spectrum.
+- Output: a `ConstructedSystem` with `hamiltonian_ghz` and the named dimensionless
+  `operators`, QuTiP operators in the retained basis, `dimensions`,
+  `subsystem_ids`, and `provenance` (converted branch energies under
+  `converted_branches`, and `system_sha256`). `.full()` gives an operator's NumPy
+  array; NumPy functions do not take the operator itself.
 - Limits: `parameters` sets declared parameters only; change truncation or
   topology in a copy of the spec.
+
+## A model's spectrum and dressed-state labels
+
+- Purpose: the loaded model's energies and states and, on the user's request, each
+  dressed state's bare product label.
+- When: any model; labels need a composite or a hierarchical circuit.
+- Call: `spectrum = solve_spectrum(system, levels)` from `entanglix.quantities`, then
+  `spectrum.energies_ghz`, `spectrum.bare_label(k)` and
+  `spectrum.dressed_index((1, 0))`. For `LX`, pass
+  `Labels(method="LX", order=[...])` as the third argument.
+- Output: energies in GHz, eigenvectors in the columns of `spectrum.vectors`, in the
+  model's basis, and labels in tensor order, one entry per subsystem or group.
+  `bare_label` gives `None` for an unassigned state, and `dressed_index` raises.
+- Limits: the method and unassigned-state rules in `SKILL.md`.
 
 ## Low states of a scqubits object
 
 - Purpose: a few eigenstates of a scqubits object without building its native
   matrices by hand.
-- When: exploring a `HilbertSpace` or a `Circuit` in the session.
-- Call: `space.eigensys(evals_count=4)` or `circuit.eigensys(evals_count=4)`;
-  `eigenvals` for energies only.
+- When: exploring a scqubits object in the session.
+- Call: `circuit.eigensys(evals_count=4)`; `eigenvals` for energies only.
 - Output: energies in GHz, and eigenvectors in that object's own basis.
-- Limits: for the exported model keep `numpy.linalg.eigvalsh(system.hamiltonian_ghz)`.
-  A loaded composite's `HilbertSpace` uses the exported product basis, so its
-  eigenvectors apply to the exported matrices, up to arbitrary phases. A
-  hierarchical circuit's `HilbertSpace` uses the group product basis, while the
-  export uses the circuit's retained eigenbasis.
-
-## Dressed-state labels
-
-- Purpose: each dressed state's bare product label, on the user's request.
-- When: a composite or a hierarchical circuit.
-- Call: `space = system.hilbert_space()`, `space.generate_lookup()`, then
-  `space.bare_index(k)`, `space.dressed_index((1, 0))` or
-  `space.energy_by_bare_index((1, 0))`.
-- Output: labels in tensor order, one entry per subsystem or group.
-- Limits: the ordering and unassigned-state rules in `SKILL.md`.
+- Limits: these eigenvectors do not apply to the loaded model's matrices, which are
+  in the retained basis.
 
 ## A circuit's symbolic Hamiltonian
 
 - Purpose: read a circuit's Hamiltonian as an expression, with its coordinates,
   loaded charging energies and couplings.
-- When: a loaded hierarchical circuit, or the bare topology of any circuit.
-- Call: `system.hilbert_space().subsystem_list[0].parent.sym_hamiltonian_expr()`
-  for a loaded hierarchical circuit, which carries the spec's transformation,
-  closure branches, fluxes and offsets. To inspect the bare topology of another
-  circuit, build `scqubits.Circuit.from_yaml_string(yaml, ext_basis="harmonic")`
-  from the branch energies in `provenance["converted_branches"]` and call
-  `sym_hamiltonian_expr()`.
+- When: any circuit file.
+- Call: `load_circuit("system.toml").sym_hamiltonian_expr()`, from
+  `entanglix.models`. The circuit carries the spec's transformation, closure
+  branches, fluxes and offsets, and takes `parameters` as `load_system` does.
 - Output: a sympy expression in GHz with charges, phases, offset symbols `n_gK`
   and flux symbols `ΦK`.
-- Limits: scqubits' `n_gK` is the negative of Entanglix's offset. A circuit built
-  from the branches alone puts its fluxes on scqubits' default closure branches,
-  with zero bias and no offsets, so it is not the loaded model: take numbers from
-  the loaded model. Energies alone cannot confirm a flux sign; compare a signed
-  expectation such as the phase. Reading an expression needs no truncation study.
+- Limits: scqubits' `n_gK` is the negative of Entanglix's offset. Energies alone
+  cannot confirm a flux sign; compare a signed expectation such as the phase.
+  Reading an expression needs no truncation study.
 
 ## Derivations with sympy
 
@@ -180,13 +174,12 @@ Three kinds of object have different methods:
 A session script for a composite whose spec declares `EJ`:
 
 ```python
-import numpy as np
 import entanglix
 from entanglix.models import load_system
+from entanglix.quantities import solve_spectrum
 
 system = load_system("system.toml", parameters={"EJ": 14.0})
-energies = np.linalg.eigvalsh(system.hamiltonian_ghz)
-space = system.hilbert_space()
-space.generate_lookup()
-print(entanglix.__version__, energies[1] - energies[0], space.bare_index(1))
+spectrum = solve_spectrum(system, levels=4)
+energies = spectrum.energies_ghz
+print(entanglix.__version__, energies[1] - energies[0], spectrum.bare_label(1))
 ```

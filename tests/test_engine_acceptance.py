@@ -59,7 +59,7 @@ def test_dimension_64_complex_dissipative_agreement(tmp_path, engine_name, recor
     request = EvolutionInput(
         initial_state=state,
         times_ns=np.linspace(0, 1, 5),
-        observables={"number": system.operators["a.number"]},
+        observables={"number": system.operators["a.number"].full()},
         rtol=1e-10,
         atol=1e-12,
         max_steps=400_000,
@@ -150,7 +150,7 @@ def test_reference_dynamics_and_refinement(
             result.expectations["population"], case.analytic_population, rtol=0, atol=1e-6
         )
     if case.closed_expected is not None:
-        closed_system = replace(case.system, dissipators={}, dissipator_factors={})
+        closed_system = replace(case.system, dissipator_terms={})
         closed = engine.evolve(closed_system, case.request)
         closed_error = max(
             np.linalg.norm(a - b) for a, b in zip(closed.states, case.closed_expected)
@@ -200,7 +200,7 @@ def test_oscillator_dynamics_truncation(tmp_path, acceptance_cases, record_prope
         request = replace(
             case.request,
             initial_state=np.eye(levels)[1],
-            observables={"population": system.operators["number"]},
+            observables={"population": system.operators["number"].full()},
         )
         result = QuTiPIntegrator().evolve(system, request)
         errors[levels] = float(
@@ -238,7 +238,7 @@ def test_composite_dynamics_truncation(
     request = replace(
         case.request,
         initial_state=np.eye(qubit_levels * resonator_levels)[1],
-        observables={"population": system.operators["r.number"]},
+        observables={"population": system.operators["r.number"].full()},
     )
     result = QuTiPIntegrator().evolve(system, request)
     error = float(

@@ -42,15 +42,15 @@ def main():
     run = Path(os.environ["ENTANGLIX_RUN_DIR"])
     system = load_system(os.environ["ENTANGLIX_SYSTEM_SPEC"])
     nq, nr = system.dimensions
-    energies, vectors = np.linalg.eigh(system.hamiltonian_ghz)
+    energies, vectors = np.linalg.eigh(system.hamiltonian_ghz.full())
     static_indices, static_overlaps, _ = assign(
         abs(vectors[[q * nr + r for q, r in LABELS], :]) ** 2, "static dressed-state assignment"
     )
     dressed = vectors[:, static_indices]
     period = 1 / FREQUENCY_GHZ
     phase_times = np.linspace(0, period, 32, endpoint=False)
-    h0 = qt.Qobj(2 * np.pi * system.hamiltonian_ghz, dims=[list(system.dimensions)] * 2)
-    drive = qt.Qobj(2 * np.pi * system.drives["readout"], dims=h0.dims)
+    h0 = qt.Qobj(2 * np.pi * system.hamiltonian_ghz.full(), dims=[list(system.dimensions)] * 2)
+    drive = qt.Qobj(2 * np.pi * system.drives["readout"].full(), dims=h0.dims)
     spectra, selected, overlaps, margins = [], [], [], []
     qubit_populations, resonator_populations, unitarity, energy_changes = [], [], [], []
     zero_error = None
@@ -158,7 +158,7 @@ def main():
                 "refined_atol": 1e-13,
                 "max_steps": 100_000,
                 "omitted_dissipator_rates_per_ns": {
-                    name: rate for name, (_, rate) in system.dissipators.items()
+                    name: rate for name, (_, rate) in system.dissipator_terms.items()
                 },
             },
             "metrics": {

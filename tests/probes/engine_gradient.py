@@ -63,8 +63,8 @@ def prepare(workspace):
         lowering = np.diag(np.sqrt(np.arange(1, levels)), 1)
         np.savez(
             directory / "operators.npz",
-            H=system.hamiltonian_ghz,
-            charge=system.drives["charge_drive"],
+            H=system.hamiltonian_ghz.full(),
+            charge=system.drives["charge_drive"].full(),
             lower=lowering,
         )
         explicit = {
@@ -128,7 +128,7 @@ def case_input(case):
 
     system = load_system(case["system"])
     if not case["open"]:
-        system = replace(system, dissipators={}, dissipator_factors={})
+        system = replace(system, dissipator_terms={})
     n = case["intervals"]
     values = 0.004 + 0.002 * np.cos(np.arange(20) * 0.7)
     if case["pulse"] == "zero_first":
@@ -168,13 +168,18 @@ def probe_scan(system, request, amplitudes, drive, method, gradient):
     import jax.numpy as jnp
     import numpy as np
 
-    from entanglix.engines.frames import matrix, prepare_dynamics
+    from entanglix.engines.frames import prepare_dynamics
     from entanglix.evolution import normalize_input
+    from entanglix.models import full_matrix
 
     normalized = normalize_input(system, request)
     prepared = prepare_dynamics(system, normalized)
     state = jnp.asarray(prepared.initial_state(normalized))
-    base = system.hamiltonian_ghz if request.frame is None else matrix(prepared.hamiltonian)
+
+    def matrix(terms):
+        return full_matrix(terms, system.dimensions).full()
+
+    base = matrix(prepared.hamiltonian)
     h0 = dq.asqarray(2 * np.pi * base, dims=system.dimensions)
     operator = dq.asqarray(2 * np.pi * matrix(prepared.drives[drive]), dims=system.dimensions)
     collapse = [dq.asqarray(matrix(terms), dims=system.dimensions) for terms in prepared.collapse]
@@ -248,12 +253,16 @@ def references(system, request, controls, drive, coordinates):
     from scipy.linalg import expm
 
     from entanglix.engines import QuTiPIntegrator
-    from entanglix.engines.frames import matrix, prepare_dynamics
+    from entanglix.engines.frames import prepare_dynamics
     from entanglix.evolution import normalize_input
+    from entanglix.models import full_matrix
 
     reference = replace(request, rtol=1e-12, atol=1e-14)
     normalized = normalize_input(system, reference)
     prepared = prepare_dynamics(system, normalized)
+
+    def matrix(terms):
+        return full_matrix(terms, system.dimensions).full()
 
     def values(amplitudes, exact=False):
         if not exact:

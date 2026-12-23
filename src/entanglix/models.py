@@ -8,9 +8,9 @@ import io
 import itertools
 import math
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Annotated, Literal
 from zipfile import BadZipFile
@@ -257,7 +257,47 @@ class SystemSpec(StrictModel):
 @dataclass(frozen=True)
 class TensorTerm:
     coefficient_ghz: complex
-    factors: tuple[np.ndarray, ...]
+    # One matrix per subsystem, or None where the term leaves the subsystem alone.
+    factors: tuple[np.ndarray | None, ...]
+
+
+def full_matrix(terms, dimensions: tuple[int, ...]):
+    """The QuTiP operator that terms sum to, in the format QuTiP picks for its factors."""
+    import qutip as qt
+
+    def stored(factor, dimension):
+        if factor is None:
+            return qt.qeye(dimension)
+        rows, columns = np.nonzero(factor)
+        # By diagonals where they hold fewer numbers than the whole matrix.
+        banded = len(np.unique(columns - rows)) < dimension
+        return qt.Qobj(factor, dtype="Dia" if banded else "Dense")
+
+    products = (
+        term.coefficient_ghz * qt.tensor(*map(stored, term.factors, dimensions)) for term in terms
+    )
+    return functools.reduce(lambda total, product: total + product, products)
+
+
+class Formed(Mapping):
+    """Values by name, each formed from its source when first read."""
+
+    def __init__(self, form: Callable, sources: Mapping):
+        self._form, self._sources, self._formed = form, sources, {}
+
+    def __getitem__(self, name):
+        if name not in self._formed:
+            self._formed[name] = self._form(self._sources[name])
+        return self._formed[name]
+
+    def __contains__(self, name):
+        return name in self._sources
+
+    def __iter__(self):
+        return iter(self._sources)
+
+    def __len__(self):
+        return len(self._sources)
 
 
 @dataclass(frozen=True)
@@ -278,95 +318,42 @@ class ProductBasis:
 
 @dataclass(frozen=True)
 class ConstructedSystem:
+    """A model as sums of tensor terms, whose full matrices are formed when first read."""
+
     id: str
-    hamiltonian_ghz: np.ndarray
-    operators: dict[str, np.ndarray]
-    dissipators: dict[str, tuple[np.ndarray, float]]
     dimensions: tuple[int, ...]
     basis: str
     provenance: dict[str, object]
-    drives: dict[str, np.ndarray] = field(default_factory=dict)
+    # In a loaded model, each subsystem's own Hamiltonian comes first, in tensor order.
+    hamiltonian_terms: tuple[TensorTerm, ...]
+    operator_terms: dict[str, tuple[TensorTerm, ...]] = field(default_factory=dict)
+    drive_terms: dict[str, tuple[TensorTerm, ...]] = field(default_factory=dict)
+    # Each with its rate in 1/ns.
+    dissipator_terms: dict[str, tuple[tuple[TensorTerm, ...], float]] = field(default_factory=dict)
     subsystem_ids: tuple[str, ...] = ()
-    hamiltonian_terms: tuple[TensorTerm, ...] = ()
-    operator_factors: dict[str, tuple[np.ndarray, ...]] = field(default_factory=dict)
-    drive_factors: dict[str, tuple[np.ndarray, ...]] = field(default_factory=dict)
-    dissipator_factors: dict[str, tuple[np.ndarray, ...]] = field(default_factory=dict)
     # Retained eigenstates in the charge basis of a single periodic circuit coordinate.
     charge_basis_vectors: np.ndarray | None = None
-    # The scqubits HilbertSpace built at load; a model derived with another Hamiltonian has none.
-    scqubits_space: object | None = field(default=None, repr=False, compare=False)
     product_basis: ProductBasis | None = field(default=None, repr=False, compare=False)
 
-    def qutip_hamiltonian(self):
-        import qutip as qt
+    def _full(self, terms):
+        return full_matrix(terms, self.dimensions)
 
-        return qt.Qobj(self.hamiltonian_ghz, dims=[list(self.dimensions), list(self.dimensions)])
+    @functools.cached_property
+    def hamiltonian_ghz(self):
+        return self._full(self.hamiltonian_terms)
 
-    def hilbert_space(self):
-        """The scqubits `HilbertSpace` of a composite or a hierarchical circuit, for labels."""
-        if self.scqubits_space is None:
-            raise ValueError(
-                f"{self.id} provides no HilbertSpace: only a loaded composite or hierarchical "
-                "circuit does, not a single-coordinate circuit, an explicit model, or a model "
-                "derived with another Hamiltonian"
-            )
-        return self.scqubits_space
+    @functools.cached_property
+    def operators(self) -> Mapping:
+        return Formed(self._full, self.operator_terms)
 
+    @functools.cached_property
+    def drives(self) -> Mapping:
+        return Formed(self._full, self.drive_terms)
 
-@dataclass(frozen=True)
-class _Leaf:
-    """A subsystem as a composite's `HilbertSpace` takes it."""
-
-    subsystem: object
-    energies: np.ndarray
-    vectors: np.ndarray
-    # Operators in the subsystem's own basis, offset-relative; the export projects them on vectors.
-    native: dict[str, object]
-    # An explicit subsystem's off-diagonal Hamiltonian, a term on that subsystem alone.
-    local: np.ndarray | None = None
-
-
-@functools.cache
-def _declared_class():
-    from scqubits.core.qubit_base import QuantumSystem
-
-    class Declared(QuantumSystem):
-        """An explicit-operator subsystem whose bare states are its declared basis states."""
-
-        def __init__(self, energies: np.ndarray):
-            # First, as in scqubits' classes: subsystems compare by attributes, the ID leading.
-            super().__init__(id_str=None)
-            self.energies = energies
-            self.truncated_dim = len(energies)
-
-        @staticmethod
-        def default_params():
-            return {}
-
-        def hilbertdim(self):
-            return self.truncated_dim
-
-        def eigenvals(self, evals_count=None):
-            return self.energies[:evals_count]
-
-        def eigensys(self, evals_count=None):
-            return self.energies[:evals_count], np.eye(self.truncated_dim)[:, :evals_count]
-
-    return Declared
-
-
-def _declared_leaf(system: ConstructedSystem) -> _Leaf:
-    """Declared states in declared order, the diagonal as bare energies."""
-    hamiltonian = system.hamiltonian_ghz
-    energies = np.real(np.diag(hamiltonian))
-    local = hamiltonian - np.diag(energies)
-    return _Leaf(
-        _declared_class()(energies),
-        energies,
-        np.eye(len(energies)),
-        dict(system.operators),
-        local if np.any(local) else None,
-    )
+    @functools.cached_property
+    def dissipators(self) -> Mapping:
+        """Each operator with its rate."""
+        return Formed(lambda item: (self._full(item[0]), item[1]), self.dissipator_terms)
 
 
 def _shifted(operator, offset: float):
@@ -470,19 +457,15 @@ def hierarchy_problem(
     return ""
 
 
-def _tensor(factors: tuple[np.ndarray, ...]) -> np.ndarray:
-    result = np.array([[1]], dtype=np.complex128)
-    for factor in factors:
-        result = np.kron(result, factor)
-    return result
-
-
 def _scqubits():
     import scqubits as scq
 
     if scq.get_units() != "GHz":
         raise SpecError(f"scqubits units must be GHz, currently {scq.get_units()}")
     return scq
+
+
+NOT_HERMITIAN = "model.hamiltonian: matrix must be Hermitian"
 
 
 def _array(value: np.ndarray, dimension: int, label: str) -> np.ndarray:
@@ -493,7 +476,21 @@ def _array(value: np.ndarray, dimension: int, label: str) -> np.ndarray:
     return np.asarray(value, dtype=np.complex128)
 
 
-def _construct_operators(file: _SystemFile):
+def _single(name, hamiltonian, operators, basis, provenance, **fields) -> ConstructedSystem:
+    """A model of one subsystem, from its matrices."""
+    return ConstructedSystem(
+        name,
+        (len(hamiltonian),),
+        basis,
+        provenance,
+        (TensorTerm(1, (hamiltonian,)),),
+        {key: (TensorTerm(1, (matrix,)),) for key, matrix in operators.items()},
+        subsystem_ids=(name,),
+        **fields,
+    )
+
+
+def _construct_operators(file: _SystemFile) -> ConstructedSystem:
     spec, source = file.spec, file.source
     model = spec.model
     if spec.truncation is not None:
@@ -529,10 +526,12 @@ def _construct_operators(file: _SystemFile):
                 operators[name] = _array(archive[key], dimension, f"model.operators.{name}")
     except (OSError, ValueError, TypeError, BadZipFile) as exc:
         raise SpecError(f"model.array_file: cannot read numeric NPZ: {exc}") from exc
-    return (
+    if not np.allclose(hamiltonian, hamiltonian.conj().T, rtol=0, atol=1e-10):
+        raise SpecError(NOT_HERMITIAN)
+    return _single(
+        spec.id,
         hamiltonian,
         operators,
-        (dimension,),
         model.basis,
         {"asset_sha256": hashlib.sha256(content).hexdigest()},
     )
@@ -875,7 +874,7 @@ class _Circuit:
         periodic = self.categories["periodic"]
         count = len(matrix)
         eigenvalues, eigenvectors = circuit.eigensys(evals_count=self.retained_levels)
-        self.charge_vectors = np.asarray(eigenvectors) if count == 1 and periodic == [1] else None
+        self.vectors = np.asarray(eigenvectors)
         self.unavailable = {}
         # Operators are built in the circuit's own basis, then projected on its eigenvectors.
         coordinate_charges = {
@@ -919,14 +918,22 @@ class _Circuit:
                         for index, weight in weights.items()
                     )
         projection = eigenvectors.conj().T
-        self.hamiltonian = np.diag(eigenvalues)
+        self.hamiltonian = np.diag(eigenvalues).astype(np.complex128)
         self.operators = {
-            name: np.asarray(projection @ operator @ eigenvectors)
-            for name, operator in native.items()
+            name: np.asarray(projection @ matrix @ eigenvectors) for name, matrix in native.items()
         }
-        self.leaf = _Leaf(circuit, eigenvalues, eigenvectors, native)
+        self.product = None
+        if self.structure["truncation"]["hierarchy"] is not None:
+            bare = circuit.hilbert_space["bare_evals"]
+            groups = range(circuit.hilbert_space.subsystem_count)
+            self.product = ProductBasis(
+                "group product",
+                tuple(f"group{index}" for index in groups),
+                tuple(np.array(bare[index][0]) for index in groups),
+                self.vectors,
+            )
 
-    def export(self, spec: SystemSpec):
+    def export(self, spec: SystemSpec) -> ConstructedSystem:
         """The solved circuit as its specification declares it."""
         model, truncation = spec.model, spec.truncation
         names = {
@@ -979,14 +986,16 @@ class _Circuit:
                 for bias, flux in zip(model.external_fluxes, self.values.fluxes, strict=True)
             ],
         }
-        return (
+        return _single(
+            spec.id,
             self.hamiltonian,
-            dict(self.operators),
-            (truncation.retained_levels,),
+            self.operators,
             "isolated_eigenstates",
             provenance,
-            self.charge_vectors,
-            self.leaf,
+            charge_basis_vectors=self.vectors
+            if list(self.coordinates.values()) == ["periodic"]
+            else None,
+            product_basis=self.product,
         )
 
 
@@ -1010,9 +1019,7 @@ def _constructor_values(item: SubsystemSpec, parameters: dict[str, Parameter]) -
     return values
 
 
-def _construct_named_subsystem(
-    item: SubsystemSpec, values: dict[str, float]
-) -> tuple[ConstructedSystem, _Leaf]:
+def _construct_named_subsystem(item: SubsystemSpec, values: dict[str, float]) -> ConstructedSystem:
     scq = _scqubits()
 
     count = item.retained_levels
@@ -1044,20 +1051,13 @@ def _construct_named_subsystem(
         }
     except (ValueError, RuntimeError, AttributeError, np.linalg.LinAlgError) as exc:
         raise SpecError(f"{item.id}: constructor failed: {exc}") from exc
-    hamiltonian = np.diag(energies).astype(np.complex128)
-    system = ConstructedSystem(
+    return _single(
         item.id,
-        hamiltonian,
+        np.diag(energies).astype(np.complex128),
         operators,
-        {},
-        (count,),
         "isolated_eigenstates",
         {"constructor": item.kind, "scqubits_version": scq.__version__},
-        subsystem_ids=(item.id,),
-        hamiltonian_terms=(TensorTerm(1, (hamiltonian,)),),
-        operator_factors={name: (operator,) for name, operator in operators.items()},
     )
-    return system, _Leaf(source, energies, eigenvectors, native)
 
 
 def unavailable_operators(provenance: dict) -> dict[str, str]:
@@ -1069,22 +1069,56 @@ def unavailable_operators(provenance: dict) -> dict[str, str]:
     return reasons
 
 
-def _composite_factors(
+def _product(
     names: list[str],
-    operators: dict[str, tuple[np.ndarray, ...]],
+    operators: dict[str, tuple[TensorTerm, ...]],
     dimensions: tuple[int, ...],
     label: str,
     unavailable: dict[str, str],
-) -> tuple[np.ndarray, ...]:
-    factors = [np.eye(dimension, dtype=np.complex128) for dimension in dimensions]
+) -> tuple[TensorTerm, ...]:
+    """The named operators multiplied in listed order, as a sum of terms."""
+
+    def multiplied(first, second):
+        if first is None or second is None:
+            return second if first is None else first
+        return first @ second
+
+    product = (TensorTerm(1, (None,) * len(dimensions)),)
     for name in names:
         if name in unavailable:
             raise SpecError(f"{label}: operator {name!r} is unavailable: {unavailable[name]}")
         if name not in operators:
             raise SpecError(f"{label}: unknown operator {name!r}; available: {sorted(operators)}")
-        for index, factor in enumerate(operators[name]):
-            factors[index] = factors[index] @ factor
-    return tuple(factors)
+        product = tuple(
+            TensorTerm(
+                left.coefficient_ghz * right.coefficient_ghz,
+                tuple(map(multiplied, left.factors, right.factors)),
+            )
+            for left in product
+            for right in operators[name]
+        )
+    return product
+
+
+def _conjugate(term: TensorTerm) -> TensorTerm:
+    return TensorTerm(
+        term.coefficient_ghz.conjugate(),
+        tuple(None if factor is None else factor.conj().T for factor in term.factors),
+    )
+
+
+def _hermitian(terms, dimensions: tuple[int, ...]) -> bool:
+    """Whether terms sum to a Hermitian operator, formed only on the subsystems they act on."""
+    acted = [
+        axis
+        for axis in range(len(dimensions))
+        if any(term.factors[axis] is not None for term in terms)
+    ]
+    formed = full_matrix(
+        [replace(term, factors=tuple(term.factors[axis] for axis in acted)) for term in terms],
+        tuple(dimensions[axis] for axis in acted),
+    )
+    return (formed - formed.dag()).norm("max") <= 1e-10
 
 
 def _referenced(file: _SystemFile) -> dict[str, _SystemFile]:
@@ -1113,80 +1147,64 @@ def _referenced(file: _SystemFile) -> dict[str, _SystemFile]:
     return referenced
 
 
-def _construct_composite(file: _SystemFile, loader: SystemLoader):
+def _construct_composite(file: _SystemFile, loader: SystemLoader) -> ConstructedSystem:
     spec = file.spec
     model = spec.model
     referenced = _referenced(file)
-    ids = [item.id for item in model.subsystems]
-    leaves = []
-    for item in model.subsystems:
-        if item.id not in referenced:
-            leaves.append(loader._constructor(item, spec.parameters))
-            continue
-        leaf, bare = _construct(referenced[item.id], loader, item.id)
-        if len(leaf.dimensions) != 1:
-            raise SpecError(f"{item.id}: source must be a single subsystem")
-        leaves.append((leaf, bare or _declared_leaf(leaf)))
-    dimensions = tuple(leaf.dimensions[0] for leaf, _ in leaves)
-    identities = tuple(np.eye(dimension, dtype=np.complex128) for dimension in dimensions)
-    # The leaves give GHz matrices, so scqubits' unit setting does not apply here.
-    from scqubits import HilbertSpace
+    leaves = {
+        item.id: _construct(referenced[item.id], loader, item.id)
+        if item.id in referenced
+        else loader._constructor(item, spec.parameters)
+        for item in model.subsystems
+    }
+    dimensions = tuple(leaf.dimensions[0] for leaf in leaves.values())
 
-    space = HilbertSpace([bare.subsystem for _, bare in leaves])
-    terms = []
-    operators = {}
-    operator_factors = {}
-    native = {}
-    for index, (item, (leaf, bare)) in enumerate(zip(model.subsystems, leaves)):
-        local = list(identities)
-        local[index] = leaf.hamiltonian_ghz
-        terms.append(TensorTerm(1, tuple(local)))
-        if bare.local is not None:
-            space.add_interaction(g=1, op1=(bare.local, bare.subsystem), check_validity=False)
-        for name, operator in leaf.operators.items():
-            factors = list(identities)
-            factors[index] = operator
-            key = f"{item.id}.{name}"
-            operator_factors[key] = tuple(factors)
-            operators[key] = _tensor(tuple(factors))
-            native[key] = (bare.native[name], bare.subsystem)
+    def placed(index, terms):
+        after = len(dimensions) - index - 1
+        return tuple(
+            replace(term, factors=(None,) * index + term.factors + (None,) * after)
+            for term in terms
+        )
+
+    terms, operators = [], {}
+    for index, (name, leaf) in enumerate(leaves.items()):
+        terms += placed(index, leaf.hamiltonian_terms)
+        for own, value in leaf.operator_terms.items():
+            operators[f"{name}.{own}"] = placed(index, value)
     provenance = {
-        "subsystems": {name: leaf.provenance for name, (leaf, _) in zip(ids, leaves)},
-        "subsystem_bases": {name: leaf.basis for name, (leaf, _) in zip(ids, leaves)},
+        "subsystems": {name: leaf.provenance for name, leaf in leaves.items()},
+        "subsystem_bases": {name: leaf.basis for name, leaf in leaves.items()},
     }
     unavailable = unavailable_operators(provenance)
+    # Interactions that are Hermitian only together.
+    partial = []
     for index, interaction in enumerate(model.interactions):
         label = f"model.interactions.{index}"
         coefficient = _resolved(interaction.coefficient, spec.parameters, "GHz", label)
-        factors = _composite_factors(
-            interaction.factors, operator_factors, dimensions, label, unavailable
-        )
-        terms.append(TensorTerm(coefficient, factors))
+        added = [
+            replace(term, coefficient_ghz=coefficient * term.coefficient_ghz)
+            for term in _product(interaction.factors, operators, dimensions, label, unavailable)
+        ]
+        terms += added
         if interaction.add_hermitian_conjugate:
-            terms.append(TensorTerm(coefficient, tuple(factor.conj().T for factor in factors)))
-        space.add_interaction(
-            g=coefficient,
-            **{f"op{place}": native[name] for place, name in enumerate(interaction.factors, 1)},
-            add_hc=interaction.add_hermitian_conjugate,
-            check_validity=False,
-        )
-    # scqubits projects each native operator on the eigenvectors the export was projected on.
-    bare_esys = {index: (bare.energies, bare.vectors) for index, (_, bare) in enumerate(leaves)}
-    hamiltonian = space.hamiltonian(bare_esys=bare_esys).full()
-    return (
-        hamiltonian,
-        operators,
+            terms += [_conjugate(term) for term in added]
+        elif not _hermitian(added, dimensions):
+            partial += added
+    if partial and not _hermitian(partial, dimensions):
+        raise SpecError(NOT_HERMITIAN)
+    return ConstructedSystem(
+        spec.id,
         dimensions,
         "product",
         provenance,
         tuple(terms),
-        operator_factors,
-        tuple(ids),
-        space,
-        ProductBasis(
+        operators,
+        subsystem_ids=tuple(leaves),
+        product_basis=ProductBasis(
             "subsystem product",
-            tuple(ids),
-            tuple(np.asarray(bare.energies) for _, bare in leaves),
+            tuple(leaves),
+            # A subsystem's bare energies are its Hamiltonian's diagonal, in its own state order.
+            tuple(np.diag(leaf.hamiltonian_terms[0].factors[0]).real for leaf in leaves.values()),
         ),
     )
 
@@ -1278,102 +1296,46 @@ def check_values(path: str | Path) -> dict[str, float]:
     return _check_values(_read_system(Path(path).resolve()))
 
 
-def _construct(
-    file: _SystemFile, loader: SystemLoader, key: str = ""
-) -> tuple[ConstructedSystem, _Leaf | None]:
-    """Build the CPU model, with a circuit's leaf for composites."""
+def _construct(file: _SystemFile, loader: SystemLoader, key: str = "") -> ConstructedSystem:
+    """Build the CPU model."""
     spec = file.spec
-    charge_vectors = None
-    leaf = None
-    space = None
-    product = None
     if isinstance(spec.model, CompositeSpec):
-        (
-            hamiltonian,
-            operators,
-            dimensions,
-            basis,
-            provenance,
-            terms,
-            operator_factors,
-            subsystem_ids,
-            space,
-            product,
-        ) = _construct_composite(file, loader)
+        system = _construct_composite(file, loader)
     elif isinstance(spec.model, OperatorsSpec):
-        hamiltonian, operators, dimensions, basis, provenance = _construct_operators(file)
-        terms = (TensorTerm(1, (hamiltonian,)),)
-        operator_factors = {name: (operator,) for name, operator in operators.items()}
-        subsystem_ids = (spec.id,)
+        system = _construct_operators(file)
     else:
-        hamiltonian, operators, dimensions, basis, provenance, charge_vectors, leaf = (
-            loader._circuit(spec, key)
-        )
-        if spec.truncation.hierarchy is not None:
-            space = leaf.subsystem.hilbert_space
-            groups = range(len(spec.truncation.hierarchy))
-            product = ProductBasis(
-                "group product",
-                tuple(f"group{index}" for index in groups),
-                tuple(np.array(space["bare_evals"][index][0]) for index in groups),
-                np.asarray(leaf.vectors),
-            )
-        terms = (TensorTerm(1, (hamiltonian,)),)
-        operator_factors = {name: (operator,) for name, operator in operators.items()}
-        subsystem_ids = (spec.id,)
-    if not np.allclose(hamiltonian, hamiltonian.conj().T, rtol=0, atol=1e-10):
-        raise SpecError("model.hamiltonian: matrix must be Hermitian")
-    unavailable = unavailable_operators(provenance)
-    drives = {}
-    dissipators = {}
-    drive_factors = {}
-    dissipator_factors = {}
-    for drive in spec.drives:
-        if drive.id in drives or drive.id in dissipators:
-            raise SpecError(f"duplicate drive or dissipator ID {drive.id!r}")
-        factors = _composite_factors(
-            drive.factors, operator_factors, dimensions, f"drives.{drive.id}", unavailable
-        )
-        operator = _tensor(factors)
-        if not np.allclose(operator, operator.conj().T, rtol=0, atol=1e-10):
-            raise SpecError(f"drives.{drive.id}: operator must be Hermitian")
-        drives[drive.id] = operator
-        drive_factors[drive.id] = factors
-    for dissipator in spec.dissipators:
-        if dissipator.id in dissipators or dissipator.id in drives:
-            raise SpecError(f"duplicate drive or dissipator ID {dissipator.id!r}")
-        factors = _composite_factors(
-            dissipator.factors,
-            operator_factors,
-            dimensions,
-            f"dissipators.{dissipator.id}",
+        system = loader._circuit(spec, key)
+    unavailable = unavailable_operators(system.provenance)
+    drives, dissipators = {}, {}
+
+    def terms_of(item, group):
+        if item.id in drives or item.id in dissipators:
+            raise SpecError(f"duplicate drive or dissipator ID {item.id!r}")
+        return _product(
+            item.factors,
+            system.operator_terms,
+            system.dimensions,
+            f"{group}.{item.id}",
             unavailable,
         )
-        dissipators[dissipator.id] = (_tensor(factors), _rate(dissipator, spec.parameters))
-        dissipator_factors[dissipator.id] = factors
-    provenance["parameters"] = {
-        name: parameter.model_dump(exclude_none=True) for name, parameter in spec.parameters.items()
+
+    for drive in spec.drives:
+        terms = terms_of(drive, "drives")
+        if not _hermitian(terms, system.dimensions):
+            raise SpecError(f"drives.{drive.id}: operator must be Hermitian")
+        drives[drive.id] = terms
+    for dissipator in spec.dissipators:
+        terms = terms_of(dissipator, "dissipators")
+        dissipators[dissipator.id] = (terms, _rate(dissipator, spec.parameters))
+    provenance = {
+        **system.provenance,
+        "parameters": {
+            name: parameter.model_dump(exclude_none=True)
+            for name, parameter in spec.parameters.items()
+        },
+        "system_sha256": hashlib.sha256(file.content).hexdigest(),
     }
-    provenance["system_sha256"] = hashlib.sha256(file.content).hexdigest()
-    system = ConstructedSystem(
-        spec.id,
-        np.asarray(hamiltonian, dtype=np.complex128),
-        operators,
-        dissipators,
-        dimensions,
-        basis,
-        provenance,
-        drives,
-        subsystem_ids,
-        terms,
-        operator_factors,
-        drive_factors,
-        dissipator_factors,
-        charge_vectors,
-        space,
-        product,
-    )
-    return system, leaf
+    return replace(system, provenance=provenance, drive_terms=drives, dissipator_terms=dissipators)
 
 
 class SystemLoader:
@@ -1382,7 +1344,7 @@ class SystemLoader:
     ``varied`` names the parameters that change between files, ``subsystem.name`` for one in a
     referenced file. Every file gives the model `load_system` gives: a subsystem with unchanged
     values is reused, a circuit's varied values are set in place, and anything else is built
-    again. A model's `hilbert_space()` holds until the next load.
+    again.
     """
 
     def __init__(self, varied=()):
@@ -1400,7 +1362,7 @@ class SystemLoader:
         """Load as `load_system` does; ``files`` collects the bytes read, by name, for freezing."""
         source = Path(path).resolve()
         read = _reader(source.parent, {} if files is None else files)
-        return _construct(_read_system(source, content, parameters, read), self)[0]
+        return _construct(_read_system(source, content, parameters, read), self)
 
     # A held subsystem is put back only once it is solved, so a failed update builds it again.
 
@@ -1437,3 +1399,11 @@ def load_system(
     ``parameters`` sets declared parameter values as a job's ``[parameters]`` does.
     """
     return SystemLoader().load(path, content=content, parameters=parameters)
+
+
+def load_circuit(path: str | Path, *, parameters: dict[str, float] | None = None):
+    """The scqubits circuit a circuit's system file builds, to read in the session."""
+    spec = _read_system(Path(path).resolve(), parameters=parameters).spec
+    if not isinstance(spec.model, CircuitSpec):
+        raise SpecError(f"{spec.id}: only a circuit has a scqubits circuit")
+    return _Circuit(spec, _circuit_values(spec), set()).circuit

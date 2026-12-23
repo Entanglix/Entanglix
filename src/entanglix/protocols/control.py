@@ -14,9 +14,15 @@ import numpy as np
 import tomli_w
 from pydantic import Field, model_validator
 
-from entanglix.engines.frames import matrix, prepare_dynamics
+from entanglix.engines.frames import prepare_dynamics
 from entanglix.evolution import Carrier, EvolutionInput, RotatingFrame, normalize_input
-from entanglix.models import ConstructedSystem, FormatVersion, StrictModel, SystemLoader
+from entanglix.models import (
+    ConstructedSystem,
+    FormatVersion,
+    StrictModel,
+    SystemLoader,
+    full_matrix,
+)
 from entanglix.protocols import (
     SystemSource,
     base_files,
@@ -420,10 +426,11 @@ def _resolve(spec: ControlSpec, system: ConstructedSystem) -> tuple[ControlSpec,
         index = ids.index(rabi.subsystem)
         elements = {}
         for channel in spec.channels:
-            factors = system.drive_factors.get(channel.drive, (system.drives[channel.drive],))
+            terms = system.drive_terms[channel.drive]
             if any(
-                not np.array_equal(factor, np.eye(len(factor)))
-                for position, factor in enumerate(factors)
+                factor is not None
+                for term in terms
+                for position, factor in enumerate(term.factors)
                 if position != index
             ):
                 raise ValueError(
@@ -431,7 +438,7 @@ def _resolve(spec: ControlSpec, system: ConstructedSystem) -> tuple[ControlSpec,
                     f"to act on {rabi.subsystem!r} alone"
                 )
             # The cosine-carrier convention: Rabi rate = amplitude x |<lower|drive|upper>|.
-            local = factors[index]
+            local = sum(term.coefficient_ghz * term.factors[index] for term in terms)
             element = float(abs(local[lower, upper]))
             if element <= 1e-12 * np.abs(local).max():
                 raise ValueError(
@@ -516,22 +523,16 @@ def load_control(
     if max(spec.goal.subspace[0]) > math.prod(original.dimensions):
         raise ValueError("goal.subspace exceeds the system dimension")
     for channel in spec.channels:
-        if channel.drive not in original.drives:
+        if channel.drive not in original.drive_terms:
             raise ValueError(
                 f"channel {channel.id!r}: unknown drive {channel.drive!r}; "
-                f"available: {sorted(original.drives)}"
+                f"available: {sorted(original.drive_terms)}"
             )
     spec, resolved = _resolve(spec, original)
     closed = replace(
         original,
-        drives={channel.id: original.drives[channel.drive] for channel in spec.channels},
-        drive_factors={
-            channel.id: original.drive_factors[channel.drive]
-            for channel in spec.channels
-            if channel.drive in original.drive_factors
-        },
-        dissipators={},
-        dissipator_factors={},
+        drive_terms={channel.id: original.drive_terms[channel.drive] for channel in spec.channels},
+        dissipator_terms={},
     )
     initial = np.zeros(math.prod(closed.dimensions), dtype=complex)
     initial[0] = 1
@@ -545,10 +546,13 @@ def load_control(
         frame=RotatingFrame(**spec.frame.model_dump(exclude={"transitions"})),
     )
     prepared = prepare_dynamics(closed, normalize_input(closed, request))
-    drift = matrix(prepared.hamiltonian)
+    drift = full_matrix(prepared.hamiltonian, closed.dimensions).full()
     energy_origin_ghz = float(drift[0, 0].real)
     exported_drift = drift - energy_origin_ghz * np.eye(len(drift))
-    drives = {name: matrix(terms) for name, terms in prepared.drives.items()}
+    drives = {
+        name: full_matrix(terms, closed.dimensions).full()
+        for name, terms in prepared.drives.items()
+    }
     for name, operator in drives.items():
         if not np.any(operator):
             raise ValueError(
@@ -576,12 +580,9 @@ def load_control(
                 )
     control_model = replace(
         closed,
-        hamiltonian_ghz=drift,
         hamiltonian_terms=prepared.hamiltonian,
-        drives=drives,
-        drive_factors={},
+        drive_terms=prepared.drives,
         provenance={**closed.provenance, "control": prepared.diagnostics},
-        scqubits_space=None,
         product_basis=None,
     )
     goal = spec.goal.model_dump(exclude_none=True)
@@ -614,7 +615,7 @@ def load_control(
         "system_id": original.id,
         "dimensions": list(original.dimensions),
         "channel_order": [channel.id for channel in spec.channels],
-        "omitted_dissipators": sorted(original.dissipators),
+        "omitted_dissipators": sorted(original.dissipator_terms),
         "frame": prepared.diagnostics["frame"],
         "energy_origin_ghz": energy_origin_ghz,
         "solver": spec.solver.model_dump(exclude_none=True),

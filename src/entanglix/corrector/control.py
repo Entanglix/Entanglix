@@ -18,7 +18,7 @@ from entanglix.corrector import (
 from entanglix.corrector.checks import check, inapplicable
 from entanglix.engines import QuTiPIntegrator
 from entanglix.evolution import EvolutionInput
-from entanglix.models import ConstructedSystem
+from entanglix.models import ConstructedSystem, TensorTerm
 from entanglix.protocols import override_system
 from entanglix.protocols.control import load_control
 from entanglix.solvers import validate_problem
@@ -214,21 +214,18 @@ def replay_values(loaded, pulse, policy):
     """QuTiP evolves an entangled input to retain relative column phases and leakage."""
     indices = np.array(loaded.definition.goal.subspace[0]) - 1
     d = len(indices)
-    n = len(loaded.system.hamiltonian_ghz)
-    identity = np.eye(d)
+    drift = loaded.system.hamiltonian_ghz.full()
+    n = len(drift)
+    drift -= loaded.listing["energy_origin_ghz"] * np.eye(n)
     model = ConstructedSystem(
         id=loaded.system.id,
-        hamiltonian_ghz=np.kron(
-            loaded.system.hamiltonian_ghz - loaded.listing["energy_origin_ghz"] * np.eye(n),
-            identity,
-        ),
-        operators={},
-        dissipators={},
         dimensions=(n, d),
         basis="declared-control-frame",
         provenance={},
-        drives={
-            name: np.kron(operator, identity) for name, operator in loaded.system.drives.items()
+        hamiltonian_terms=(TensorTerm(1, (drift, None)),),
+        drive_terms={
+            name: (TensorTerm(1, (operator.full(), None)),)
+            for name, operator in loaded.system.drives.items()
         },
     )
     initial = np.zeros((n, d), dtype=complex)
@@ -343,8 +340,8 @@ def _evaluate(sample, nominal, logical, pulse, policy):
         sample,
         system=replace(
             sample.system,
-            drives={
-                name: phases.conj()[:, None] * operator * phases[None, :]
+            drive_terms={
+                name: (TensorTerm(1, (phases.conj()[:, None] * operator.full() * phases,)),)
                 for name, operator in sample.system.drives.items()
             },
         ),

@@ -109,7 +109,7 @@ def refuse_dissipation(rates: dict[str, float], label: str = "") -> None:
 
 def normalize_input(system: ConstructedSystem, request: EvolutionInput) -> NormalizedInput:
     if request.kets:
-        refuse_dissipation({name: rate for name, (_, rate) in system.dissipators.items()})
+        refuse_dissipation({name: rate for name, (_, rate) in system.dissipator_terms.items()})
     if (
         isinstance(request.max_steps, bool)
         or not isinstance(request.max_steps, Integral)
@@ -175,8 +175,10 @@ def normalize_input(system: ConstructedSystem, request: EvolutionInput) -> Norma
         observables[name] = data
     amplitudes = {}
     for name, amplitude in request.drive_amplitudes_ghz.items():
-        if name not in system.drives:
-            raise EvolutionInputError(f"unknown drive {name!r}; available: {sorted(system.drives)}")
+        if name not in system.drive_terms:
+            raise EvolutionInputError(
+                f"unknown drive {name!r}; available: {sorted(system.drive_terms)}"
+            )
         try:
             value = np.asarray(amplitude, dtype=float)
         except (TypeError, ValueError) as exc:
@@ -194,7 +196,7 @@ def normalize_input(system: ConstructedSystem, request: EvolutionInput) -> Norma
                 f"drive {name!r} amplitude must be a finite scalar or one value per output interval"
             )
     for name, carrier in request.carriers.items():
-        if name not in system.drives:
+        if name not in system.drive_terms:
             raise EvolutionInputError(f"unknown carrier drive {name!r}")
         if not (
             math.isfinite(carrier.frequency_ghz)

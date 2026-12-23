@@ -24,7 +24,7 @@ from entanglix.installation import environment_lease, missing_hint
 from entanglix.models import FORMAT_VERSION, FormatVersion, StrictModel, SystemLoader
 from entanglix.protocols import SystemSource, override_parameters
 from entanglix.protocols.plans import EvolutionSpec, QuantityName, Refinement, load_plan
-from entanglix.quantities import PythonQuantity, Quantity, check_function
+from entanglix.quantities import Labels, PythonQuantity, Quantity, check_function
 from entanglix.runner import (
     _cpu_job_context,
     _digest,
@@ -71,6 +71,7 @@ class SimulationSpec(SystemSource):
     evolution: SimulationEvolution | None = None
     refinement: dict[str, Refinement] = Field(default_factory=dict)
     quantities: dict[QuantityName, Quantity] = Field(default_factory=dict)
+    labels: Labels | None = None
     segment_tolerance: float | None = None
     timeout_seconds: float | None = None
 
@@ -175,6 +176,8 @@ def compile_base(
         definition["segment_tolerance"] = spec.segment_tolerance
     if spec.levels is not None:
         definition["levels"] = spec.levels
+    if spec.labels is not None:
+        definition["labels"] = spec.labels.model_dump(exclude_none=True)
     for name in spec.quantity_files:
         shutil.copyfile(
             directory / "base" / name if retain_base else _adjacent(protocol.parent, name),

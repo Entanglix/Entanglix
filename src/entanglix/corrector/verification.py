@@ -147,7 +147,7 @@ def spectral_refinement(loaded, arrays, policy):
         refined = prepare_refinement(loaded, Path(directory), policy)
         # Compare excitation energies only; dressed-state labels and quantities are outside
         # this check.
-        energies = refined.system.qutip_hamiltonian().eigenenergies()[: loaded.definition.levels]
+        energies = refined.system.hamiltonian_ghz.eigenenergies()[: loaded.definition.levels]
     stored = arrays["energies_ghz"]
     if stored.shape != energies.shape or not np.isfinite(stored).all():
         raise ValueError("stored spectrum does not match the declared reported levels")

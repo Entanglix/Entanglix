@@ -129,7 +129,7 @@ def lines(values, bias=None, visible=VISIBLE, system=FLUXONIUM):
         parameters = {n: v for n, v in values.items() if n not in {"offset", "period"}}
         if flux is not None:
             parameters["phi"] = float(flux)
-        energies = np.linalg.eigvalsh(build(system, parameters).hamiltonian_ghz)
+        energies = np.linalg.eigvalsh(build(system, parameters).hamiltonian_ghz.full())
         rows.append([(energies[f] - energies[i]) / k for i, f, k in visible])
     return np.array(rows)
 
@@ -462,7 +462,7 @@ def test_conventions_remove_exchanged_parameters(tmp_path):
 def test_a_convention_that_moves_the_predictions_is_not_applied(tmp_path):
     # Bare labels tie each line to one transmon, so exchanging EJa and EJb moves both lines.
     values = {"EJa": 15.0, "EJb": 20.0}
-    hamiltonian = build(TRANSMONS, values).hamiltonian_ghz.real
+    hamiltonian = build(TRANSMONS, values).hamiltonian_ghz.full().real
     centre = [hamiltonian[3, 3] - hamiltonian[0, 0], hamiltonian[1, 1] - hamiltonian[0, 0]]
     dataset = write_points(tmp_path, centre, labels=["qa", "qb"], fields=())
     found, _, _ = fit(
@@ -511,7 +511,7 @@ def test_diagnostics_stay_inside_the_bounds(
     tmp_path, prior, line, start, expected, bounds_hit, rtol
 ):
     system = RESONATOR.replace("lower = 1e-6, upper = 10.0", prior)
-    hamiltonian = build(RESONATOR, {"EJ": 20.0, "fr": 1.0}).hamiltonian_ghz.real
+    hamiltonian = build(RESONATOR, {"EJ": 20.0, "fr": 1.0}).hamiltonian_ghz.full().real
     centre = [line, hamiltonian[2, 2] - hamiltonian[0, 0]]
     dataset = write_points(tmp_path, centre, labels=["0-1", "0-2"], fields=())
     found, _, _ = fit(
@@ -571,7 +571,7 @@ def test_bare_labels_follow_overlap_through_a_crossing(tmp_path):
     system = FLUXONIUM.replace("frequency = { value = 30.0", "frequency = { value = 7.0")
     values = {"EJ": 4.0, "EL": 1.0, "phi": 0.0}
     direct = build(system, values)
-    energies, vectors = np.linalg.eigh(direct.hamiltonian_ghz)
+    energies, vectors = np.linalg.eigh(direct.hamiltonian_ghz.full())
     order = np.argmax(abs(vectors[[0, 2, 4]]) ** 2, axis=1)  # bare (0,0), (1,0), (2,0)
     assert order.tolist() == [0, 1, 3]
     centre = [energies[1] - energies[0], energies[3] - energies[0]]

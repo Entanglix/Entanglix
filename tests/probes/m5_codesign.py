@@ -35,7 +35,7 @@ from entanglix.corrector.control import constraints, replay_values
 from entanglix.corrector.verification import check_run
 from entanglix.engines import QuTiPIntegrator
 from entanglix.evolution import EvolutionInput
-from entanglix.models import ConstructedSystem, load_system
+from entanglix.models import ConstructedSystem, TensorTerm, load_system
 from entanglix.protocols.control import control, load_control
 from entanglix.runner import read_run
 from entanglix.solvers import Pulse
@@ -72,7 +72,7 @@ def document(capacitance, *, charge=0.23, ej_fraction=0.0, levels=3, cutoff=30):
 
 
 def lowest(system, levels):
-    return system.qutip_hamiltonian().eigenenergies()[:levels]
+    return system.hamiltonian_ghz.eigenenergies()[:levels]
 
 
 def spectrum(workspace):
@@ -145,7 +145,7 @@ def detuning_cases(workspace, row):
         except ValueError as exc:
             results.append({"case": label, "accepted": False, "error": str(exc)})
         else:
-            drift = loaded.system.hamiltonian_ghz
+            drift = loaded.system.hamiltonian_ghz.full()
             results.append(
                 {
                     "case": label,
@@ -237,7 +237,7 @@ def circuit_vectors(data, system):
     circuit.ng1 = -data["model"]["offset_charges"]["1"]
     _, vectors = circuit.eigensys(evals_count=count)
     charge = vectors.conj().T @ circuit.n1_operator() @ vectors - np.eye(count) * -circuit.ng1
-    residual = float(np.max(abs(charge - system.operators["charge"])))
+    residual = float(np.max(abs(charge - system.operators["charge"].full())))
     if residual > 1e-10:
         raise ValueError(f"basis-sign reconstruction disagrees with loader: {residual}")
     return vectors
@@ -260,8 +260,8 @@ def aligned_control(path, nominal_vectors):
     phases[:common] = np.where(abs(overlaps) > 0, np.exp(-1j * np.angle(overlaps)), 1)
     system = replace(
         loaded.system,
-        drives={
-            name: phases.conj()[:, None] * operator * phases[None, :]
+        drive_terms={
+            name: (TensorTerm(1, (phases.conj()[:, None] * operator.full() * phases,)),)
             for name, operator in loaded.system.drives.items()
         },
     )
@@ -274,22 +274,20 @@ def aligned_control(path, nominal_vectors):
 
 def evaluate(loaded, pulse, engine, rate):
     """Same entangled-input fidelity as replay_values, with optional relaxation."""
-    n, d = len(loaded.system.hamiltonian_ghz), 2
-    identity = np.eye(d)
+    drift = loaded.system.hamiltonian_ghz.full()
+    n, d = len(drift), 2
+    drift -= loaded.listing["energy_origin_ghz"] * np.eye(n)
     lower = np.diag(np.sqrt(np.arange(1, n)), 1)
     model = ConstructedSystem(
         id="m5-authored-evaluation",
-        hamiltonian_ghz=np.kron(
-            loaded.system.hamiltonian_ghz - loaded.listing["energy_origin_ghz"] * np.eye(n),
-            identity,
-        ),
-        operators={},
-        dissipators={"assumed_relaxation": (np.kron(lower, identity), rate)},
+        hamiltonian_terms=(TensorTerm(1, (drift, None)),),
+        dissipator_terms={"assumed_relaxation": ((TensorTerm(1, (lower, None)),), rate)},
         dimensions=(n, d),
         basis="declared-control-frame",
         provenance={},
-        drives={
-            name: np.kron(operator, identity) for name, operator in loaded.system.drives.items()
+        drive_terms={
+            name: (TensorTerm(1, (operator.full(), None)),)
+            for name, operator in loaded.system.drives.items()
         },
     )
     initial = np.zeros((n, d), complex)
@@ -422,9 +420,9 @@ def interpret_results(results):
     raw_model = load_control(Path(raw["path"]) / "spec/control.toml")
     primary_model = load_control(Path(primary["path"]) / "spec/control.toml")
     same_model = np.array_equal(
-        raw_model.system.hamiltonian_ghz, primary_model.system.hamiltonian_ghz
+        raw_model.system.hamiltonian_ghz.full(), primary_model.system.hamiltonian_ghz.full()
     ) and all(
-        np.array_equal(operator, primary_model.system.drives[name])
+        np.array_equal(operator.full(), primary_model.system.drives[name].full())
         for name, operator in raw_model.system.drives.items()
     )
     with np.load(Path(raw["path"]) / "artifacts/pulse.npz", allow_pickle=False) as archive:

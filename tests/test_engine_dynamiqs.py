@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from entanglix.engines import Carrier, EvolutionInput, QuTiPIntegrator
-from entanglix.engines.dynamiqs_jax import DynamiqsIntegrator
+from entanglix.engines.dynamiqs_jax import DynamiqsIntegrator, _qarrays
 from entanglix.models import TensorTerm, load_system
 
 ROOT = Path(__file__).resolve().parents[1] / "examples"
@@ -26,10 +26,8 @@ def test_dynamiqs_mixed_controls_and_carriers_reuse_compilation(
     z = np.diag([1.0, -1.0]).astype(complex)
     system = replace(
         system,
-        drives={**system.drives, "z_drive": z},
-        drive_factors={**system.drive_factors, "z_drive": (z,)},
-        dissipators={"relaxation": (system.operators["lower"], 0.1)} if opened else {},
-        dissipator_factors=system.dissipator_factors if opened else {},
+        drive_terms={**system.drive_terms, "z_drive": (TensorTerm(1, (z,)),)},
+        dissipator_terms={"relaxation": (system.operator_terms["lower"], 0.1)} if opened else {},
     )
     values = np.array([0.08, -0.03, 0.06]) if piecewise else 0.08
     request = EvolutionInput(
@@ -68,8 +66,7 @@ def test_dynamiqs_jitted_carrier_gradient_with_traced_scalar_control(device):
     z = np.diag([1.0, -1.0]).astype(complex)
     system = replace(
         system,
-        drives={**system.drives, "z_drive": z},
-        drive_factors={**system.drive_factors, "z_drive": (z,)},
+        drive_terms={**system.drive_terms, "z_drive": (TensorTerm(1, (z,)),)},
     )
     request = EvolutionInput(
         np.array([1, 1j]) / np.sqrt(2),
@@ -114,6 +111,38 @@ def test_dynamiqs_jitted_carrier_gradient_with_traced_scalar_control(device):
     assert np.isfinite(float(value))
 
 
+@pytest.mark.parametrize("zero", ["neither", "hamiltonian", "drive"])
+def test_operators_kept_by_diagonals_evolve_and_differentiate(zero):
+    """A zero operator stores no diagonal, so it is given one."""
+    jax = pytest.importorskip("jax")
+    dynamiqs = pytest.importorskip("dynamiqs")
+    system = load_system(ROOT / "lossy-oscillator/system.toml")
+    none = (TensorTerm(0, (None,)),)
+    if zero == "hamiltonian":
+        system = replace(system, hamiltonian_terms=none)
+    if zero == "drive":
+        system = replace(system, drive_terms={"position_drive": none})
+    operators = [system.hamiltonian_ghz, system.drives["position_drive"]]
+    for array, operator in zip(_qarrays(operators, system.dimensions), operators, strict=True):
+        assert array.layout is dynamiqs.dia
+        np.testing.assert_allclose(np.asarray(array.to_jax()), operator.full(), atol=1e-14)
+    request = EvolutionInput(
+        np.eye(6)[1], np.linspace(0, 2, 3), {"n": np.diag(np.arange(6.0))}, {"position_drive": 0.05}
+    )
+    engine = DynamiqsIntegrator("cpu")
+    actual, reference = engine.evolve(system, request), QuTiPIntegrator().evolve(system, request)
+    np.testing.assert_allclose(actual.expectations["n"], reference.expectations["n"], atol=1e-7)
+
+    def objective(amplitude):
+        result = engine.evolve_jax(
+            system, request, drive_amplitudes_ghz={"position_drive": amplitude}
+        )
+        return result.expectations["n"][-1].real
+
+    gradient = float(jax.grad(objective)(0.05))
+    assert (gradient == 0) == (zero == "drive") and np.isfinite(gradient)
+
+
 @pytest.mark.parametrize("piecewise", [False, True])
 @pytest.mark.parametrize("device", ["cpu", pytest.param("gpu", marks=pytest.mark.gpu)])
 def test_drive_gradient_through_evolution(device, piecewise, record_property):
@@ -124,10 +153,8 @@ def test_drive_gradient_through_evolution(device, piecewise, record_property):
     zero = np.zeros((2, 2), dtype=complex)
     system = replace(
         system,
-        hamiltonian_ghz=zero,
         hamiltonian_terms=(TensorTerm(1, (zero,)),),
-        dissipators={"relaxation": (system.operators["lower"], 0.3)} if piecewise else {},
-        dissipator_factors=system.dissipator_factors if piecewise else {},
+        dissipator_terms={"relaxation": (system.operator_terms["lower"], 0.3)} if piecewise else {},
     )
     request = EvolutionInput(np.array([1, 0]), np.linspace(0, 1, 3), {"excited": np.diag([0, 1])})
     engine = DynamiqsIntegrator(device_kind=device)
@@ -234,7 +261,7 @@ def test_dynamiqs_matches_cpu_for_open_piecewise_and_composite():
             np.linalg.norm(actual - expected) < 1e-6
             for actual, expected in zip(result.states, reference.states)
         )
-    closed = replace(system, dissipators={}, dissipator_factors={})
+    closed = replace(system, dissipator_terms={})
     coherent = np.array([1, 1j], dtype=complex) / np.sqrt(2)
     request = EvolutionInput(coherent, np.linspace(0, 2, 5))
     reference = cpu.evolve(closed, request)

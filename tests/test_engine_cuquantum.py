@@ -42,7 +42,7 @@ def test_cudensitymat_matches_cpu_for_open_piecewise_and_composite():
             np.linalg.norm(actual - expected) < 1e-6
             for actual, expected in zip(result.states, reference.states)
         )
-    closed = replace(system, dissipators={}, dissipator_factors={})
+    closed = replace(system, dissipator_terms={})
     coherent = np.array([1, 1j], dtype=complex) / np.sqrt(2)
     request = EvolutionInput(coherent, np.linspace(0, 2, 5))
     reference = cpu.evolve(closed, request)
@@ -105,9 +105,6 @@ def test_cudensitymat_storage_boundaries_on_gpu(tmp_path):
     dense = np.diag(np.linspace(0, 0.2, 20)) + np.ones((20, 20)) * 0.001
     wide = ConstructedSystem(
         id="wide_reference",
-        hamiltonian_ghz=dense,
-        operators={},
-        dissipators={},
         dimensions=(20,),
         basis="declared",
         provenance={},
@@ -128,7 +125,6 @@ def test_cudensitymat_storage_boundaries_on_gpu(tmp_path):
     banded = np.diag(np.linspace(0, 0.2, 17)) + 0.01 * (np.eye(17, k=1) + np.eye(17, k=-1))
     narrow = replace(
         wide,
-        hamiltonian_ghz=banded,
         dimensions=(17,),
         hamiltonian_terms=(TensorTerm(1, (banded,)),),
     )

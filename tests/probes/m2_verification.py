@@ -39,9 +39,9 @@ from entanglix.corrector.checks import output_checks
 from entanglix.corrector.reference import embed_state
 from entanglix.engines import Carrier, EvolutionInput, QuTiPIntegrator, RotatingFrame
 from entanglix.engines.dynamiqs_jax import DynamiqsIntegrator
-from entanglix.engines.frames import matrix, prepare_dynamics
+from entanglix.engines.frames import prepare_dynamics
 from entanglix.evolution import normalize_input
-from entanglix.models import ConstructedSystem, load_system
+from entanglix.models import ConstructedSystem, TensorTerm, full_matrix, load_system
 from entanglix.protocols.plans import load_plan
 
 SEGMENT_TIMEOUT_SECONDS = 12.0
@@ -89,7 +89,7 @@ def metrics(system, states):
             "coherence": 2 * abs(reduced[:, 0, 1]),
             "coherence_real": 2 * reduced[:, 0, 1].real,
             "excited": reduced[:, 1, 1].real,
-            "photons": np.einsum("tij,ji->t", states, system.operators["r.number"]).real,
+            "photons": np.einsum("tij,ji->t", states, system.operators["r.number"].full()).real,
         }
     result = {
         "excited": states[:, 1, 1].real,
@@ -133,7 +133,10 @@ def metric_conversion(system, state_error, trace_error):
 
 
 def generator(system, prepared, amplitudes):
-    hamiltonian = matrix(prepared.hamiltonian).copy()
+    def matrix(terms):
+        return full_matrix(terms, system.dimensions).full()
+
+    hamiltonian = matrix(prepared.hamiltonian)
     for name, amplitude in amplitudes.items():
         hamiltonian += amplitude * matrix(prepared.drives[name])
     collapse = [qt.Qobj(matrix(terms)) for terms in prepared.collapse]
@@ -203,8 +206,8 @@ def propagator_check(system, request, stored):
 
 def static_screen(system, refined, request):
     started = time.perf_counter()
-    energies, vectors = np.linalg.eigh(system.hamiltonian_ghz)
-    target_energies, target_vectors = np.linalg.eigh(refined.hamiltonian_ghz)
+    energies, vectors = np.linalg.eigh(system.hamiltonian_ghz.full())
+    target_energies, target_vectors = np.linalg.eigh(refined.hamiltonian_ghz.full())
     mapping = embedding(system, refined)
     overlaps = abs(target_vectors.conj().T @ mapping @ vectors) ** 2
     matched = overlaps.argmax(axis=0)
@@ -234,7 +237,8 @@ def static_screen(system, refined, request):
         normalized = normalize_input(system, request)
         prepared = prepare_dynamics(system, normalized)
         # Undo the frame-energy subtraction to compare physical full and RWA H0.
-        rwa = matrix(prepared.hamiltonian) + np.diag(prepared.frame_levels_ghz)
+        rwa = full_matrix(prepared.hamiltonian, system.dimensions).full()
+        rwa += np.diag(prepared.frame_levels_ghz)
         rwa_energies, rwa_vectors = np.linalg.eigh(rwa)
         overlap = abs(vectors.conj().T @ rwa_vectors) ** 2
         matched_rwa = overlap.argmax(axis=1)
@@ -256,7 +260,7 @@ def static_screen(system, refined, request):
             excited = system.dimensions[1]
             index = int(abs(vectors[excited]).argmax())
             counterpart = int(matched_rwa[index])
-            photons = system.operators["r.number"]
+            photons = system.operators["r.number"].full()
             full_n = float(np.vdot(vectors[:, index], photons @ vectors[:, index]).real)
             rwa_n = float(
                 np.vdot(rwa_vectors[:, counterpart], photons @ rwa_vectors[:, counterpart]).real
@@ -264,7 +268,7 @@ def static_screen(system, refined, request):
             rate = next(iter(system.dissipators.values()))[1]
             duration = float(request.times_ns[-1] - request.times_ns[0])
             target_index = int(matched[index])
-            target_photons = refined.operators["r.number"]
+            target_photons = refined.operators["r.number"].full()
             refined_n = float(
                 np.vdot(
                     target_vectors[:, target_index],
@@ -487,19 +491,28 @@ def readout(ej, dimensions):
     return system, document
 
 
+def single(matrix):
+    """A one-subsystem operator as terms."""
+    return (TensorTerm(1, (np.asarray(matrix, dtype=complex),)),)
+
+
 def oscillator(levels, *, composite=False):
     if not composite:
         lower = qt.destroy(levels).full()
         number = np.diag(np.arange(levels))
         return ConstructedSystem(
             id="oscillator_probe",
-            hamiltonian_ghz=0.2 * number,
-            operators={"number": number, "position": lower + lower.conj().T, "lower": lower},
-            dissipators={"loss": (lower, 0.01)},
+            hamiltonian_terms=single(0.2 * number),
+            operator_terms={
+                "number": single(number),
+                "position": single(lower + lower.conj().T),
+                "lower": single(lower),
+            },
+            dissipator_terms={"loss": (single(lower), 0.01)},
             dimensions=(levels,),
             basis="fock",
             provenance={},
-            drives={"drive": lower + lower.conj().T},
+            drive_terms={"drive": single(lower + lower.conj().T)},
         )
     leaf = {
         "id": "r",
@@ -647,10 +660,8 @@ def added_cases():
     )
     closed = replace(
         two,
-        dissipators={},
-        dissipator_factors={},
-        hamiltonian_ghz=np.diag([0.0, 0.02]),
-        hamiltonian_terms=(),
+        dissipator_terms={},
+        hamiltonian_terms=single(np.diag([0.0, 0.02])),
     )
     initial = 0.5 * np.eye(2) / 2 + 0.5 * density(coherent)
     yield (
@@ -683,13 +694,12 @@ def added_cases():
         charge = vectors.conj().T @ qubit.n_operator() @ vectors
         return ConstructedSystem(
             id="two_photon",
-            hamiltonian_ghz=np.diag(energies - energies[0]),
-            operators={"charge": charge},
-            dissipators={},
+            hamiltonian_terms=single(np.diag(energies - energies[0])),
+            operator_terms={"charge": single(charge)},
             dimensions=(levels,),
             basis="isolated_eigenstates",
             provenance={},
-            drives={"drive": charge},
+            drive_terms={"drive": single(charge)},
             subsystem_ids=("q",),
         )
 
@@ -1034,8 +1044,8 @@ def study(output):
     source = model(document)
     document["truncation"]["cutoffs"]["theta1"] = 40
     refined = model(document)
-    eigenvalues, seconds = timed(np.linalg.eigvalsh, source.hamiltonian_ghz)
-    target, refined_seconds = timed(np.linalg.eigvalsh, refined.hamiltonian_ghz)
+    eigenvalues, seconds = timed(np.linalg.eigvalsh, source.hamiltonian_ghz.full())
+    target, refined_seconds = timed(np.linalg.eigvalsh, refined.hamiltonian_ghz.full())
     result["spectral_failure"] = {
         "case": "4b-fluxonium-small-cutoff",
         "reported_levels": 4,

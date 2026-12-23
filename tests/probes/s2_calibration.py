@@ -850,7 +850,7 @@ def model_check():
         path = Path(scratch) / "squid.toml"
         for flux in (0.0, 0.2, 0.4):
             path.write_text(SPEC.replace("FLUX", repr(flux)))
-            values = np.linalg.eigvalsh(load_system(path).hamiltonian_ghz)[:4]
+            values = np.linalg.eigvalsh(load_system(path).hamiltonian_ghz.full())[:4]
             mine = Squid.levels(np.array([12.0, 8.0, 70.0, 0.0, 1.0]), np.array([flux]))[0]
             worst = max(worst, float(np.max(np.abs((values - values[0]) - mine))))
     clock = time.perf_counter()

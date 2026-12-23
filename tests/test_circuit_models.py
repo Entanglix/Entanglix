@@ -8,7 +8,8 @@ import scqubits as scq
 from scipy.constants import e, h, pi
 
 from entanglix.cli import main
-from entanglix.models import SpecError, hierarchy_problem, load_system
+from entanglix.models import SpecError, hierarchy_problem, load_circuit, load_system
+from entanglix.quantities import solve_spectrum
 
 ROOT = Path(__file__).resolve().parents[1] / "examples"
 
@@ -22,7 +23,7 @@ def _variant(tmp_path, fixture: str, old: str, new: str) -> Path:
 def test_lc_component_conversion_matches_resonance_formula():
     model = load_system(ROOT / "lc-circuit/system.toml")
     expected_ghz = 1 / (2 * pi * np.sqrt(80e-15 * 12e-9)) / 1e9
-    energies = np.diag(model.hamiltonian_ghz).real
+    energies = np.diag(model.hamiltonian_ghz.full()).real
     np.testing.assert_allclose(np.diff(energies), expected_ghz, rtol=1e-10)
     assert model.provenance["converted_branches"]["inductor"]["inductive_energy_ghz"] > 0
     assert {"charge", "phase"} <= model.operators.keys()
@@ -42,7 +43,7 @@ def test_harmonic_cutoff_keeps_retained_levels_below_spurious_state(tmp_path):
         )
     )
     np.testing.assert_allclose(
-        np.diff(np.diag(boundary.hamiltonian_ghz).real), expected_ghz, rtol=1e-10
+        np.diff(np.diag(boundary.hamiltonian_ghz.full()).real), expected_ghz, rtol=1e-10
     )
 
 
@@ -62,7 +63,7 @@ def test_lc_operators_follow_node_orientation():
     # agree to roundoff. The absolute floor also covers a zero operator.
     for name, raw in (("charge", -circuit.Q1_operator()), ("phase", -circuit.θ1_operator())):
         expected = vectors.conj().T @ raw @ vectors
-        residual = np.linalg.norm(model.operators[name] - expected)
+        residual = np.linalg.norm(model.operators[name].full() - expected)
         assert residual <= max(1e-12 * np.linalg.norm(expected), 1e-12)
 
 
@@ -78,14 +79,17 @@ def test_fluxonium_circuit_spectrum_and_oriented_flux(tmp_path):
     expected = reference.eigenvals(evals_count=6)
     # The separate circuit/constructor paths differ by 1.55e-8 GHz here.
     np.testing.assert_allclose(
-        np.diag(model.hamiltonian_ghz).real - model.hamiltonian_ghz[0, 0].real,
+        np.diag(model.hamiltonian_ghz.full()).real - model.hamiltonian_ghz[0, 0].real,
         expected - expected[0],
         atol=2e-8,
         rtol=0,
     )
     reversed_flux = load_system(_variant(tmp_path, "fluxonium", "value = 0.25", "value = -0.25"))
     np.testing.assert_allclose(
-        np.diag(model.hamiltonian_ghz), np.diag(reversed_flux.hamiltonian_ghz), rtol=0, atol=2e-8
+        np.diag(model.hamiltonian_ghz.full()),
+        np.diag(reversed_flux.hamiltonian_ghz.full()),
+        rtol=0,
+        atol=2e-8,
     )
     assert model.operators["sin_phase"][0, 0].real > 0.1
     np.testing.assert_allclose(
@@ -115,8 +119,10 @@ def test_extended_offset_is_dropped_and_reported_with_oriented_loop(tmp_path, ca
     )
     baseline = load_system(ROOT / "fluxonium/system.toml")
     shifted = load_system(source)
-    np.testing.assert_array_equal(shifted.hamiltonian_ghz, baseline.hamiltonian_ghz)
-    np.testing.assert_array_equal(shifted.operators["charge"], baseline.operators["charge"])
+    np.testing.assert_array_equal(shifted.hamiltonian_ghz.full(), baseline.hamiltonian_ghz.full())
+    np.testing.assert_array_equal(
+        shifted.operators["charge"].full(), baseline.operators["charge"].full()
+    )
     assert shifted.provenance["coordinate_offsets"] == [0.0]
     assert shifted.provenance["dropped_offsets"] == {"theta1": 0.3}
     assert shifted.provenance["oriented_loops"] == [
@@ -136,7 +142,7 @@ def test_fluxonium_harmonic_cutoff_refines_independently_of_retained_levels(tmp_
     sin_expectations = []
     for cutoff in (40, 60, 80):
         model = load_system(_variant(tmp_path, "fluxonium", "theta1 = 60", f"theta1 = {cutoff}"))
-        energies = np.diag(model.hamiltonian_ghz).real
+        energies = np.diag(model.hamiltonian_ghz.full()).real
         values.append(energies[:4] - energies[0])
         sin_expectations.append(model.operators["sin_phase"][0, 0].real)
     # The 40-state cutoff visibly fails; 60→80 changes energies and a signed
@@ -150,7 +156,10 @@ def test_fluxonium_harmonic_cutoff_refines_independently_of_retained_levels(tmp_
     )
     original = load_system(ROOT / "fluxonium/system.toml")
     np.testing.assert_allclose(
-        np.diag(original.hamiltonian_ghz), np.diag(larger.hamiltonian_ghz)[:6], rtol=0, atol=2e-8
+        np.diag(original.hamiltonian_ghz.full()),
+        np.diag(larger.hamiltonian_ghz.full())[:6],
+        rtol=0,
+        atol=2e-8,
     )
     assert larger.dimensions == (8,) and original.dimensions == (6,)
 
@@ -181,12 +190,15 @@ def test_two_mode_component_circuit_and_node_charge_reference(tmp_path):
     circuit.ng1 = -0.2
     circuit.ng2 = 0.1
     energies, vectors = circuit.eigensys(evals_count=6)
-    np.testing.assert_allclose(np.diag(model.hamiltonian_ghz), energies, rtol=0, atol=1e-8)
+    np.testing.assert_allclose(np.diag(model.hamiltonian_ghz.full()), energies, rtol=0, atol=1e-8)
     for node, offset in ((1, 0.2), (2, -0.1)):
         expected = vectors.conj().T @ getattr(circuit, f"n{node}_operator")() @ vectors
         expected -= offset * np.eye(6)
         np.testing.assert_allclose(
-            np.diag(model.operators[f"node{node}.charge"]), np.diag(expected), rtol=0, atol=1e-8
+            np.diag(model.operators[f"node{node}.charge"].full()),
+            np.diag(expected),
+            rtol=0,
+            atol=1e-8,
         )
     assert model.provenance["transformation"] == [[1.0, 0.0], [0.0, 1.0]]
     assert model.provenance["transformation_source"] == "authored"
@@ -204,7 +216,7 @@ def test_two_mode_cutoff_refinement(tmp_path):
                 f"theta1 = {cutoff}, theta2 = {cutoff}",
             )
         )
-        energies = np.diag(model.hamiltonian_ghz).real
+        energies = np.diag(model.hamiltonian_ghz.full()).real
         values.append(energies[:4] - energies[0])
     assert np.max(np.abs(values[0] - values[1])) > 1e-5
     assert np.max(np.abs(values[1] - values[2])) <= 1e-5
@@ -249,20 +261,20 @@ def test_nontrivial_unimodular_transform_maps_node_charges(tmp_path):
     np.testing.assert_allclose(model.provenance["coordinate_offsets"], [0.1, 0.2])
     circuit = _two_mode_reference([[1, 1], [1, 0]], 15, (-0.1, -0.2))
     energies, vectors = circuit.eigensys(evals_count=6)
-    np.testing.assert_allclose(np.diag(model.hamiltonian_ghz), energies, rtol=0, atol=1e-8)
+    np.testing.assert_allclose(np.diag(model.hamiltonian_ghz.full()), energies, rtol=0, atol=1e-8)
     q1 = circuit.n2_operator() - 0.2 * np.eye(961)
     q2 = circuit.n1_operator() - circuit.n2_operator() + 0.1 * np.eye(961)
     for name, raw in (("node1.charge", q1), ("node2.charge", q2)):
         expected = vectors.conj().T @ raw @ vectors
         np.testing.assert_allclose(
-            np.diag(model.operators[name]), np.diag(expected), rtol=0, atol=1e-8
+            np.diag(model.operators[name].full()), np.diag(expected), rtol=0, atol=1e-8
         )
 
 
 def test_group_levels_converge_more_slowly_under_a_shear(tmp_path):
     def error(model, transformation, offsets):
         energies = _two_mode_reference(transformation, 10, offsets).eigenvals(evals_count=6)
-        return np.max(np.abs(np.diag(model.hamiltonian_ghz).real - energies))
+        return np.max(np.abs(np.diag(model.hamiltonian_ghz.full()).real - energies))
 
     identity = load_system(ROOT / "two-mode-circuit/system.toml")
     assert error(identity, [[1, 0], [0, 1]], (0.0, 0.0)) < 1e-9
@@ -339,11 +351,11 @@ retained_levels = 6
     energies, vectors = circuit.eigensys(evals_count=6)
     # The bias moves these levels by about 3 GHz; the hierarchy keeps it.
     assert np.max(np.abs(energies - unbiased)) > 1
-    np.testing.assert_allclose(np.diag(model.hamiltonian_ghz), energies, rtol=0, atol=1e-8)
+    np.testing.assert_allclose(np.diag(model.hamiltonian_ghz.full()), energies, rtol=0, atol=1e-8)
     for node, offset in ((1, 0.1), (2, 0.0)):
         expected = vectors.conj().T @ getattr(circuit, f"n{node}_operator")() @ vectors
         np.testing.assert_allclose(
-            np.diag(model.operators[f"node{node}.charge"]),
+            np.diag(model.operators[f"node{node}.charge"].full()),
             np.diag(expected) - offset,
             rtol=0,
             atol=1e-8,
@@ -398,28 +410,29 @@ def test_group_of_two_coordinates_matches_native_diagonalization(tmp_path):
     circuit.cutoff_n_1, circuit.cutoff_n_2, circuit.cutoff_n_3 = 4, 4, 5
     circuit.ng1, circuit.ng2, circuit.ng3 = -0.1, 0.2, -0.15
     energies, vectors = circuit.eigensys(evals_count=6)
-    np.testing.assert_allclose(np.diag(model.hamiltonian_ghz), energies, rtol=0, atol=1e-8)
+    np.testing.assert_allclose(np.diag(model.hamiltonian_ghz.full()), energies, rtol=0, atol=1e-8)
     # The levels are nondegenerate, so magnitudes do not depend on eigenvector phases.
     for node, offset in offsets.items():
         raw = getattr(circuit, f"n{node}_operator")()
         expected = vectors.conj().T @ raw @ vectors - offset * np.eye(6)
         np.testing.assert_allclose(
-            np.abs(model.operators[f"node{node}.charge"]), np.abs(expected), rtol=0, atol=1e-8
+            np.abs(model.operators[f"node{node}.charge"].full()),
+            np.abs(expected),
+            rtol=0,
+            atol=1e-8,
         )
 
 
 def test_hierarchical_circuit_labels_each_group_eigenstate():
-    model = load_system(ROOT / "two-mode-circuit/system.toml")
-    space = model.hilbert_space()
-    assert space.subsystem_dims == [10, 10]
-    space.generate_lookup()
-    # Only dressed indices below retained_levels belong to the exported basis.
-    np.testing.assert_allclose(
-        space["evals"][0][:6], np.diag(model.hamiltonian_ghz).real, rtol=0, atol=1e-10
-    )
-    assert [space.bare_index(index) for index in range(3)] == [(0, 0), (1, 0), (0, 1)]
-    with pytest.raises(ValueError, match="provides no HilbertSpace"):
-        load_system(ROOT / "fluxonium/system.toml").hilbert_space()
+    path = ROOT / "two-mode-circuit/system.toml"
+    spectrum = solve_spectrum(load_system(path), 6)
+    assert spectrum.bare_dimensions == (10, 10)
+    assert [spectrum.bare_label(index) for index in range(3)] == [(0, 0), (1, 0), (0, 1)]
+    # Its scqubits circuit carries the file's transformation, bias and parameters.
+    circuit = load_circuit(path)
+    assert {str(name) for name in circuit.sym_hamiltonian_expr().free_symbols} >= {"n1", "n2"}
+    with pytest.raises(SpecError, match="only a circuit"):
+        load_circuit(ROOT / "two-level/system.toml")
 
 
 def test_multinode_circuits_require_a_hierarchy(tmp_path, capsys):
@@ -550,8 +563,10 @@ PAIR_FLUXES = {"junction_1": 0.5, "junction_2": 0.5, "coupler": 0.0}
 
 def _phase_products(model, first, second):
     """Low transitions and Re(⟨0|φ₁|k⟩⟨k|φ₂|0⟩), whose sign follows the coupling's."""
-    energies, vectors = np.linalg.eigh(model.hamiltonian_ghz)
-    one, two = (vectors.conj().T @ model.operators[name] @ vectors for name in (first, second))
+    energies, vectors = np.linalg.eigh(model.hamiltonian_ghz.full())
+    one, two = (
+        vectors.conj().T @ model.operators[name].full() @ vectors for name in (first, second)
+    )
     return energies[1:4] - energies[0], (one[0, 1:3] * two[1:3, 0]).real
 
 
@@ -648,7 +663,7 @@ def test_mixed_circuit_is_unchanged_by_a_valid_transformation(tmp_path, capsys):
     sheared = load_system(_mixed(tmp_path, *SHEARED))
 
     def observables(model):
-        energies = np.diag(model.hamiltonian_ghz).real
+        energies = np.diag(model.hamiltonian_ghz.full()).real
         elements = (model.operators[name][0, 1:5] for name in ("node1.phase", "node1.charge"))
         return [energies[1:5] - energies[0], *map(np.abs, elements)]
 
@@ -663,7 +678,7 @@ def test_mixed_circuit_is_unchanged_by_a_valid_transformation(tmp_path, capsys):
     assert "node2.phase" not in identity.operators
     supplied = load_system(_mixed(tmp_path, *IDENTITY, offsets='{ "1" = 0.3, "2" = 0.2 }'))
     assert supplied.provenance["dropped_offsets"] == {"theta1": 0.3}
-    np.testing.assert_array_equal(supplied.hamiltonian_ghz, identity.hamiltonian_ghz)
+    np.testing.assert_array_equal(supplied.hamiltonian_ghz.full(), identity.hamiltonian_ghz.full())
 
 
 @pytest.mark.parametrize(
@@ -730,9 +745,9 @@ def _flux_parameter(tmp_path, value=0.25, unit="Phi0", reference='value = { para
 def test_flux_parameter_constructs_the_literal_model(tmp_path, capsys):
     bound = load_system(_flux_parameter(tmp_path))
     literal = load_system(ROOT / "fluxonium/system.toml")
-    np.testing.assert_array_equal(bound.hamiltonian_ghz, literal.hamiltonian_ghz)
+    np.testing.assert_array_equal(bound.hamiltonian_ghz.full(), literal.hamiltonian_ghz.full())
     for name, operator in literal.operators.items():
-        np.testing.assert_array_equal(bound.operators[name], operator)
+        np.testing.assert_array_equal(bound.operators[name].full(), operator.full())
     loop = bound.provenance["oriented_loops"][0]
     assert loop == {
         "branch": "inductor",
@@ -795,6 +810,6 @@ def test_sweep_over_a_flux_parameter_matches_separately_built_models(tmp_path):
         separate.mkdir()
         literal = _variant(separate, "fluxonium", "value = 0.25", f"value = {value!r}")
         np.testing.assert_array_equal(
-            point.system.hamiltonian_ghz, load_system(literal).hamiltonian_ghz
+            point.system.hamiltonian_ghz.full(), load_system(literal).hamiltonian_ghz.full()
         )
         assert point.system.provenance["oriented_loops"][0]["value"] == value

@@ -83,7 +83,7 @@ def test_export_conforms_to_recorded_oss_schema_and_is_solver_independent(contro
     assert "solver" not in first.problem_spec
     assert first.digest == hashlib.sha256(first.problem_bytes).hexdigest()
     assert first.listing["omitted_dissipators"] == ["relaxation"]
-    assert not first.system.dissipators
+    assert not first.system.dissipator_terms
     assert first.listing["channel_order"] == ["x", "y"]
     assert first.problem_spec["problem"]["options"]["timesteps_all_equal"] is True
     step_bounds = first.problem_spec["problem"]["free_dt"]
@@ -124,10 +124,8 @@ def test_exported_fixed_pulse_matches_reference_in_the_control_frame(control_fil
     channels = definition["channels"]
     reference_model = replace(
         original,
-        drives={channel["id"]: original.drives[channel["drive"]] for channel in channels},
-        drive_factors={},
-        dissipators={},
-        dissipator_factors={},
+        drive_terms={channel["id"]: original.drive_terms[channel["drive"]] for channel in channels},
+        dissipator_terms={},
     )
     times = np.linspace(0, definition["pulse"]["T"], definition["problem"]["N"])
     controls = {
@@ -175,18 +173,18 @@ def test_first_gate_keeps_charge_scale_and_probe_quadrature_orientation():
     assert abs(origin) > 1
     np.testing.assert_allclose(
         decode(loaded.problem_spec["system"]["H_drift"]),
-        2 * np.pi * (loaded.system.hamiltonian_ghz - origin * np.eye(3)),
+        2 * np.pi * (loaded.system.hamiltonian_ghz.full() - origin * np.eye(3)),
         rtol=0,
         atol=1e-12,
     )
-    charge = source.operators["charge"]
+    charge = source.operators["charge"].full()
     scale = abs(charge[0, 1])
     lowering = np.diag(np.diag(charge, 1), 1)
     np.testing.assert_allclose(
-        loaded.system.drives["x"], (lowering + lowering.conj().T) / 2, atol=1e-13
+        loaded.system.drives["x"].full(), (lowering + lowering.conj().T) / 2, atol=1e-13
     )
     np.testing.assert_allclose(
-        loaded.system.drives["y"], 1j * (lowering - lowering.conj().T) / 2, atol=1e-13
+        loaded.system.drives["y"].full(), 1j * (lowering - lowering.conj().T) / 2, atol=1e-13
     )
     frequency = float((source.hamiltonian_ghz[1, 1] - source.hamiltonian_ghz[0, 0]).real)
     assert loaded.definition.frame.frequencies_ghz[source.id] == pytest.approx(
@@ -379,7 +377,7 @@ def test_named_transition_resolves_on_the_overridden_model(transmon_control, tmp
     reference.parent.mkdir()
     reference.write_text(tomli_w.dumps(system))
     model = load_system(reference)
-    energies = np.linalg.eigvalsh(model.hamiltonian_ghz)
+    energies = np.linalg.eigvalsh(model.hamiltonian_ghz.full())
     element = abs(model.operators["charge"][0, 1])
     resolved = loaded.listing["resolved"]
     assert math.isclose(
@@ -496,16 +494,15 @@ def test_composite_local_factors_and_leaf_inputs_are_retained(control_files, tmp
     assert loaded.system.dimensions == (6, 5)
     assert loaded.listing["omitted_dissipators"] == ["resonator_loss"]
     assert "qubit.toml" in loaded.inputs
-    lowering = np.diag(np.diag(qubit.operators["charge"], 1), 1)
+    lowering = np.diag(np.diag(qubit.operators["charge"].full(), 1), 1)
     np.testing.assert_allclose(
-        loaded.system.drives["x"],
+        loaded.system.drives["x"].full(),
         np.kron((lowering + lowering.conj().T) / 2, np.eye(5)),
         atol=1e-13,
     )
     assert all(len(term.factors) == 2 for term in loaded.system.hamiltonian_terms)
-    # The rotating-frame model has another Hamiltonian, so it keeps no HilbertSpace.
-    with pytest.raises(ValueError, match="provides no HilbertSpace"):
-        loaded.system.hilbert_space()
+    # The rotating-frame model has another Hamiltonian, so its states have no bare labels.
+    assert loaded.system.product_basis is None
 
 
 @pytest.mark.parametrize(

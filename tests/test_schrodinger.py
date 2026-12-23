@@ -39,7 +39,7 @@ def engine(name):
 @pytest.mark.parametrize("name", ["qutip-cpu", "dynamiqs"])
 def test_kets_agree_with_the_density_matrix_of_the_lossless_model(name, drive, frame):
     system = load_system(ROOT / "examples/readout/system.toml")
-    lossless = replace(system, dissipators={})
+    lossless = replace(system, dissipator_terms={})
     psi = np.zeros(30, dtype=complex)
     psi[0], psi[6] = 1 / np.sqrt(2), 1j / np.sqrt(2)
     times = np.linspace(0.3, 8.3, 9)
@@ -47,7 +47,7 @@ def test_kets_agree_with_the_density_matrix_of_the_lossless_model(name, drive, f
     request = EvolutionInput(
         psi,
         times,
-        {"n": system.operators["r.number"], "a": system.operators["r.annihilation"]},
+        {"n": system.operators["r.number"].full(), "a": system.operators["r.annihilation"].full()},
         {"readout": 0.01 if drive == "constant" else np.linspace(0.005, 0.02, 8)},
         carriers={"readout": Carrier(frequency, 0.3)},
         frame=RotatingFrame({"q": frequency, "r": frequency}, rwa=True)
@@ -69,12 +69,12 @@ def test_kets_agree_with_the_density_matrix_of_the_lossless_model(name, drive, f
     "drive", [0.01, np.linspace(0.005, 0.02, 8)], ids=["constant", "intervals"]
 )
 def test_only_the_last_state_is_kept_when_only_it_is_wanted(kets, drive):
-    system = replace(load_system(ROOT / "examples/readout/system.toml"), dissipators={})
+    system = replace(load_system(ROOT / "examples/readout/system.toml"), dissipator_terms={})
     psi = np.eye(30, dtype=complex)[6]
     request = EvolutionInput(
         psi,
         np.linspace(0, 4, 9),
-        {"n": system.operators["r.number"]},
+        {"n": system.operators["r.number"].full()},
         {"readout": drive},
         carriers={"readout": Carrier(7.0)},
         frame=RotatingFrame({"q": 7.0, "r": 7.0}, rwa=True),
@@ -90,17 +90,19 @@ def test_only_the_last_state_is_kept_when_only_it_is_wanted(kets, drive):
 @pytest.mark.parametrize("name", ["qutip-cpu", "dynamiqs"])
 def test_kets_on_a_dissipative_model_are_refused_by_every_engine(name):
     system = load_system(ROOT / "examples/lossy-oscillator/system.toml")
-    dimension = len(system.hamiltonian_ghz)
+    dimension = len(system.hamiltonian_ghz.full())
     request = EvolutionInput(np.eye(dimension)[1], np.linspace(0, 4, 5), kets=True)
     with pytest.raises(EvolutionInputError, match="positive rate: \\['photon_loss'\\]"):
         engine(name).evolve(system, request)
-    operator, _ = system.dissipators["photon_loss"]
-    lossless = replace(system, dissipators={"photon_loss": (operator, 0.0)})
+    terms, _ = system.dissipator_terms["photon_loss"]
+    lossless = replace(system, dissipator_terms={"photon_loss": (terms, 0.0)})
     assert engine(name).evolve(lossless, request).states[-1].shape == (dimension,)
 
 
 def test_the_selector_reads_kets_from_the_request():
-    system = replace(load_system(ROOT / "examples/qubit-resonator/system.toml"), dissipators={})
+    system = replace(
+        load_system(ROOT / "examples/qubit-resonator/system.toml"), dissipator_terms={}
+    )
     request = EvolutionInput(np.eye(30)[0], np.array([0.0, 1.0]), kets=True)
     available = {"qutip-cpu", "cudensitymat"}
     with pytest.raises(EngineSelectionError, match="does not support Schrödinger evolution"):
@@ -112,7 +114,9 @@ def test_the_selector_reads_kets_from_the_request():
 
 
 def test_cudensitymat_refuses_kets_before_importing_its_stack():
-    system = replace(load_system(ROOT / "examples/qubit-resonator/system.toml"), dissipators={})
+    system = replace(
+        load_system(ROOT / "examples/qubit-resonator/system.toml"), dissipator_terms={}
+    )
     request = EvolutionInput(np.eye(30)[0], np.array([0.0, 1.0]), kets=True)
     with pytest.raises(EvolutionInputError, match="not kets"):
         CuQuantumIntegrator().evolve(system, request)

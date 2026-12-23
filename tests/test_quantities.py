@@ -6,11 +6,13 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import scqubits as scq
 import tomli_w
+from scqubits.core.qubit_base import QuantumSystem
 from test_simulate import protocol_files
 from test_sweep import check_report, sweep_files
 
-from entanglix.models import SystemLoader, load_system
+from entanglix.models import SystemLoader, full_matrix, load_circuit, load_system
 from entanglix.protocols._plan_job import compute
 from entanglix.protocols.plans import load_plan
 from entanglix.protocols.simulate import compile_simulation, simulate
@@ -19,9 +21,11 @@ from entanglix.quantities import (
     CrossKerr,
     DispersiveShift,
     DressedLabels,
+    Labels,
     LambShift,
     PythonQuantity,
     SelfKerr,
+    check_labels,
     evaluate,
     solve_spectrum,
     trajectory,
@@ -38,8 +42,48 @@ PAIRS = {
 }
 
 
-def spectrum_of(name, definitions, levels=6):
-    return solve_spectrum(load_system(EXAMPLES / name / "system.toml"), levels, definitions)
+class Declared(QuantumSystem):
+    """A scqubits subsystem given by its energies, in its own eigenbasis."""
+
+    def __init__(self, energies):
+        super().__init__(id_str=None)
+        self.energies = energies
+        self.truncated_dim = len(energies)
+
+    @staticmethod
+    def default_params():
+        return {}
+
+    def hilbertdim(self):
+        return self.truncated_dim
+
+    def eigenvals(self, evals_count=None):
+        return self.energies[:evals_count]
+
+    def eigensys(self, evals_count=None):
+        return self.energies[:evals_count], np.eye(self.truncated_dim)[:, :evals_count]
+
+
+def scqubits_space(name):
+    """An example's model as a scqubits `HilbertSpace`, whose lookup ours is compared with."""
+    path = EXAMPLES / name / "system.toml"
+    if name == "two-mode-circuit":
+        return load_circuit(path).hilbert_space
+    system = load_system(path)
+    members = [
+        scq.Oscillator(E_osc=energies[1] - energies[0], truncated_dim=len(energies))
+        if system.provenance["subsystems"][subsystem].get("constructor") == "oscillator"
+        else Declared(energies)
+        for subsystem, energies in zip(system.subsystem_ids, system.product_basis.energies_ghz)
+    ]
+    space = scq.HilbertSpace(members)
+    couplings = system.hamiltonian_terms[len(members) :]
+    space.add_interaction(qobj=full_matrix(couplings, system.dimensions), check_validity=False)
+    return space
+
+
+def spectrum_of(name, levels=6, labels=None):
+    return solve_spectrum(load_system(EXAMPLES / name / "system.toml"), levels, labels)
 
 
 def value_of(definition, spectrum):
@@ -51,8 +95,8 @@ def value_of(definition, spectrum):
 @pytest.mark.parametrize("name", MODELS)
 def test_labels_follow_the_scqubits_energy_ordering(name):
     definition = DressedLabels(kind="dressed_labels")
-    labels, overlap = value_of(definition, spectrum_of(name, {"labels": definition}))
-    space = load_system(EXAMPLES / name / "system.toml").hilbert_space()
+    labels, overlap = value_of(definition, spectrum_of(name))
+    space = scqubits_space(name)
     space.generate_lookup()
     assigned = list(space["dressed_indices"][0])
     expected = [
@@ -63,20 +107,43 @@ def test_labels_follow_the_scqubits_energy_ordering(name):
     assert 0.5 < overlap <= 1
 
 
-@pytest.mark.parametrize("name", PAIRS)
-@pytest.mark.parametrize("ordering", ["DE", "LX", "BE"])
-def test_quantities_are_the_labelled_energies_of_the_scqubits_lookup(name, ordering):
+@pytest.mark.parametrize(
+    ("name", "order"),
+    [
+        ("readout", None),
+        ("readout", [1, 0]),
+        ("three-subsystem", None),
+        ("three-subsystem", [2, 0, 1]),
+    ],
+)
+def test_lx_labels_are_those_of_the_scqubits_branch_analysis(name, order):
+    system = load_system(EXAMPLES / name / "system.toml")
+    names = None if order is None else [system.subsystem_ids[axis] for axis in order]
+    dimension = int(np.prod(system.dimensions))
+    spectrum = solve_spectrum(system, dimension, Labels(method="LX", order=names))
+    space = scqubits_space(name)
+    space.generate_lookup(ordering="LX", subsys_priority=order)
+    expected = np.empty(dimension, dtype=int)
+    expected[np.asarray(space["dressed_indices"][0], dtype=int).ravel()] = np.arange(dimension)
+    np.testing.assert_array_equal(spectrum.labels, expected)
+    for index in (0, 1, dimension - 1):
+        assert spectrum.dressed_index(spectrum.bare_label(index)) == index
+
+
+@pytest.mark.parametrize(
+    ("name", "method"),
+    [*((name, "DE") for name in PAIRS), ("readout", "LX"), ("qubit-resonator", "LX")],
+)
+def test_quantities_are_the_labelled_energies_of_the_scqubits_lookup(name, method):
     first, second = PAIRS[name]
-    pair = {"kind": "cross_kerr", "subsystems": [first, second], "ordering": ordering}
-    kerr = CrossKerr(**pair)
-    shift = DispersiveShift(
-        kind="dispersive_shift", qubit=first, resonator=second, ordering=ordering
-    )
-    self_kerr = SelfKerr(kind="self_kerr", subsystem=first, ordering=ordering)
-    lamb = LambShift(kind="lamb_shift", subsystem=first, ordering=ordering)
-    spectrum = spectrum_of(name, {"a": kerr, "b": shift, "c": self_kerr, "d": lamb})
-    space = load_system(EXAMPLES / name / "system.toml").hilbert_space()
-    space.generate_lookup(ordering=ordering)
+    kerr = CrossKerr(kind="cross_kerr", subsystems=[first, second])
+    shift = DispersiveShift(kind="dispersive_shift", qubit=first, resonator=second)
+    self_kerr = SelfKerr(kind="self_kerr", subsystem=first)
+    lamb = LambShift(kind="lamb_shift", subsystem=first)
+    levels, labels = (30, Labels(method="LX")) if method == "LX" else (6, None)
+    spectrum = spectrum_of(name, levels, labels)
+    space = scqubits_space(name)
+    space.generate_lookup(ordering=method)
     energies = space["evals"][0]
     dressed = np.asarray(space["dressed_indices"][0]).reshape(space.subsystem_dims)
 
@@ -98,7 +165,7 @@ def test_other_subsystems_stay_in_their_ground_states():
     system = load_system(EXAMPLES / "three-subsystem/system.toml")
     ids = system.subsystem_ids
     definition = CrossKerr(kind="cross_kerr", subsystems=[ids[0], ids[2]])
-    spectrum = solve_spectrum(system, 8, {"value": definition})
+    spectrum = solve_spectrum(system, 8)
 
     def e(*label):
         return spectrum.energies_ghz[spectrum.dressed_index(label)]
@@ -114,18 +181,17 @@ def test_uncoupled_subsystems_have_no_shifts_and_their_own_bare_energies(tmp_pat
         "chi": CrossKerr(kind="cross_kerr", subsystems=["r", "s"]),
         "lamb": LambShift(kind="lamb_shift", subsystem="s"),
     }
-    spectrum = solve_spectrum(system, 5, definitions)
+    spectrum = solve_spectrum(system, 5)
     for definition in definitions.values():
         value, overlap = value_of(definition, spectrum)
         assert abs(value) < 1e-12 and overlap == pytest.approx(1)
     energies = system.product_basis.energies_ghz
     np.testing.assert_allclose(
-        np.diag(system.hamiltonian_ghz).real, np.add.outer(*energies).ravel(), atol=1e-12
+        np.diag(system.hamiltonian_ghz.full()).real, np.add.outer(*energies).ravel(), atol=1e-12
     )
 
 
-@pytest.mark.parametrize("ordering", ["DE", "LX", "BE"])
-def test_a_circuit_updated_in_place_has_a_fresh_circuits_labels(ordering):
+def test_a_circuit_updated_in_place_has_a_fresh_circuits_labels():
     path = EXAMPLES / "two-mode-circuit/system.toml"
     document = tomllib.loads(path.read_text())
     document["parameters"] = {"EJ": {"value": 5.0, "unit": "GHz"}}
@@ -133,11 +199,10 @@ def test_a_circuit_updated_in_place_has_a_fresh_circuits_labels(ordering):
     branch["josephson_energy"] = {"parameter": "EJ"}
     content = tomli_w.dumps(document).encode()
     definitions = {
-        "labels": DressedLabels(kind="dressed_labels", ordering=ordering),
+        "labels": DressedLabels(kind="dressed_labels"),
         "lamb": LambShift(kind="lamb_shift", subsystem="group0"),
     }
     loader = SystemLoader({"EJ"})
-    # A lookup at one point leaves nothing behind that changes the next.
     for value in (4.0, 6.5, 5.0, 4.0):
         systems = [
             loader.load(path, content=content, parameters={"EJ": value}),
@@ -145,24 +210,23 @@ def test_a_circuit_updated_in_place_has_a_fresh_circuits_labels(ordering):
         ]
         assert [item.product_basis.factors for item in systems] == [("group0", "group1")] * 2
         updated, fresh = (
-            evaluate(definitions, solve_spectrum(system, 5, definitions), {}) for system in systems
+            evaluate(definitions, solve_spectrum(system, 5), {}) for system in systems
         )
         assert updated[1] == fresh[1] == []
         for name, expected in fresh[0].items():
             np.testing.assert_allclose(updated[0][name], expected, atol=1e-8)
 
 
-@pytest.mark.parametrize(
-    ("ordering", "solves"), [(None, 1), ("DE", 1), ("LX", 1)], ids=["energies", "DE", "LX"]
-)
-def test_a_point_is_diagonalized_once(tmp_path, monkeypatch, ordering, solves):
+@pytest.mark.parametrize("method", [None, "DE", "LX"], ids=["energies", "DE", "LX"])
+def test_a_point_is_diagonalized_once(tmp_path, monkeypatch, method):
     import qutip as qt
 
     path, spec = protocol_files(tmp_path, kind="spectrum")
-    spec["levels"] = 5
-    if ordering:
+    spec["levels"] = 6 if method == "LX" else 5
+    if method:
+        spec["labels"] = {"method": method}
         spec["quantities"] = {
-            "kerr": {"kind": "cross_kerr", "subsystems": ["r", "s"], "ordering": ordering},
+            "kerr": {"kind": "cross_kerr", "subsystems": ["r", "s"]},
             "lamb": {"kind": "lamb_shift", "subsystem": "r"},
             "labels": {"kind": "dressed_labels"},
         }
@@ -185,11 +249,11 @@ def test_a_point_is_diagonalized_once(tmp_path, monkeypatch, ordering, solves):
     count(np.linalg, "eigh")
     count(qt.Qobj, "eigenstates")
     count(qt.Qobj, "eigenenergies")
-    arrays, details = compute(loaded, "eigenvectors" if ordering else "energies")
-    assert len(calls) == solves and details["unavailable"] == []
-    if ordering:
+    arrays, details = compute(loaded, "eigenvectors" if method else "energies")
+    assert len(calls) == 1 and details["unavailable"] == []
+    if method:
         assert details["basis"]["kind"] == "subsystem product"
-        assert arrays["eigenvectors"].shape == (6, 5)
+        assert arrays["eigenvectors"].shape == (6, spec["levels"])
         assert arrays["bare_energies_ghz"].shape == (3, 2)
 
 
@@ -206,7 +270,7 @@ def test_a_point_is_diagonalized_once(tmp_path, monkeypatch, ordering, solves):
         ),
         ("readout", {"kind": "cross_kerr", "subsystems": ["q"]}, "at least 2"),
         ("readout", {"kind": "purcell"}, "purcell"),
-        ("readout", {"kind": "dressed_labels", "ordering": "XX"}, "ordering"),
+        ("readout", {"kind": "dressed_labels", "ordering": "DE"}, "ordering"),
     ],
 )
 def test_submission_refuses_a_quantity_the_model_cannot_have(tmp_path, model, quantity, message):
@@ -225,17 +289,48 @@ def test_submission_refuses_a_quantity_the_model_cannot_have(tmp_path, model, qu
         compile_simulation(tmp_path / "simulate.toml", tmp_path / "compiled", [], ROOT)
 
 
-@pytest.mark.parametrize("case", ["two levels", "two orderings", "dynamics", "shared name"])
+@pytest.mark.parametrize(
+    ("levels", "labels", "message"),
+    [
+        (5, {"method": "LX"}, "LX needs every state; set levels = 6"),
+        (6, {"method": "BE"}, "method"),
+        (6, {"order": ["r", "s"]}, "method"),
+        (6, {"method": "DE", "order": ["r", "s"]}, "applies to method LX only"),
+        (6, {"method": "LX", "order": ["r"]}, "must name each of \\['r', 's'\\] once"),
+        (6, {"method": "LX", "order": ["r", "r"]}, "must name each"),
+        (None, {"method": "DE"}, "labels requires spectrum"),
+    ],
+)
+def test_submission_refuses_labels_the_run_cannot_have(tmp_path, levels, labels, message):
+    path, spec = protocol_files(tmp_path, kind="spectrum" if levels else "lindblad")
+    if levels:
+        spec["levels"] = levels
+    spec["labels"] = labels
+    path.write_text(tomli_w.dumps(spec))
+    (tmp_path / "compiled").mkdir()
+    with pytest.raises(ValueError, match=message):
+        compile_simulation(path, tmp_path / "compiled", [], ROOT)
+
+
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [
+        ("fluxonium", "only a composite or a hierarchical circuit"),
+        ("two-mode-circuit", "LX needs every product state"),
+    ],
+)
+def test_labels_refused_by_the_model(name, message):
+    system = load_system(EXAMPLES / name / "system.toml")
+    with pytest.raises(ValueError, match=message):
+        check_labels(system, Labels(method="LX"), 6)
+
+
+@pytest.mark.parametrize("case", ["two levels", "dynamics", "shared name"])
 def test_other_quantity_refusals(tmp_path, case):
     path, spec = protocol_files(tmp_path, kind="spectrum" if "two" in case else "lindblad")
     if case == "two levels":
         spec["quantities"] = {"a": {"kind": "self_kerr", "subsystem": "s"}}
         message = "s keeps 2 levels, not 2"
-    elif case == "two orderings":
-        spec["quantities"] = {
-            name: {"kind": "dressed_labels", "ordering": name} for name in ("LX", "BE")
-        }
-        message = "not both"
     elif case == "dynamics":
         spec["quantities"] = {"a": {"kind": "dressed_labels"}}
         message = "dressed_labels requires spectrum"
@@ -328,10 +423,12 @@ def test_a_function_computes_a_dressed_matrix_element_at_each_point(
     assert grids["quantity.element"].dtype.kind == "c"
     for index, ej in enumerate((12.0, 13.5, 15.0)):
         system = load_system(tmp_path / "system.toml", parameters={"EJ": ej})
-        energies, vectors = np.linalg.eigh(system.hamiltonian_ghz)
+        energies, vectors = np.linalg.eigh(system.hamiltonian_ghz.full())
         weights = abs(vectors) ** 2
         ground, excited = weights[0].argmax(), weights[6].argmax()
-        element = vectors[:, excited].conj() @ system.operators["q.charge"] @ vectors[:, ground]
+        element = (
+            vectors[:, excited].conj() @ system.operators["q.charge"].full() @ vectors[:, ground]
+        )
         # A matrix element's phase is the eigenvectors' gauge.
         assert abs(grids["quantity.element"][index]) == pytest.approx(abs(element), abs=1e-10)
         with np.load(run / f"artifacts/points/{index:06d}/output.npz") as archive:
@@ -449,7 +546,11 @@ def test_an_unavailable_quantity_leaves_its_entry_empty_and_the_point_complete(
     assert "returned shape (0,); the spec declares ()" in missing["empty"][0]["reason"]
     assert all("read-only" in item["reason"] for item in missing["writes"])
     expected = [
-        abs(load_system(tmp_path / "system.toml", parameters={"EJ": ej}).operators["q.charge"])
+        abs(
+            load_system(tmp_path / "system.toml", parameters={"EJ": ej})
+            .operators["q.charge"]
+            .full()
+        )
         for ej in (12.0, 13.5, 15.0)
     ]
     np.testing.assert_allclose(result["metrics"]["charge"], [item.sum() for item in expected])
@@ -525,7 +626,9 @@ def test_a_spectral_sweep_stores_what_it_names(tmp_path, runner_repository, stor
     if store == "eigenvectors":
         system = load_system(run / "spec/points/000001/system.toml")
         vectors, energies = arrays["eigenvectors"], arrays["energies_ghz"]
-        np.testing.assert_allclose(system.hamiltonian_ghz @ vectors, vectors * energies, atol=1e-10)
+        np.testing.assert_allclose(
+            system.hamiltonian_ghz.full() @ vectors, vectors * energies, atol=1e-10
+        )
         assert arrays["bare_energies_ghz"].shape == (3, 2)
     [check] = check_report(run, ("spectral_refinement",), runner_repository)
     listed = read_run(run)["check_listing"]["checks"][0]
@@ -772,8 +875,8 @@ def test_a_function_receives_read_only_data(target):
 def test_a_function_cannot_reach_the_model_a_later_point_reuses():
     path = EXAMPLES / "readout/system.toml"
     loader = SystemLoader({"EJ"})
-    data = solve_spectrum(loader.load(path, parameters={"EJ": 12.0}), 3, {})
-    # Every array is a read-only view, and no model, factor, basis or HilbertSpace is given.
+    data = solve_spectrum(loader.load(path, parameters={"EJ": 12.0}), 3)
+    # Every array is a read-only view, and no model, factor or basis is given.
     assert set(vars(data)) == {
         "dimensions",
         "subsystem_ids",
@@ -785,15 +888,15 @@ def test_a_function_cannot_reach_the_model_a_later_point_reuses():
         "overlaps",
         "factors",
         "bare_energies_ghz",
-        "assignments",
+        "labels",
         "method",
     }
-    arrays = [data.energies_ghz, data.vectors, data.overlaps]
+    arrays = [data.energies_ghz, data.vectors, data.overlaps, data.labels]
     arrays += [*data.operators.values(), *data.bare_energies_ghz]
     assert not any(array.flags.writeable for array in arrays)
     content = b"""
 def f(point):
-    for name in ("operator_factors", "hamiltonian_terms", "system", "hilbert_space"):
+    for name in ("operator_terms", "hamiltonian_terms", "system", "product_basis"):
         assert not hasattr(point, name)
     for array in [*point.operators.values(), *point.bare_energies_ghz]:
         try:
@@ -810,76 +913,31 @@ def f(point):
     later = loader.load(path, parameters={"EJ": 15.0})
     fresh = load_system(path, parameters={"EJ": 15.0})
     for name in fresh.operators:
-        np.testing.assert_allclose(later.operators[name], fresh.operators[name], atol=1e-12)
-    np.testing.assert_allclose(later.hamiltonian_ghz, fresh.hamiltonian_ghz, atol=1e-10)
+        np.testing.assert_allclose(
+            later.operators[name].full(), fresh.operators[name].full(), atol=1e-12
+        )
+    np.testing.assert_allclose(
+        later.hamiltonian_ghz.full(), fresh.hamiltonian_ghz.full(), atol=1e-10
+    )
     for first, second in zip(
         later.product_basis.energies_ghz, fresh.product_basis.energies_ghz, strict=True
     ):
         np.testing.assert_allclose(first, second, atol=1e-10)
 
 
-def symmetric_circuit(tmp_path):
-    """Two equal uncoupled modes, whose first excited states are degenerate."""
-    document = tomllib.loads((EXAMPLES / "two-mode-circuit/system.toml").read_text())
-    branches = document["model"]["branches"]
-    branches[2]["josephson_energy"] = branches[0]["josephson_energy"]
-    branches[3]["capacitance"] = branches[1]["capacitance"]
-    document["model"]["branches"] = branches[:4]
-    (tmp_path / "system.toml").write_text(tomli_w.dumps(document))
-    return load_system(tmp_path / "system.toml")
-
-
-@pytest.mark.parametrize("ordering", ["LX", "BE"])
-def test_labels_and_vectors_of_a_circuit_are_one_eigensystem(tmp_path, ordering):
-    system = symmetric_circuit(tmp_path)
-    definitions = {
-        "labels": DressedLabels(kind="dressed_labels", ordering=ordering),
-        "kerr": CrossKerr(kind="cross_kerr", subsystems=["group0", "group1"], ordering=ordering),
-    }
-    spectrum = solve_spectrum(system, 6, definitions)
-    assert spectrum.energies_ghz[1] == pytest.approx(spectrum.energies_ghz[2], abs=1e-9)
-    for label in ((0, 1), (1, 0), (1, 1)):
-        # The stored vector of the assigned state is that bare state, degenerate or not.
-        assert spectrum.match(label, ordering)[1] == pytest.approx(1, abs=1e-9)
-    arrays, unavailable = evaluate(definitions, spectrum, {})
-    assert unavailable == [] and arrays["overlap.labels"] == pytest.approx(1, abs=1e-9)
-    assert arrays["quantity.kerr"] == pytest.approx(0, abs=1e-9)
-    # The vectors are in the basis of the operators, and the overlaps in the group basis.
-    np.testing.assert_allclose(
-        system.hamiltonian_ghz @ spectrum.vectors,
-        spectrum.vectors * spectrum.energies_ghz,
-        atol=1e-9,
-    )
-    np.testing.assert_allclose(
-        system.product_basis.vectors @ spectrum.vectors, spectrum.overlaps, atol=1e-9
-    )
-
-
-def test_a_failed_lookup_leaves_the_rest_of_the_point(monkeypatch):
-    system = load_system(EXAMPLES / "readout/system.toml")
-
-    def fail(*args, **kwargs):
-        raise ValueError("no complete eigensystem")
-
-    monkeypatch.setattr(type(system.hilbert_space()), "generate_lookup", fail)
-    definitions = {
-        "branch": DressedLabels(kind="dressed_labels", ordering="LX"),
-        "chi": DispersiveShift(kind="dispersive_shift", qubit="q", resonator="r"),
-    }
-    spectrum = solve_spectrum(system, 5, definitions)
-    arrays, [missing] = evaluate(definitions, spectrum, {})
-    assert missing == {
-        "quantity": "branch",
-        "reason": "LX labels failed: no complete eigensystem",
-    }
-    assert arrays["quantity.chi"] == pytest.approx(-0.0005591160933464678, abs=1e-10)
+def test_only_the_operators_a_function_reads_are_formed():
+    data = solve_spectrum(load_system(EXAMPLES / "readout/system.toml"), 3)
+    definition = PythonQuantity(kind="python", file="f.py", function="f")
+    content = b"def f(point):\n    return point.operators['q.charge'][0, 0].real\n"
+    assert evaluate({"value": definition}, data, {"f.py": content})[1] == []
+    assert list(data.operators._formed) == ["q.charge"]
 
 
 def test_a_built_in_quantity_uses_only_the_runs_levels():
     system = load_system(EXAMPLES / "readout/system.toml")
     definitions = {"chi": DispersiveShift(kind="dispersive_shift", qubit="q", resonator="r")}
-    assert evaluate(definitions, solve_spectrum(system, 5, definitions), {})[1] == []
-    spectrum = solve_spectrum(system, 4, definitions)
+    assert evaluate(definitions, solve_spectrum(system, 5), {})[1] == []
+    spectrum = solve_spectrum(system, 4)
     arrays, [missing] = evaluate(definitions, spectrum, {})
     assert arrays == {}
     assert missing["reason"] == "(1, 1) is dressed state 4, outside the run's 4 levels"

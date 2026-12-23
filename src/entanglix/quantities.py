@@ -2,6 +2,8 @@
 
 import ast
 import functools
+import itertools
+import math
 import traceback
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -10,15 +12,20 @@ from types import MappingProxyType
 from typing import Annotated, Literal
 
 import numpy as np
-from pydantic import Field
+from pydantic import Field, model_validator
 
-from entanglix.models import ConstructedSystem, StrictModel, unavailable_operators
+from entanglix.models import (
+    ConstructedSystem,
+    Formed,
+    StrictModel,
+    TensorTerm,
+    full_matrix,
+    unavailable_operators,
+)
 
 # A bare and a dressed state match above a squared overlap of 0.5, so each has at most one match.
 # The margin keeps rounding from giving an equal mixture two.
 MATCH = 0.5 + 1e-9
-# One model's states agree within this between solvers; only another set of states exceeds it.
-SAME_STATES_ATOL = 1e-6
 
 
 class Population(StrictModel):
@@ -36,6 +43,7 @@ Observable = Annotated[Population | Coherence, Field(discriminator="kind")]
 
 
 def observable_operator(system, definition):
+    """The full operator of a declared observable, as a QuTiP operator."""
     if isinstance(definition, str):
         if definition not in system.operators:
             if reason := unavailable_operators(system.provenance).get(definition):
@@ -45,26 +53,33 @@ def observable_operator(system, definition):
     if definition.subsystem not in system.subsystem_ids:
         raise ValueError(f"unknown population subsystem: {definition.subsystem}")
     axis = system.subsystem_ids.index(definition.subsystem)
+    size = system.dimensions[axis]
     level = definition.level if definition.kind == "population" else 1
-    if level >= system.dimensions[axis]:
+    if level >= size:
         raise ValueError("population level exceeds the subsystem's retained basis")
-    result = np.ones((1, 1))
-    for index, size in enumerate(system.dimensions):
-        local = np.eye(size)
-        if index == axis:
-            local = np.zeros((size, size))
-            if definition.kind == "population":
-                local[level, level] = 1
-            else:
-                local[1, 0] = 1
-        result = np.kron(result, local)
-    return result
+    local = np.zeros((size, size))
+    local[level, level if definition.kind == "population" else 0] = 1
+    factors = [None] * len(system.dimensions)
+    factors[axis] = local
+    return full_matrix([TensorTerm(1, tuple(factors))], system.dimensions)
+
+
+class Labels(StrictModel):
+    """How a spectrum's dressed states are labelled by bare product states."""
+
+    method: Literal["DE", "LX"]
+    # LX only: every subsystem once, the last climbed first; omitted, the system file's order.
+    order: list[str] | None = None
+
+    @model_validator(mode="after")
+    def check_order(self):
+        if self.order is not None and self.method != "LX":
+            raise ValueError("labels.order applies to method LX only")
+        return self
 
 
 class _Labelled(StrictModel):
     """A quantity of dressed states named by the bare product states they match."""
-
-    ordering: Literal["DE", "LX", "BE"] = "DE"
 
     def terms(self) -> list[tuple[float, dict[str, int]]]:
         """Coefficients of dressed energies, each state by its excited factors' levels."""
@@ -157,6 +172,23 @@ def check_quantities(system: ConstructedSystem, definitions: dict) -> None:
             raise ValueError(f"quantity {name}: a cross-Kerr needs two subsystems")
 
 
+def check_labels(system: ConstructedSystem, labels: Labels | None, levels: int) -> None:
+    """Refuse a labelling the model or the reported levels do not allow."""
+    if labels is None:
+        return
+    basis = system.product_basis
+    if basis is None:
+        raise ValueError("labels: only a composite or a hierarchical circuit has product states")
+    if labels.method == "LX":
+        if basis.vectors is not None:
+            raise ValueError("labels: LX needs every product state; a circuit keeps fewer")
+        dimension = math.prod(system.dimensions)
+        if levels != dimension:
+            raise ValueError(f"labels: LX needs every state; set levels = {dimension}")
+    if labels.order is not None and sorted(labels.order) != sorted(basis.factors):
+        raise ValueError(f"labels.order must name each of {list(basis.factors)} once")
+
+
 def check_function(content: bytes, file: str, name: str) -> None:
     """Refuse a file that defines no such function, without running it."""
     try:
@@ -200,7 +232,7 @@ class _Point:
     subsystem_ids: tuple[str, ...]
     # Values by name, `subsystem.name` for one in a referenced file.
     parameters: Mapping[str, float]
-    # Operators by name, in the model's basis.
+    # Operators by name, in the model's basis, each formed when it is read.
     operators: Mapping[str, np.ndarray]
 
 
@@ -210,12 +242,11 @@ def _model_fields(system: ConstructedSystem) -> dict:
     for owner, provenance in sources.items():
         for name, item in provenance.get("parameters", {}).items():
             values[f"{owner}.{name}" if owner else name] = item["value"]
-    operators = {name: _read_only(value) for name, value in system.operators.items()}
     return {
         "dimensions": system.dimensions,
         "subsystem_ids": system.subsystem_ids,
         "parameters": MappingProxyType(values),
-        "operators": MappingProxyType(operators),
+        "operators": Formed(lambda matrix: _read_only(matrix.full()), system.operators),
     }
 
 
@@ -232,43 +263,38 @@ class Spectrum(_Point):
     overlaps: np.ndarray | None
     factors: tuple[str, ...]
     bare_energies_ghz: tuple[np.ndarray, ...]
-    # The dressed index an LX or BE lookup assigns to each bare state, or why it has none.
-    assignments: Mapping[str, np.ndarray | str]
+    # Each state's bare product state by index, or -1 where it has none.
+    labels: np.ndarray | None
     method: str
 
     @property
     def bare_dimensions(self) -> tuple[int, ...]:
         return tuple(len(energies) for energies in self.bare_energies_ghz)
 
-    def assigned(self, ordering: str) -> np.ndarray:
-        found = self.assignments.get(ordering, f"no quantity requests {ordering} labels")
-        if isinstance(found, str):
-            raise ValueError(found)
-        return found
-
-    def match(self, label, ordering="DE") -> tuple[int, float]:
+    def match(self, label) -> tuple[int, float]:
         """A bare product state's dressed index, and their squared overlap."""
-        if self.overlaps is None:
+        if self.labels is None:
             raise ValueError("the model has no bare product states")
         label = tuple(label)
         bare = np.ravel_multi_index(label, self.bare_dimensions)
         weights = abs(self.overlaps[bare]) ** 2
-        if ordering == "DE":
-            index = weights.argmax()
-            if weights[index] <= MATCH:
-                raise ValueError(
-                    f"no dressed state matches {label}: the largest squared overlap, "
-                    f"{weights[index]:.4f}, is not above 0.5"
-                )
-        else:
-            index = self.assigned(ordering)[bare]
-            if index is None or index >= len(weights):
-                raise ValueError(f"{ordering} assigns {label} no retained dressed state")
-        return int(index), float(weights[index])
+        found = np.flatnonzero(self.labels == bare)
+        if not len(found):
+            raise ValueError(
+                f"no dressed state matches {label}: the largest squared overlap, "
+                f"{weights.max():.4f}, is not above 0.5"
+            )
+        return int(found[0]), float(weights[found[0]])
 
-    def dressed_index(self, label, ordering="DE") -> int:
+    def dressed_index(self, label) -> int:
         """The dressed index of a bare product state, one level per factor."""
-        return self.match(label, ordering)[0]
+        return self.match(label)[0]
+
+    def bare_label(self, index) -> tuple[int, ...] | None:
+        """A dressed state's bare product state, one level per factor, or None without one."""
+        if self.labels is None or self.labels[index] < 0:
+            return None
+        return tuple(map(int, np.unravel_index(self.labels[index], self.bare_dimensions)))
 
 
 @dataclass(frozen=True)
@@ -292,52 +318,66 @@ def trajectory(system: ConstructedSystem, times_ns, states, expectations) -> Tra
     )
 
 
-def _lookup(system: ConstructedSystem, ordering: str):
-    """A branch analysis's dressed indices, and the eigensystem they number.
+def _closest(overlaps: np.ndarray) -> np.ndarray:
+    """DE: each dressed state takes the bare state it overlaps by more than one half."""
+    weights = abs(overlaps) ** 2
+    best = weights.argmax(axis=0)
+    return np.where(weights.max(axis=0) > MATCH, best, -1)
 
-    The eigenvectors are given in the model's basis and in the bare product basis.
+
+def _climbed(overlaps: np.ndarray, dimensions, oscillators, order) -> np.ndarray:
+    """LX: climb the ladder of bare states, the last axis of ``order`` first.
+
+    From the dressed ground state, each step raises the state below by one level and takes the
+    unassigned dressed state closest to it, as scqubits' lexical branch analysis does.
     """
+    adjoint = overlaps.conj().T
+    free = np.ones(len(overlaps), dtype=bool)
+    dressed = np.zeros(dimensions, dtype=int)
+    for levels in itertools.product(*(range(dimensions[axis]) for axis in order)):
+        bare = [0] * len(dimensions)
+        for axis, level in zip(order, levels):
+            bare[axis] = level
+        climbed = [axis for axis, level in zip(order, levels) if level]
+        if climbed:
+            axis = climbed[-1]
+            below = bare.copy()
+            below[axis] -= 1
+            state = np.moveaxis(overlaps[:, dressed[tuple(below)]].reshape(dimensions), axis, -1)
+            raised = np.zeros_like(state)
+            steps = np.arange(1, dimensions[axis])
+            raised[..., 1:] = state[..., :-1] * (np.sqrt(steps) if oscillators[axis] else 1)
+            raised = np.moveaxis(raised, -1, axis).ravel()
+            dressed[tuple(bare)] = np.argmax(np.where(free, abs(adjoint @ raised), -1))
+        free[dressed[tuple(bare)]] = False
+    labels = np.empty(len(overlaps), dtype=int)
+    labels[dressed.ravel()] = np.arange(len(overlaps))
+    return labels
+
+
+def solve_spectrum(
+    system: ConstructedSystem, levels: int, labels: Labels | None = None
+) -> Spectrum:
+    """The model's eigensystem, solved once, and its states' labels."""
     product = system.product_basis
-    space = system.hilbert_space()
-    space.generate_lookup(ordering=ordering)
-    count = len(system.hamiltonian_ghz)
-    energies = np.asarray(space["evals"][0])[:count]
-    overlaps = np.column_stack([state.full()[:, 0] for state in space["evecs"][0][:count]])
-    vectors = overlaps
-    if product.vectors is not None:
-        # A circuit keeps some of the product's states, whose span must be the lookup's.
-        vectors = product.vectors.conj().T @ overlaps
-        if not np.allclose(product.vectors @ vectors, overlaps, rtol=0, atol=SAME_STATES_ATOL):
-            raise ValueError("the lookup's lowest states are not the circuit's retained states")
-    if not np.allclose(
-        system.hamiltonian_ghz @ vectors, vectors * energies, rtol=0, atol=SAME_STATES_ATOL
-    ):
-        raise ValueError("the lookup's states are not eigenstates of the model")
-    return np.asarray(space["dressed_indices"][0]).ravel(), energies, vectors, overlaps
-
-
-def solve_spectrum(system: ConstructedSystem, levels: int, definitions: dict) -> Spectrum:
-    """The model's eigensystem, solved once; an LX or BE lookup supplies it with its labels."""
-    from entanglix.runner import failure_message
-
-    product = system.product_basis
-    assignments = {}
-    solved = None
-    for ordering in {getattr(item, "ordering", "DE") for item in definitions.values()} - {"DE"}:
-        try:
-            assigned, *solved = _lookup(system, ordering)
-            assignments[ordering], method = _read_only(assigned), "scqubits-lookup"
-        except Exception as exc:
-            # Its quantities are unavailable; the rest of the point does not need the lookup.
-            assignments[ordering] = f"{ordering} labels failed: {failure_message(exc)}"
-    if solved is None and product is not None and product.vectors is not None:
+    if product is not None and product.vectors is not None:
         # The circuit's construction solved it: its model is diagonal in its own eigenstates.
-        energies = np.diag(system.hamiltonian_ghz).real
-        solved, method = (energies, np.eye(len(energies)), product.vectors), "scqubits-circuit"
-    elif solved is None:
-        energies, vectors = np.linalg.eigh(system.hamiltonian_ghz)
-        solved, method = (energies, vectors, None if product is None else vectors), "numpy-eigh"
-    energies, vectors, overlaps = solved
+        energies = system.hamiltonian_ghz.diag().real
+        vectors, overlaps, method = np.eye(len(energies)), product.vectors, "scqubits-circuit"
+    else:
+        energies, vectors = np.linalg.eigh(system.hamiltonian_ghz.full())
+        overlaps, method = None if product is None else vectors, "numpy-eigh"
+    assigned = None
+    if labels is not None and labels.method == "LX":
+        children = system.provenance["subsystems"]
+        assigned = _climbed(
+            overlaps,
+            product.dimensions,
+            [children[name].get("constructor") == "oscillator" for name in product.factors],
+            [product.factors.index(name) for name in labels.order or product.factors],
+        )
+    elif overlaps is not None:
+        assigned = _closest(overlaps)
     return Spectrum(
         **_model_fields(system),
         levels=levels,
@@ -348,38 +388,29 @@ def solve_spectrum(system: ConstructedSystem, levels: int, definitions: dict) ->
         bare_energies_ghz=()
         if product is None
         else tuple(_read_only(values) for values in product.energies_ghz),
-        assignments=MappingProxyType(assignments),
+        labels=None if assigned is None else _read_only(assigned),
         method=method,
     )
 
 
-def _dressed_labels(spectrum, ordering):
+def _dressed_labels(spectrum):
     """The bare label of each reported dressed state, -1 where it has none."""
-    weights = abs(spectrum.overlaps[:, : spectrum.levels]) ** 2
-    bare = np.full(spectrum.levels, -1)
-    if ordering == "DE":
-        best = weights.argmax(axis=0)
-        matched = weights[best, np.arange(spectrum.levels)] > MATCH
-        bare[matched] = best[matched]
-    else:
-        for state, index in enumerate(spectrum.assigned(ordering)):
-            if index is not None and index < spectrum.levels:
-                bare[index] = state
+    bare = spectrum.labels[: spectrum.levels]
     labels = np.full((spectrum.levels, len(spectrum.factors)), -1)
-    [assigned] = np.nonzero(bare >= 0)
+    assigned = np.flatnonzero(bare >= 0)
     labels[assigned] = np.transpose(np.unravel_index(bare[assigned], spectrum.bare_dimensions))
-    overlaps = weights[bare[assigned], assigned]
+    overlaps = abs(spectrum.overlaps[bare[assigned], assigned]) ** 2
     return labels, float(overlaps.min()) if len(overlaps) else None
 
 
 def _built_in(definition, spectrum):
     """A built-in quantity's value, and the smallest squared overlap of the states it uses."""
     if definition.kind == "dressed_labels":
-        return _dressed_labels(spectrum, definition.ordering)
+        return _dressed_labels(spectrum)
     value, overlaps = 0.0, []
     for coefficient, state in definition.terms():
         label = tuple(state.get(factor, 0) for factor in spectrum.factors)
-        index, overlap = spectrum.match(label, definition.ordering)
+        index, overlap = spectrum.match(label)
         if index >= spectrum.levels:
             raise ValueError(
                 f"{label} is dressed state {index}, outside the run's {spectrum.levels} levels"

@@ -27,11 +27,11 @@ def compute(loaded, store=None):
     if loaded.definition.kind == "spectrum":
         arrays, details, data = {}, {"engine": "qutip-cpu", "diagnostics": {}}, None
         if definition.quantities or store == "eigenvectors":
-            data = solve_spectrum(system, definition.levels, definition.quantities)
+            data = solve_spectrum(system, definition.levels, definition.labels)
             energies = data.energies_ghz
             details.update(method=data.method, basis=named_basis(system))
         else:
-            energies = system.qutip_hamiltonian().eigenenergies()
+            energies = system.hamiltonian_ghz.eigenenergies()
             details["method"] = "eigenenergies"
         if store != "quantities":
             arrays["energies_ghz"] = energies[: definition.levels]

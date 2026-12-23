@@ -107,12 +107,25 @@ other subsystems in their ground states:
 The energies are those of dressed states named by bare product states: a composite's
 subsystems, or a hierarchical circuit's groups `group0`, `group1`, … in hierarchy order.
 Any other model has no such states, so these kinds are refused at submission.
-`result.toml` names the basis. A bare and a dressed state match when their squared
-overlap exceeds 0.5, so each has at most one match; this is scqubits' `DE` ordering, the
-default. `ordering = "LX"` or `"BE"` uses scqubits' branch analysis instead, which
-assigns a state whatever its overlap; a run uses at most one of the two, and its
-eigensystem serves the run's other quantities. The smallest squared overlap behind each
-value is stored with it. A state these kinds use must be among the `levels` lowest.
+`result.toml` names the basis. By default a bare and a dressed state match when their
+squared overlap exceeds 0.5, so each has at most one match (`DE`). The smallest squared
+overlap behind each value is stored with it. A state these kinds use must be among the
+`levels` lowest.
+
+An optional `[labels]` table sets the method for the whole run, Python quantities
+included:
+
+```toml
+[labels]
+method = "LX"
+order = ["fluxonium_a", "transmon_b", "readout"]
+```
+
+`"LX"` climbs each subsystem's excitation ladder from the dressed ground state and gives
+every state a label, whatever its overlap. `order` names every subsystem once, the last
+climbed first; without it, the system file's order. `"LX"` needs every state, so a
+composite's `levels` must equal its dimension, and it is refused for a hierarchical
+circuit, which keeps fewer.
 
 A Python quantity names a file beside the spec and a function at its top level. This one
 is a dressed matrix element, in a spectrum:
@@ -144,8 +157,9 @@ anything is dropped, and stores only what it returns: a finite number, or an arr
   in the model's basis, `dimensions` and `subsystem_ids`.
 - For a spectrum: `levels`, every one of the model's `energies_ghz`, `vectors` in columns
   in the model's basis, `overlaps` (the same columns in the bare product basis, or `None`),
-  `bare_energies_ghz` for each factor, and `dressed_index(label)` over the whole spectrum,
-  which raises where no state matches.
+  `bare_energies_ghz` for each factor, `dressed_index(label)` over the whole spectrum,
+  which raises where no state matches, and `bare_label(index)`, `None` where a state has
+  no label.
 - For dynamics: `times_ns`, `states` at every saved time, and `expectations`.
 
 A quantity that cannot be computed, because a label has no match or its function raised or

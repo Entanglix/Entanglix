@@ -94,7 +94,7 @@ def study(output):
             trace = engine.evolve(model, settings)
             timings[name] = time.perf_counter() - started
             observations[name] = quantities(
-                trace.states, model.dimensions, model.operators["r.number"]
+                trace.states, model.dimensions, model.operators["r.number"].full()
             )
             physics[name] = physical_residuals(np.asarray(trace.states))
             nq, nr = model.dimensions
