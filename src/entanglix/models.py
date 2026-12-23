@@ -18,7 +18,8 @@ from zipfile import BadZipFile
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from scipy.constants import e, h
-from scipy.sparse.linalg import expm_multiply
+from scipy.linalg import eigh
+from scipy.sparse.linalg import eigsh, expm_multiply
 
 # Every input file carries this code: the release that last changed an input format.
 FORMAT_VERSION = "0.2.0"
@@ -344,6 +345,33 @@ class ConstructedSystem:
     def dissipators(self) -> Mapping:
         """Each operator with its rate."""
         return Formed(lambda item: (self._full(item[0]), item[1]), self.dissipator_terms)
+
+
+def eigensystem(system: ConstructedSystem, levels: int | None = None, states: bool = True):
+    """A model's lowest ``levels`` energies, or all; their states in columns; and the method.
+
+    Without ``states``, None stands in their place.
+    """
+    import qutip as qt
+
+    dimension = math.prod(system.dimensions)
+    count = levels or dimension
+    if system.basis == "isolated_eigenstates" and system.bare_energies_ghz:
+        # Construction solved this circuit, and its model is in its own eigenstates.
+        vectors = np.eye(dimension, count, dtype=complex) if states else None
+        return system.bare_energies_ghz[0][:count], vectors, "scqubits-circuit"
+    matrix = system.hamiltonian_ghz
+    dense = isinstance(matrix.data, qt.core.data.Dense)
+    if dense or dimension < 1000 or count >= 0.05 * dimension:
+        full, lowest = matrix.full(), [0, count - 1]
+        if states:
+            return *eigh(full, subset_by_index=lowest), "scipy-eigh"
+        return eigh(full, subset_by_index=lowest, eigvals_only=True), None, "scipy-eigh"
+    energies, vectors = eigsh(matrix.data.as_scipy(), k=count, which="SA")
+    order = np.argsort(energies)
+    # The states it finds of a degenerate level need not be orthogonal.
+    vectors = np.linalg.qr(vectors[:, order])[0] if states else None
+    return energies[order], vectors, "scipy-eigsh"
 
 
 def _resolved(value: Value, parameters: dict[str, Parameter], unit: str, label: str) -> float:

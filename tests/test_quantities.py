@@ -12,7 +12,8 @@ from scqubits.core.qubit_base import QuantumSystem
 from test_simulate import protocol_files
 from test_sweep import check_report, sweep_files
 
-from entanglix.models import SystemLoader, full_matrix, load_circuit, load_system
+from entanglix import models
+from entanglix.models import SystemLoader, eigensystem, full_matrix, load_circuit, load_system
 from entanglix.protocols._plan_job import compute
 from entanglix.protocols.plans import load_plan
 from entanglix.protocols.simulate import compile_simulation, simulate
@@ -219,10 +220,28 @@ def test_a_circuit_updated_in_place_has_a_fresh_circuits_labels():
             np.testing.assert_allclose(updated[0][name], expected, atol=1e-8)
 
 
+def counted_solves(monkeypatch):
+    """The names of the eigensolvers called on a model from now on."""
+    calls = []
+
+    def count(owner, name):
+        original = getattr(owner, name)
+
+        def counted(*args, **kwargs):
+            calls.append(name)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, counted)
+
+    count(models, "eigh")
+    count(models, "eigsh")
+    count(np.linalg, "eigh")
+    count(np.linalg, "eigvalsh")
+    return calls
+
+
 @pytest.mark.parametrize("method", [None, "DE", "LX"], ids=["energies", "DE", "LX"])
 def test_a_point_is_diagonalized_once(tmp_path, monkeypatch, method):
-    import qutip as qt
-
     path, spec = protocol_files(tmp_path, kind="spectrum")
     spec["levels"] = 6 if method == "LX" else 5
     if method:
@@ -237,22 +256,10 @@ def test_a_point_is_diagonalized_once(tmp_path, monkeypatch, method):
     target.mkdir()
     compile_simulation(path, target, [], ROOT)
     loaded = load_plan(target / "system.toml", target / "plan.toml")
-    calls = []
-
-    def count(owner, name):
-        original = getattr(owner, name)
-
-        def counted(*args, **kwargs):
-            calls.append(name)
-            return original(*args, **kwargs)
-
-        monkeypatch.setattr(owner, name, counted)
-
-    count(np.linalg, "eigh")
-    count(qt.Qobj, "eigenstates")
-    count(qt.Qobj, "eigenenergies")
+    calls = counted_solves(monkeypatch)
     arrays, details = compute(loaded, "eigenvectors" if method else "energies")
-    assert len(calls) == 1 and details["unavailable"] == []
+    assert calls == ["eigh"] and details["unavailable"] == []
+    assert details["method"] == "scipy-eigh"
     if method:
         assert details["basis"]["kind"] == "subsystem product"
         assert arrays["eigenvectors"].shape == (6, spec["levels"])
@@ -884,7 +891,6 @@ def test_a_function_cannot_reach_the_model_a_later_point_reuses():
         "subsystem_ids",
         "parameters",
         "operators",
-        "levels",
         "energies_ghz",
         "vectors",
         "bare_energies_ghz",
@@ -931,6 +937,91 @@ def test_only_the_operators_a_function_reads_are_formed():
     assert list(data.operators._formed) == ["q.charge"]
 
 
+def oscillators(tmp_path, sizes, frequencies, coupling=0.05):
+    """Oscillators coupled in a chain; oscillator operators are stored by diagonals."""
+    document = {
+        "format_version": "0.2.0",
+        "id": "oscillators",
+        "units": {"energy": "GHz", "time": "ns"},
+        "model": {
+            "kind": "composite",
+            "subsystems": [
+                {
+                    "id": f"o{index}",
+                    "kind": "oscillator",
+                    "frequency": {"value": frequency, "unit": "GHz"},
+                    "retained_levels": size,
+                }
+                for index, (size, frequency) in enumerate(zip(sizes, frequencies, strict=True))
+            ],
+            "interactions": [
+                {
+                    "coefficient": {"value": coupling, "unit": "GHz"},
+                    "factors": [f"o{index}.position", f"o{index + 1}.position"],
+                }
+                for index in range(len(sizes) - 1)
+            ],
+        },
+    }
+    (tmp_path / "system.toml").write_text(tomli_w.dumps(document))
+    return load_system(tmp_path / "system.toml")
+
+
+@pytest.mark.parametrize(
+    ("sizes", "levels", "method"),
+    [
+        ((10, 10, 10), 49, "scipy-eigsh"),
+        ((10, 10, 10), 50, "scipy-eigh"),
+        ((10, 10, 10), None, "scipy-eigh"),
+        ((9, 10, 11), 8, "scipy-eigh"),
+    ],
+)
+def test_the_matrix_and_the_levels_pick_the_solver(tmp_path, sizes, levels, method):
+    system = oscillators(tmp_path, sizes, (5.0, 6.1, 7.3))
+    full = system.hamiltonian_ghz.full()
+    expected = np.linalg.eigvalsh(full)[:levels]
+    energies, vectors, used = eigensystem(system, levels)
+    assert used == method and vectors.shape == (len(full), len(expected))
+    np.testing.assert_allclose(energies, expected, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(full @ vectors, vectors * energies, rtol=0, atol=1e-8)
+    alone, states, used = eigensystem(system, levels, states=False)
+    assert used == method and states is None
+    np.testing.assert_allclose(alone, expected, rtol=0, atol=1e-9)
+
+
+def test_a_dense_matrix_is_solved_densely():
+    dimension = 1000
+    matrix = np.random.default_rng(0).normal(size=(dimension, dimension))
+    term = models.TensorTerm(1, (matrix + matrix.T,))
+    system = models.ConstructedSystem("m", (dimension,), "declared", {}, (term,), {})
+    assert eigensystem(system, 3, states=False)[2] == "scipy-eigh"
+
+
+def test_sparse_states_of_a_degenerate_level_are_orthogonal(tmp_path):
+    system = oscillators(tmp_path, (10, 10, 10), (6.0, 6.0, 6.0), coupling=0.0)
+    energies, vectors, method = eigensystem(system, 20)
+    assert method == "scipy-eigsh"
+    np.testing.assert_allclose(vectors.conj().T @ vectors, np.eye(20), atol=1e-10)
+    np.testing.assert_allclose(
+        system.hamiltonian_ghz.full() @ vectors, vectors * energies, rtol=0, atol=1e-8
+    )
+
+
+def test_a_solved_circuit_is_not_solved_again(monkeypatch):
+    from entanglix.calibration import Member, Spectrum
+
+    path = EXAMPLES / "fluxonium/system.toml"
+    system = load_system(path)
+    expected = np.linalg.eigvalsh(system.hamiltonian_ghz.full())
+    calls = counted_solves(monkeypatch)
+    spectrum = solve_spectrum(system, 3)
+    np.testing.assert_allclose(spectrum.energies_ghz, expected[:3], atol=1e-12)
+    np.testing.assert_array_equal(spectrum.vectors, np.eye(len(expected), 3))
+    lines = Spectrum(path, {"parameters": {}}, [Member("0-2", 0, 2, 1)], [], [0.0])
+    np.testing.assert_allclose(lines._lines(system), [expected[2] - expected[0]], atol=1e-12)
+    assert calls == [] and spectrum.method == "scqubits-circuit"
+
+
 def test_a_built_in_quantity_uses_only_the_runs_levels():
     system = load_system(EXAMPLES / "readout/system.toml")
     definitions = {"chi": DispersiveShift(kind="dispersive_shift", qubit="q", resonator="r")}
@@ -938,6 +1029,10 @@ def test_a_built_in_quantity_uses_only_the_runs_levels():
     spectrum = solve_spectrum(system, 4)
     arrays, [missing] = evaluate(definitions, spectrum, {})
     assert arrays == {}
-    assert missing["reason"] == "(1, 1) is dressed state 4, outside the run's 4 levels"
-    # A function sees the whole spectrum.
-    assert spectrum.dressed_index((1, 1)) == 4
+    assert missing["reason"].startswith("no dressed state matches (1, 1) among the 4 lowest")
+    # A function receives the same states.
+    assert spectrum.vectors.shape == (30, 4)
+    with pytest.raises(ValueError, match="among the 4 lowest"):
+        spectrum.dressed_index((1, 1))
+    with pytest.raises(ValueError, match="LX needs every state; set levels = 30"):
+        solve_spectrum(system, 4, Labels(method="LX"))

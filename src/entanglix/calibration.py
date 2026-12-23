@@ -10,7 +10,7 @@ import numpy as np
 import tomli_w
 from scipy.optimize import least_squares, linear_sum_assignment
 
-from entanglix.models import SpecError, load_system
+from entanglix.models import SpecError, eigensystem, load_system
 
 # The calibration protocol's own tolerances; every fit records the values it used.
 RANK_RTOL = 1e-6
@@ -66,13 +66,14 @@ class Spectrum:
 
     def _lines(self, system) -> np.ndarray:
         if self.bare:
-            energies, vectors = np.linalg.eigh(system.hamiltonian_ghz.full())
+            energies, vectors, _ = eigensystem(system)
             rows = [np.ravel_multi_index(state, system.dimensions) for state in self.bare]
             # Each declared bare state takes the dressed state it overlaps most, one to one.
             states, dressed = linear_sum_assignment(abs(vectors[rows]) ** 2, maximize=True)
             index = {self.bare[s]: d for s, d in zip(states, dressed, strict=True)}
         else:
-            energies, index = np.linalg.eigvalsh(system.hamiltonian_ghz.full()), {}
+            count = 1 + max(m.final for m in self.members)
+            (energies, *_), index = eigensystem(system, count, states=False), {}
         levels = [
             (index.get(m.initial, m.initial), index.get(m.final, m.final)) for m in self.members
         ]

@@ -1,6 +1,6 @@
 # ADR-0003: Run Records, Verification, and Engine Dispatch
 
-**Date:** 2026-09-30, revised 2026-11-22
+**Date:** 2026-09-30, revised 2026-12-23
 **Status:** Accepted
 **Purpose:** fix how runs are recorded, how a user checks completed runs, which engine runs a computation and how it reaches the GPU without a performance claim, and how driven evolution is represented in the lab and rotating frames. Field lists, formats, and threshold values are documented with the implementation.
 
@@ -92,7 +92,7 @@ Users may also supply their own engines and solvers as installed plugins.
 **Rationale:**
 - The checks follow how researchers test convergence: physicality first, then spot checks at tighter tolerance and more levels.
 - A refined full-window reference repeats the computation that truncation and the rotating frame exist to avoid. It is another solve, so a user who doubts a result requests one as an ordinary run.
-- Re-solving a spectrum with a second eigensolver, or against an independently constructed model, tests the solver and not the physics. The solver is the user's choice, and those comparisons stay in the acceptance tests of the model and engine layers.
+- Re-solving a spectrum with a second eigensolver, or against an independently constructed model, tests the solver and not the physics. Those comparisons stay in the acceptance tests of the model and engine layers.
 - A segment tests tolerance and truncation, not the engine, so it uses the run's own engine where that engine is built in and runs on CPU. Engine agreement rests on the engine acceptance tests. A plugin engine has no acceptance tests here, and no check depends on private code, so its segments run on QuTiP.
 - A check input that blocked a launch would restrict runs the user never asked to check.
 - A trace distance bounds the difference of every population, so segments do not depend on which observables a run reports. How much error a window may carry depends on the run's length and purpose, so the tolerance is the user's and the default is only a starting point.
@@ -146,7 +146,7 @@ Measurements: [verification feasibility probe](../../tests/probes/m2_verificatio
 | Agreement across all three engines for every run | Multiplies the cost of long runs; the engine acceptance fixtures establish three-engine agreement |
 | Convergence refinement at every sweep point | Repeats the production computation at larger dimension |
 | A built-in full-window refined reference | Costs 12× to about 210× the run on the first example and repeats the computation that truncation avoids; a user who doubts a result requests another solve |
-| Spectral comparison with a second eigensolver or an independently constructed model | Tests the solver, not the physics; the solver is the user's choice |
+| Spectral comparison with a second eigensolver or an independently constructed model | Tests the solver, not the physics |
 | Segments of a built-in CPU engine's run on a different engine | A segment tests tolerance and truncation; engine agreement is established by the engine acceptance tests |
 | Declared per-observable and per-metric rotating-wave bounds | Each bound needed its own frame study and a lab-frame reference to check it |
 | General linkage and multi-photon analysis as a static screen | A research method rather than a check; diagonalization covers static linkage within retained and refined levels, and drive-induced linkage needs dynamics |

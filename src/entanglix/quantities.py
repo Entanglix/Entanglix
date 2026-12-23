@@ -19,6 +19,7 @@ from entanglix.models import (
     Formed,
     StrictModel,
     TensorTerm,
+    eigensystem,
     full_matrix,
     unavailable_operators,
 )
@@ -246,10 +247,8 @@ def _model_fields(system: ConstructedSystem) -> dict:
 
 @dataclass(frozen=True)
 class Spectrum(_Point):
-    """A spectral point: its model and eigensystem."""
+    """A spectral point: its model and the eigenstates the run solves, its lowest ``levels``."""
 
-    # The number of lowest levels the run reports; the eigensystem is the model's whole one.
-    levels: int
     energies_ghz: np.ndarray
     # Eigenvectors in columns, in the model's basis: the bare product states of several subsystems.
     vectors: np.ndarray
@@ -269,8 +268,8 @@ class Spectrum(_Point):
         found = np.flatnonzero(self.labels == bare)
         if not len(found):
             raise ValueError(
-                f"no dressed state matches {label}: the largest squared overlap, "
-                f"{weights.max():.4f}, is not above 0.5"
+                f"no dressed state matches {label} among the {len(weights)} lowest: "
+                f"the largest squared overlap, {weights.max():.4f}, is not above 0.5"
             )
         return int(found[0]), float(weights[found[0]])
 
@@ -346,8 +345,9 @@ def _climbed(vectors: np.ndarray, dimensions, oscillators, order) -> np.ndarray:
 def solve_spectrum(
     system: ConstructedSystem, levels: int, labels: Labels | None = None
 ) -> Spectrum:
-    """The model's eigensystem, solved once, and its states' labels."""
-    energies, vectors = np.linalg.eigh(system.hamiltonian_ghz.full())
+    """The model's lowest ``levels`` states, solved once, and their labels."""
+    check_labels(system, labels, levels)
+    energies, vectors, method = eigensystem(system, levels)
     assigned = None
     if labels is not None and labels.method == "LX":
         children = system.provenance.get("subsystems", {})
@@ -364,19 +364,18 @@ def solve_spectrum(
         assigned = _closest(vectors)
     return Spectrum(
         **_model_fields(system),
-        levels=levels,
         energies_ghz=_read_only(energies),
         vectors=_read_only(vectors),
         bare_energies_ghz=tuple(map(_read_only, system.bare_energies_ghz)),
         labels=None if assigned is None else _read_only(assigned),
-        method="numpy-eigh",
+        method=method,
     )
 
 
 def _dressed_labels(spectrum):
     """The bare label of each reported dressed state, -1 where it has none."""
-    bare = spectrum.labels[: spectrum.levels]
-    labels = np.full((spectrum.levels, len(spectrum.dimensions)), -1)
+    bare = spectrum.labels
+    labels = np.full((len(bare), len(spectrum.dimensions)), -1)
     assigned = np.flatnonzero(bare >= 0)
     labels[assigned] = np.transpose(np.unravel_index(bare[assigned], spectrum.dimensions))
     overlaps = abs(spectrum.vectors[bare[assigned], assigned]) ** 2
@@ -391,10 +390,6 @@ def _built_in(definition, spectrum):
     for coefficient, state in definition.terms():
         label = tuple(state.get(owner, 0) for owner in spectrum.subsystem_ids)
         index, overlap = spectrum.match(label)
-        if index >= spectrum.levels:
-            raise ValueError(
-                f"{label} is dressed state {index}, outside the run's {spectrum.levels} levels"
-            )
         value += coefficient * spectrum.energies_ghz[index]
         overlaps.append(overlap)
     if definition.kind == "lamb_shift":

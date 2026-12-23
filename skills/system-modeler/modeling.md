@@ -90,8 +90,9 @@ Two kinds of object have different methods:
 - When: any model; labels need a composite or a hierarchical circuit.
 - Call: `spectrum = solve_spectrum(system, levels)` from `entanglix.quantities`, then
   `spectrum.energies_ghz`, `spectrum.bare_label(k)` and
-  `spectrum.dressed_index((1, 0))`. For `LX`, pass
-  `Labels(method="LX", order=[...])` as the third argument.
+  `spectrum.dressed_index((1, 0))`. It solves only the `levels` lowest states. For
+  `LX`, pass `Labels(method="LX", order=[...])` as the third argument and the model's
+  dimension as `levels`.
 - Output: energies in GHz, eigenvectors in the columns of `spectrum.vectors`, in the
   model's basis, and labels in tensor order, one entry per subsystem.
   `bare_label` gives `None` for an unassigned state, and `dressed_index` raises.

@@ -27,7 +27,7 @@ from entanglix.corrector.reference import embedding_matrix, prepare_refinement
 from entanglix.engines.frames import prepare_dynamics
 from entanglix.engines.selection import BUILT_IN
 from entanglix.evolution import EvolutionInputError, normalize_input
-from entanglix.models import full_matrix
+from entanglix.models import eigensystem, full_matrix
 
 WHOLE_WINDOW_LIMIT = "No built-in check measures whole-window error or the accuracy of a rotating-wave approximation."
 
@@ -291,24 +291,22 @@ def diagnostics(loaded, arrays, policy):
     states, scope = stored_states(arrays)
     warnings = top_level_populations(states, loaded.system.dimensions, policy=policy, scope=scope)
     values = {"top_level_population": warnings}
+    prepared = prepare_dynamics(loaded.system, normalize_input(loaded.system, loaded.request))
     reason = refinement_reason(loaded, policy)
+    if not reason or prepared.frame_levels_ghz is not None:
+        full, *_ = eigensystem(loaded.system, states=False)
     if reason:
         values["refined_cutoff_omitted"] = reason
     else:
         with tempfile.TemporaryDirectory(prefix="entanglix-diagnostics-") as directory:
             refined = prepare_refinement(loaded, Path(directory), policy)
             mapping = embedding_matrix(loaded.system, refined.system)
-            old = np.linalg.eigvalsh(loaded.system.hamiltonian_ghz.full())
-            energies, vectors = np.linalg.eigh(refined.system.hamiltonian_ghz.full())
-            values["cutoff_shifts_ghz"] = (
-                energies[: len(old)] - energies[0] - old + old[0]
-            ).tolist()
+            energies, vectors, _ = eigensystem(refined.system, len(full))
+            values["cutoff_shifts_ghz"] = (energies - energies[0] - full + full[0]).tolist()
             values["outside_weights"] = (
-                1 - np.sum(abs(mapping.conj().T @ vectors[:, : len(old)]) ** 2, axis=0)
+                1 - np.sum(abs(mapping.conj().T @ vectors) ** 2, axis=0)
             ).tolist()
-    prepared = prepare_dynamics(loaded.system, normalize_input(loaded.system, loaded.request))
     if prepared.frame_levels_ghz is not None:
-        full = np.linalg.eigvalsh(loaded.system.hamiltonian_ghz.full())
         projected = full_matrix(prepared.hamiltonian, loaded.system.dimensions).full()
         rwa = np.linalg.eigvalsh(projected + np.diag(prepared.frame_levels_ghz))
         values["full_against_rwa_shifts_ghz"] = (full - full[0] - rwa + rwa[0]).tolist()

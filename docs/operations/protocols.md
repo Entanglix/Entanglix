@@ -40,8 +40,13 @@ missing or cannot meet the needs refuses the run; no other engine replaces it
 not performance. There is no harness-imposed dimension cap or pre-launch memory
 estimate. CUDA requests require exactly one visible GPU, selected automatically;
 `CUDA_VISIBLE_DEVICES` can restrict visibility. Its UUID is recorded in the attempt,
-not the portable protocol. Spectra require CPU without gradients and use the QuTiP CPU eigensolver; defaults do
-not apply to them, and any other named engine is refused.
+not the portable protocol. Spectra require CPU without gradients and engine
+`qutip-cpu`; defaults do not apply to them, and any other named engine is refused.
+SciPy finds the `levels` lowest states: `eigsh` where the Hamiltonian is stored sparse,
+its dimension is at least 1000 and `levels` is below 5% of it, and `eigh` otherwise. A
+circuit with one coordinate is not solved again after its construction. The result's
+`method` names the solver. `eigsh` can miss a state of an exactly degenerate level, such
+as one of identical uncoupled subsystems.
 
 For `"lindblad"` and `"schrodinger"`, `[evolution]` supplies:
 
@@ -154,10 +159,10 @@ anything is dropped, and stores only what it returns: a finite number, or an arr
 
 - Always: `parameters` by name (`q.EJ` for one in a referenced file), `operators` by name
   in the model's basis, `dimensions` and `subsystem_ids`.
-- For a spectrum: `levels`, every one of the model's `energies_ghz`, `vectors` in columns
+- For a spectrum: the `levels` lowest `energies_ghz`, their `vectors` in columns
   in the model's basis, which is the bare product basis when there are several subsystems,
-  each subsystem's `bare_energies_ghz`, `dressed_index(label)` over the whole spectrum,
-  which raises where no state matches, and `bare_label(index)`, `None` where a state has
+  each subsystem's `bare_energies_ghz`, `dressed_index(label)`,
+  which raises where none of those states matches, and `bare_label(index)`, `None` where a state has
   no label.
 - For dynamics: `times_ns`, `states` at every saved time, and `expectations`.
 

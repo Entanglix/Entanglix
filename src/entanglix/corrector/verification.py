@@ -29,6 +29,7 @@ from entanglix.corrector.dynamics import (
 from entanglix.corrector.reference import prepare_refinement
 from entanglix.evolution import expectation, normalize_input
 from entanglix.installation import environment_lease
+from entanglix.models import eigensystem
 from entanglix.protocols.plans import Refinement
 from entanglix.quantities import metrics_of, reported_values
 from entanglix.runner import (
@@ -147,7 +148,7 @@ def spectral_refinement(loaded, arrays, policy):
         refined = prepare_refinement(loaded, Path(directory), policy)
         # Compare excitation energies only; dressed-state labels and quantities are outside
         # this check.
-        energies = refined.system.hamiltonian_ghz.eigenenergies()[: loaded.definition.levels]
+        energies, *_ = eigensystem(refined.system, loaded.definition.levels, states=False)
     stored = arrays["energies_ghz"]
     if stored.shape != energies.shape or not np.isfinite(stored).all():
         raise ValueError("stored spectrum does not match the declared reported levels")

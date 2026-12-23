@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
+from entanglix.models import eigensystem
 from entanglix.protocols.plans import load_plan
 from entanglix.quantities import (
     PythonQuantity,
@@ -31,12 +32,11 @@ def compute(loaded, store=None):
             energies = data.energies_ghz
             details.update(method=data.method, basis=named_basis(system))
         else:
-            energies = system.hamiltonian_ghz.eigenenergies()
-            details["method"] = "eigenenergies"
+            energies, _, details["method"] = eigensystem(system, definition.levels, states=False)
         if store != "quantities":
-            arrays["energies_ghz"] = energies[: definition.levels]
+            arrays["energies_ghz"] = energies
         if store == "eigenvectors":
-            arrays["eigenvectors"] = data.vectors[:, : definition.levels]
+            arrays["eigenvectors"] = data.vectors
             if len(data.bare_energies_ghz) > 1:
                 arrays["bare_energies_ghz"] = functools.reduce(np.add.outer, data.bare_energies_ghz)
     else:
