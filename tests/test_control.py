@@ -502,7 +502,7 @@ def test_composite_local_factors_and_leaf_inputs_are_retained(control_files, tmp
     )
     assert all(len(term.factors) == 2 for term in loaded.system.hamiltonian_terms)
     # The rotating-frame model has another Hamiltonian, so its states have no bare labels.
-    assert loaded.system.product_basis is None
+    assert loaded.system.bare_energies_ghz == ()
 
 
 @pytest.mark.parametrize(

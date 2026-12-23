@@ -38,7 +38,7 @@ MODELS = ("readout", "qubit-resonator", "three-subsystem", "two-mode-circuit")
 PAIRS = {
     "readout": ("q", "r"),
     "qubit-resonator": ("q", "r"),
-    "two-mode-circuit": ("group0", "group1"),
+    "two-mode-circuit": ("theta1", "theta2"),
 }
 
 
@@ -74,7 +74,7 @@ def scqubits_space(name):
         scq.Oscillator(E_osc=energies[1] - energies[0], truncated_dim=len(energies))
         if system.provenance["subsystems"][subsystem].get("constructor") == "oscillator"
         else Declared(energies)
-        for subsystem, energies in zip(system.subsystem_ids, system.product_basis.energies_ghz)
+        for subsystem, energies in zip(system.subsystem_ids, system.bare_energies_ghz)
     ]
     space = scq.HilbertSpace(members)
     couplings = system.hamiltonian_terms[len(members) :]
@@ -114,6 +114,8 @@ def test_labels_follow_the_scqubits_energy_ordering(name):
         ("readout", [1, 0]),
         ("three-subsystem", None),
         ("three-subsystem", [2, 0, 1]),
+        ("two-mode-circuit", None),
+        ("two-mode-circuit", [1, 0]),
     ],
 )
 def test_lx_labels_are_those_of_the_scqubits_branch_analysis(name, order):
@@ -132,7 +134,7 @@ def test_lx_labels_are_those_of_the_scqubits_branch_analysis(name, order):
 
 @pytest.mark.parametrize(
     ("name", "method"),
-    [*((name, "DE") for name in PAIRS), ("readout", "LX"), ("qubit-resonator", "LX")],
+    [*((name, "DE") for name in PAIRS), *((name, "LX") for name in PAIRS)],
 )
 def test_quantities_are_the_labelled_energies_of_the_scqubits_lookup(name, method):
     first, second = PAIRS[name]
@@ -140,9 +142,9 @@ def test_quantities_are_the_labelled_energies_of_the_scqubits_lookup(name, metho
     shift = DispersiveShift(kind="dispersive_shift", qubit=first, resonator=second)
     self_kerr = SelfKerr(kind="self_kerr", subsystem=first)
     lamb = LambShift(kind="lamb_shift", subsystem=first)
-    levels, labels = (30, Labels(method="LX")) if method == "LX" else (6, None)
-    spectrum = spectrum_of(name, levels, labels)
     space = scqubits_space(name)
+    levels, labels = (space.dimension, Labels(method="LX")) if method == "LX" else (6, None)
+    spectrum = spectrum_of(name, levels, labels)
     space.generate_lookup(ordering=method)
     energies = space["evals"][0]
     dressed = np.asarray(space["dressed_indices"][0]).reshape(space.subsystem_dims)
@@ -185,7 +187,7 @@ def test_uncoupled_subsystems_have_no_shifts_and_their_own_bare_energies(tmp_pat
     for definition in definitions.values():
         value, overlap = value_of(definition, spectrum)
         assert abs(value) < 1e-12 and overlap == pytest.approx(1)
-    energies = system.product_basis.energies_ghz
+    energies = system.bare_energies_ghz
     np.testing.assert_allclose(
         np.diag(system.hamiltonian_ghz.full()).real, np.add.outer(*energies).ravel(), atol=1e-12
     )
@@ -200,7 +202,7 @@ def test_a_circuit_updated_in_place_has_a_fresh_circuits_labels():
     content = tomli_w.dumps(document).encode()
     definitions = {
         "labels": DressedLabels(kind="dressed_labels"),
-        "lamb": LambShift(kind="lamb_shift", subsystem="group0"),
+        "lamb": LambShift(kind="lamb_shift", subsystem="theta1"),
     }
     loader = SystemLoader({"EJ"})
     for value in (4.0, 6.5, 5.0, 4.0):
@@ -208,7 +210,7 @@ def test_a_circuit_updated_in_place_has_a_fresh_circuits_labels():
             loader.load(path, content=content, parameters={"EJ": value}),
             load_system(path, content=content, parameters={"EJ": value}),
         ]
-        assert [item.product_basis.factors for item in systems] == [("group0", "group1")] * 2
+        assert [item.subsystem_ids for item in systems] == [("theta1", "theta2")] * 2
         updated, fresh = (
             evaluate(definitions, solve_spectrum(system, 5), {}) for system in systems
         )
@@ -316,7 +318,7 @@ def test_submission_refuses_labels_the_run_cannot_have(tmp_path, levels, labels,
     ("name", "message"),
     [
         ("fluxonium", "only a composite or a hierarchical circuit"),
-        ("two-mode-circuit", "LX needs every product state"),
+        ("two-mode-circuit", "LX needs every state; set levels = 100"),
     ],
 )
 def test_labels_refused_by_the_model(name, message):
@@ -885,18 +887,16 @@ def test_a_function_cannot_reach_the_model_a_later_point_reuses():
         "levels",
         "energies_ghz",
         "vectors",
-        "overlaps",
-        "factors",
         "bare_energies_ghz",
         "labels",
         "method",
     }
-    arrays = [data.energies_ghz, data.vectors, data.overlaps, data.labels]
+    arrays = [data.energies_ghz, data.vectors, data.labels]
     arrays += [*data.operators.values(), *data.bare_energies_ghz]
     assert not any(array.flags.writeable for array in arrays)
     content = b"""
 def f(point):
-    for name in ("operator_terms", "hamiltonian_terms", "system", "product_basis"):
+    for name in ("operator_terms", "hamiltonian_terms", "system"):
         assert not hasattr(point, name)
     for array in [*point.operators.values(), *point.bare_energies_ghz]:
         try:
@@ -919,9 +919,7 @@ def f(point):
     np.testing.assert_allclose(
         later.hamiltonian_ghz.full(), fresh.hamiltonian_ghz.full(), atol=1e-10
     )
-    for first, second in zip(
-        later.product_basis.energies_ghz, fresh.product_basis.energies_ghz, strict=True
-    ):
+    for first, second in zip(later.bare_energies_ghz, fresh.bare_energies_ghz, strict=True):
         np.testing.assert_allclose(first, second, atol=1e-10)
 
 

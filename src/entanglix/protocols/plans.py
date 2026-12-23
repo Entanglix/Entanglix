@@ -27,7 +27,10 @@ from entanglix.quantities import (
 
 
 class Refinement(StrictModel):
-    retained_levels_step: int = Field(strict=True, gt=0)
+    # Either this or, for a hierarchical circuit, one step per group.
+    retained_levels_step: int | None = Field(
+        default=None, strict=True, gt=0, exclude_if=lambda step: step is None
+    )
     cutoff_steps: dict[str, Annotated[int, Field(strict=True, gt=0)]] = Field(default_factory=dict)
     # Omitted when empty.
     hierarchy_levels_steps: list[Annotated[int, Field(strict=True, gt=0)]] = Field(

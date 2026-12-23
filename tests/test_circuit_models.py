@@ -164,6 +164,16 @@ def test_fluxonium_harmonic_cutoff_refines_independently_of_retained_levels(tmp_
     assert larger.dimensions == (8,) and original.dimensions == (6,)
 
 
+def _lowest(model, count=6):
+    """The lowest energies and states of a hierarchical circuit, solved from its groups."""
+    energies, vectors = np.linalg.eigh(model.hamiltonian_ghz.full())
+    return energies[:count], vectors[:, :count]
+
+
+def _in_states(model, name, vectors):
+    return vectors.conj().T @ model.operators[name].full() @ vectors
+
+
 def test_two_mode_component_circuit_and_node_charge_reference(tmp_path):
     source = _variant(
         tmp_path,
@@ -190,12 +200,13 @@ def test_two_mode_component_circuit_and_node_charge_reference(tmp_path):
     circuit.ng1 = -0.2
     circuit.ng2 = 0.1
     energies, vectors = circuit.eigensys(evals_count=6)
-    np.testing.assert_allclose(np.diag(model.hamiltonian_ghz.full()), energies, rtol=0, atol=1e-8)
+    ours, states = _lowest(model)
+    np.testing.assert_allclose(ours, energies, rtol=0, atol=1e-8)
     for node, offset in ((1, 0.2), (2, -0.1)):
         expected = vectors.conj().T @ getattr(circuit, f"n{node}_operator")() @ vectors
         expected -= offset * np.eye(6)
         np.testing.assert_allclose(
-            np.diag(model.operators[f"node{node}.charge"].full()),
+            np.diag(_in_states(model, f"node{node}.charge", states)),
             np.diag(expected),
             rtol=0,
             atol=1e-8,
@@ -216,8 +227,8 @@ def test_two_mode_cutoff_refinement(tmp_path):
                 f"theta1 = {cutoff}, theta2 = {cutoff}",
             )
         )
-        energies = np.diag(model.hamiltonian_ghz.full()).real
-        values.append(energies[:4] - energies[0])
+        energies, _ = _lowest(model, 4)
+        values.append(energies - energies[0])
     assert np.max(np.abs(values[0] - values[1])) > 1e-5
     assert np.max(np.abs(values[1] - values[2])) <= 1e-5
 
@@ -261,20 +272,30 @@ def test_nontrivial_unimodular_transform_maps_node_charges(tmp_path):
     np.testing.assert_allclose(model.provenance["coordinate_offsets"], [0.1, 0.2])
     circuit = _two_mode_reference([[1, 1], [1, 0]], 15, (-0.1, -0.2))
     energies, vectors = circuit.eigensys(evals_count=6)
-    np.testing.assert_allclose(np.diag(model.hamiltonian_ghz.full()), energies, rtol=0, atol=1e-8)
+    ours, states = _lowest(model)
+    np.testing.assert_allclose(ours, energies, rtol=0, atol=1e-8)
     q1 = circuit.n2_operator() - 0.2 * np.eye(961)
     q2 = circuit.n1_operator() - circuit.n2_operator() + 0.1 * np.eye(961)
     for name, raw in (("node1.charge", q1), ("node2.charge", q2)):
         expected = vectors.conj().T @ raw @ vectors
         np.testing.assert_allclose(
-            np.diag(model.operators[name].full()), np.diag(expected), rtol=0, atol=1e-8
+            np.diag(_in_states(model, name, states)), np.diag(expected), rtol=0, atol=1e-8
         )
+    # Node 2's charge involves both groups, one term each; node 1's only the second.
+    factors = {
+        name: [[factor is not None for factor in term.factors] for term in terms]
+        for name, terms in model.operator_terms.items()
+    }
+    assert factors == {
+        "node1.charge": [[False, True]],
+        "node2.charge": [[True, False], [False, True]],
+    }
 
 
 def test_group_levels_converge_more_slowly_under_a_shear(tmp_path):
     def error(model, transformation, offsets):
         energies = _two_mode_reference(transformation, 10, offsets).eigenvals(evals_count=6)
-        return np.max(np.abs(np.diag(model.hamiltonian_ghz.full()).real - energies))
+        return np.max(np.abs(_lowest(model)[0] - energies))
 
     identity = load_system(ROOT / "two-mode-circuit/system.toml")
     assert error(identity, [[1, 0], [0, 1]], (0.0, 0.0)) < 1e-9
@@ -332,7 +353,6 @@ unit = "Phi0"
 cutoffs = { theta1 = 8, theta2 = 8 }
 hierarchy = [[1], [2]]
 hierarchy_levels = [12, 12]
-retained_levels = 6
 """
     )
     model = load_system(source)
@@ -351,11 +371,12 @@ retained_levels = 6
     energies, vectors = circuit.eigensys(evals_count=6)
     # The bias moves these levels by about 3 GHz; the hierarchy keeps it.
     assert np.max(np.abs(energies - unbiased)) > 1
-    np.testing.assert_allclose(np.diag(model.hamiltonian_ghz.full()), energies, rtol=0, atol=1e-8)
+    ours, states = _lowest(model)
+    np.testing.assert_allclose(ours, energies, rtol=0, atol=1e-8)
     for node, offset in ((1, 0.1), (2, 0.0)):
         expected = vectors.conj().T @ getattr(circuit, f"n{node}_operator")() @ vectors
         np.testing.assert_allclose(
-            np.diag(model.operators[f"node{node}.charge"].full()),
+            np.diag(_in_states(model, f"node{node}.charge", states)),
             np.diag(expected) - offset,
             rtol=0,
             atol=1e-8,
@@ -396,11 +417,11 @@ def test_group_of_two_coordinates_matches_native_diagonalization(tmp_path):
             "cutoffs": {"theta1": 4, "theta2": 4, "theta3": 5},
             "hierarchy": [[2, 1], [3]],
             "hierarchy_levels": [60, 9],
-            "retained_levels": 6,
         },
     }
     (tmp_path / "system.toml").write_text(tomli_w.dumps(document))
     model = load_system(tmp_path / "system.toml")
+    assert model.subsystem_ids == ("theta2_theta1", "theta3") and model.dimensions == (60, 9)
     circuit = scq.Circuit.from_yaml_string(
         "branches:\n- [JJ, 0, 1, 10, 1]\n- [JJ, 0, 2, 12, 1.1]\n- [JJ, 0, 3, 15, 0.9]\n"
         "- [C, 1, 2, 2]\n- [C, 2, 3, 8]\n",
@@ -410,13 +431,14 @@ def test_group_of_two_coordinates_matches_native_diagonalization(tmp_path):
     circuit.cutoff_n_1, circuit.cutoff_n_2, circuit.cutoff_n_3 = 4, 4, 5
     circuit.ng1, circuit.ng2, circuit.ng3 = -0.1, 0.2, -0.15
     energies, vectors = circuit.eigensys(evals_count=6)
-    np.testing.assert_allclose(np.diag(model.hamiltonian_ghz.full()), energies, rtol=0, atol=1e-8)
+    ours, states = _lowest(model)
+    np.testing.assert_allclose(ours, energies, rtol=0, atol=1e-8)
     # The levels are nondegenerate, so magnitudes do not depend on eigenvector phases.
     for node, offset in offsets.items():
         raw = getattr(circuit, f"n{node}_operator")()
         expected = vectors.conj().T @ raw @ vectors - offset * np.eye(6)
         np.testing.assert_allclose(
-            np.abs(model.operators[f"node{node}.charge"].full()),
+            np.abs(_in_states(model, f"node{node}.charge", states)),
             np.abs(expected),
             rtol=0,
             atol=1e-8,
@@ -426,7 +448,7 @@ def test_group_of_two_coordinates_matches_native_diagonalization(tmp_path):
 def test_hierarchical_circuit_labels_each_group_eigenstate():
     path = ROOT / "two-mode-circuit/system.toml"
     spectrum = solve_spectrum(load_system(path), 6)
-    assert spectrum.bare_dimensions == (10, 10)
+    assert spectrum.subsystem_ids == ("theta1", "theta2") and spectrum.dimensions == (10, 10)
     assert [spectrum.bare_label(index) for index in range(3)] == [(0, 0), (1, 0), (0, 1)]
     # Its scqubits circuit carries the file's transformation, bias and parameters.
     circuit = load_circuit(path)
@@ -442,8 +464,9 @@ def test_multinode_circuits_require_a_hierarchy(tmp_path, capsys):
     assert "multi-node circuits require truncation.hierarchy" in captured.err
     assert "partition to adopt: hierarchy = [[1], [2]]" in captured.err
     assert main(["validate", str(ROOT / "two-mode-circuit/system.toml")]) == 0
-    assert "circuit hierarchy: [[1], [2]], keeping [10, 10] eigenstates per group" in (
-        capsys.readouterr().out
+    assert (
+        "circuit hierarchy: [[1], [2]], keeping [10, 10] eigenstates of subsystems theta1, theta2"
+        in (capsys.readouterr().out)
     )
 
 
@@ -462,7 +485,7 @@ def test_multinode_circuits_require_a_hierarchy(tmp_path, capsys):
         ),
         ("hierarchy_levels = [10, 10]\n", "", "declared together"),
         ("hierarchy_levels = [10, 10]", "hierarchy_levels = [20, 10]", "exceeds 19, the most kept"),
-        ("retained_levels = 6", "retained_levels = 99", "exceeds 98, the most kept"),
+        ("[10, 10]", "[10, 10]\nretained_levels = 6", "omit retained_levels"),
     ],
 )
 def test_hierarchy_refusals(tmp_path, old, new, message):
@@ -470,24 +493,16 @@ def test_hierarchy_refusals(tmp_path, old, new, message):
         load_system(_variant(tmp_path, "two-mode-circuit", old, new))
 
 
-def test_eigensolver_keeps_two_fewer_states_than_the_groups_product(tmp_path):
-    source = _variant(tmp_path, "two-mode-circuit", "[10, 10]", "[3, 3]")
-    assert load_system(source).dimensions == (6,)
-    source.write_text(source.read_text().replace("retained_levels = 6", "retained_levels = 7"))
-    assert load_system(source).dimensions == (7,)
-    source.write_text(source.read_text().replace("retained_levels = 7", "retained_levels = 8"))
-    with pytest.raises(SpecError, match="retained_levels = 8 exceeds 7"):
-        load_system(source)
-
-
-def test_single_coordinate_circuit_takes_no_hierarchy(tmp_path):
-    source = _variant(
-        tmp_path,
-        "lc-circuit",
-        "retained_levels = 6",
-        "retained_levels = 6\nhierarchy = [[1]]\nhierarchy_levels = [6]",
-    )
-    with pytest.raises(SpecError, match="single-coordinate circuit takes no truncation.hierarchy"):
+@pytest.mark.parametrize(
+    ("truncation", "message"),
+    [
+        ("hierarchy = [[1]]\nhierarchy_levels = [6]", "takes no truncation.hierarchy"),
+        ("", "requires truncation.retained_levels"),
+    ],
+)
+def test_single_coordinate_circuit_keeps_its_own_levels(tmp_path, truncation, message):
+    source = _variant(tmp_path, "lc-circuit", "retained_levels = 6", truncation)
+    with pytest.raises(SpecError, match=f"single-coordinate circuit {message}"):
         load_system(source)
 
 
@@ -540,7 +555,7 @@ def _two_node_circuit(
         )
     parts.append(
         f"[truncation]\ncutoffs = {cutoffs}\nhierarchy = [[1], [2]]\n"
-        f"hierarchy_levels = {levels}\nretained_levels = 6\n{tail}"
+        f"hierarchy_levels = {levels}\n{tail}"
     )
     path.write_text("\n".join(parts))
     return path
@@ -619,12 +634,111 @@ def test_coupled_fluxonium_netlist_matches_the_composite_workaround(tmp_path):
         )
 
 
+COUPLED = {
+    # A transformation that puts half-angles in each junction.
+    "junction coupler": (
+        [
+            *FLUXONIUM_PAIR[:4],
+            ("bridge", "JJ", [1, 2], {"josephson_energy": 1.5, "charging_energy": 9.0}),
+        ],
+        {"junction_1": 0.2, "junction_2": 0.1, "bridge": 0.15},
+        {
+            "transformation": "[[0.5, 0.5], [0.5, -0.5]]",
+            "cutoffs": "{ theta1 = 30, theta2 = 30 }",
+            "levels": "[8, 8]",
+        },
+    ),
+    # Node 2 has no junction of its own.
+    "bare node": (
+        [
+            ("junction", "JJ", [0, 1], {"josephson_energy": 15.0, "charging_energy": 2.0}),
+            ("shunt_1", "C", [0, 1], {"charging_energy": 0.3}),
+            ("shunt_2", "C", [0, 2], {"charging_energy": 0.27}),
+            ("bridge", "JJ", [1, 2], {"josephson_energy": 3.0, "charging_energy": 9.0}),
+        ],
+        {},
+        {
+            "transformation": "[[1, 0], [0, 1]]",
+            "cutoffs": "{ theta1 = 8, theta2 = 8 }",
+            "levels": "[8, 8]",
+            "offsets": '{ "1" = 0.1, "2" = -0.2 }',
+        },
+    ),
+}
+
+
+@pytest.mark.parametrize("name", COUPLED)
+def test_junctions_between_groups_match_the_hamiltonian_scqubits_assembles(tmp_path, name):
+    branches, fluxes, settings = COUPLED[name]
+    source = _two_node_circuit(tmp_path / "system.toml", branches, fluxes, **settings)
+    model = load_system(source)
+    for term in model.hamiltonian_terms:
+        assert len(term.factors) == 2
+    np.testing.assert_allclose(
+        _lowest(model)[0], load_circuit(source).eigenvals(evals_count=6), rtol=0, atol=1e-9
+    )
+
+
+def test_a_junction_reaches_each_coordinate_of_a_harmonic_group(tmp_path):
+    """Resonators on nodes 2 and 3 as one group or two give the same circuit."""
+    import tomli_w
+
+    def value(number):
+        return {"value": number, "unit": "GHz"}
+
+    branches = [
+        {"id": "j1", "kind": "JJ", "nodes": [0, 1], "josephson_energy": value(4.0)},
+        {"id": "bridge", "kind": "JJ", "nodes": [1, 2], "josephson_energy": value(1.5)},
+        {"id": "l1", "kind": "L", "nodes": [0, 1], "inductive_energy": value(1.0)},
+        {"id": "l2", "kind": "L", "nodes": [0, 2], "inductive_energy": value(0.9)},
+        {"id": "l3", "kind": "L", "nodes": [0, 3], "inductive_energy": value(0.8)},
+        {"id": "l23", "kind": "L", "nodes": [2, 3], "inductive_energy": value(0.5)},
+        {"id": "c1", "kind": "C", "nodes": [0, 1], "charging_energy": value(1.2)},
+        {"id": "c2", "kind": "C", "nodes": [0, 2], "charging_energy": value(1.1)},
+        {"id": "c3", "kind": "C", "nodes": [0, 3], "charging_energy": value(1.0)},
+    ]
+    for junction in branches[:2]:
+        junction["charging_energy"] = value(10.0)
+
+    def energies(hierarchy, levels, cutoff):
+        document = {
+            "format_version": "0.2.0",
+            "id": "harmonic_group",
+            "units": {"energy": "GHz", "time": "ns"},
+            "model": {
+                "kind": "circuit",
+                "nodes": [0, 1, 2, 3],
+                "ground": 0,
+                "transformation": np.eye(3, dtype=int).tolist(),
+                "offset_charges": {},
+                "branches": branches,
+                "external_fluxes": [
+                    {"branch": "j1", "value": 0.2, "unit": "Phi0"},
+                    {"branch": "bridge", "value": 0.2, "unit": "Phi0"},
+                    {"branch": "l23", "value": 0.0, "unit": "Phi0"},
+                ],
+            },
+            "truncation": {
+                "cutoffs": {"theta1": 30, "theta2": cutoff, "theta3": cutoff},
+                "hierarchy": hierarchy,
+                "hierarchy_levels": levels,
+            },
+        }
+        (tmp_path / "system.toml").write_text(tomli_w.dumps(document))
+        found, _ = _lowest(load_system(tmp_path / "system.toml"), 4)
+        return found[1:] - found[0]
+
+    together = energies([[1], [2, 3]], [10, 20], 40)
+    apart = energies([[1], [2], [3]], [10, 8, 8], 40)
+    np.testing.assert_allclose(together, apart, rtol=0, atol=5e-3)
+
+
 def test_each_extended_coordinate_bounds_its_group_levels():
     coordinates = {"theta1": "extended", "theta2": "extended", "theta3": "periodic"}
     cutoffs = {"theta1": 30, "theta2": 20, "theta3": 5}
-    assert hierarchy_problem(coordinates, cutoffs, [[1, 2], [3]], [10, 5], 6) == ""
+    assert hierarchy_problem(coordinates, cutoffs, [[1, 2], [3]], [10, 5]) == ""
     assert "theta2 = 20 gives at most 10 usable levels to group [1, 2]" in hierarchy_problem(
-        coordinates, cutoffs, [[1, 2], [3]], [11, 5], 6
+        coordinates, cutoffs, [[1, 2], [3]], [11, 5]
     )
 
 
@@ -663,8 +777,10 @@ def test_mixed_circuit_is_unchanged_by_a_valid_transformation(tmp_path, capsys):
     sheared = load_system(_mixed(tmp_path, *SHEARED))
 
     def observables(model):
-        energies = np.diag(model.hamiltonian_ghz.full()).real
-        elements = (model.operators[name][0, 1:5] for name in ("node1.phase", "node1.charge"))
+        energies, states = _lowest(model)
+        elements = (
+            _in_states(model, name, states)[0, 1:5] for name in ("node1.phase", "node1.charge")
+        )
         return [energies[1:5] - energies[0], *map(np.abs, elements)]
 
     # M maps the phase and M⁻ᵀ the charge. The shear mixes the groups' coordinates, so they keep

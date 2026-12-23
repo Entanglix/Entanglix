@@ -657,9 +657,17 @@
           "type": "object"
         },
         "retained_levels": {
-          "exclusiveMinimum": 0,
-          "title": "Retained Levels",
-          "type": "integer"
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retained Levels"
         },
         "hierarchy": {
           "anyOf": [
@@ -696,8 +704,7 @@
         }
       },
       "required": [
-        "cutoffs",
-        "retained_levels"
+        "cutoffs"
       ],
       "title": "Truncation",
       "type": "object"

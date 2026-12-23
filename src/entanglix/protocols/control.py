@@ -397,8 +397,7 @@ def _resolve(spec: ControlSpec, system: ConstructedSystem) -> tuple[ControlSpec,
         if bases.get(name) != "isolated_eigenstates":
             raise ValueError(f"frame.transitions.{name}: named levels need isolated eigenstates")
         index = ids.index(name)
-        # Local Hamiltonians precede interactions, in subsystem order.
-        energies = np.diag(system.hamiltonian_terms[index].factors[index]).real
+        energies = system.bare_energies_ghz[index]
         if max(lower, upper) >= len(energies):
             raise ValueError(f"frame.transitions.{name}: {len(energies)} levels are retained")
         frequency = float(energies[upper] - energies[lower])
@@ -583,7 +582,7 @@ def load_control(
         hamiltonian_terms=prepared.hamiltonian,
         drive_terms=prepared.drives,
         provenance={**closed.provenance, "control": prepared.diagnostics},
-        product_basis=None,
+        bare_energies_ghz=(),
     )
     goal = spec.goal.model_dump(exclude_none=True)
     if spec.goal.matrix is not None:

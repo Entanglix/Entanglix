@@ -43,7 +43,8 @@ def _print_circuit_diagnostics(provenance: dict[str, object], label: str) -> Non
         if "hierarchy" in provenance:
             print(
                 f"{label} hierarchy: {provenance['hierarchy']}, keeping "
-                f"{provenance['hierarchy_levels']} eigenstates per group"
+                f"{provenance['hierarchy_levels']} eigenstates of subsystems "
+                f"{', '.join(provenance['subsystem_bases'])}"
             )
         print(f"{label} node offset charges: {provenance['node_offsets']}")
         print(f"{label} derived coordinate offset charges: {provenance['coordinate_offsets']}")

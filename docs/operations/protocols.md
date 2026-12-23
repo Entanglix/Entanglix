@@ -70,10 +70,10 @@ those lowest energies are reported.
 Optional `[refinement.<subsystem>]` declares `retained_levels_step` and applicable
 `cutoff_steps`. Steps must be positive integers. Checks currently require every
 truncated subsystem to be covered, at least one added retained level and two cutoff
-units. A hierarchical circuit also declares `hierarchy_levels_steps`, one step per
-group in hierarchy order, each at least the retained-level minimum, and the refined
-group and retained levels must stay within the eigensolver's limits at the refined
-cutoffs. Only `retained_levels_step` changes the subsystem's exported dimension.
+units. A hierarchical circuit declares `hierarchy_levels_steps` instead of
+`retained_levels_step`: one step per group in hierarchy order, each at least the
+retained-level minimum. The refined group levels must stay within the eigensolver's
+limits at the refined cutoffs. In a composite, the table names the circuit's own ID.
 A missing or below-policy declaration does not block computation: the launch
 lists the affected checks as unavailable, with the reason. Explicit finite matrices
 have no truncation refinement. When a rotating frame declares `excitation_numbers` for
@@ -104,9 +104,9 @@ other subsystems in their ground states:
 | `lamb_shift` | `subsystem` | The dressed 0–1 transition minus the bare one |
 | `dressed_labels` | | No energy: the bare label of each of the `levels` lowest states, `-1` where a state has none |
 
-The energies are those of dressed states named by bare product states: a composite's
-subsystems, or a hierarchical circuit's groups `group0`, `group1`, … in hierarchy order.
-Any other model has no such states, so these kinds are refused at submission.
+The energies are those of dressed states named by bare product states of the model's
+subsystems, a hierarchical circuit's groups such as `theta1` included. A model with one
+subsystem has no such states, so these kinds are refused at submission.
 `result.toml` names the basis. By default a bare and a dressed state match when their
 squared overlap exceeds 0.5, so each has at most one match (`DE`). The smallest squared
 overlap behind each value is stored with it. A state these kinds use must be among the
@@ -123,9 +123,8 @@ order = ["fluxonium_a", "transmon_b", "readout"]
 
 `"LX"` climbs each subsystem's excitation ladder from the dressed ground state and gives
 every state a label, whatever its overlap. `order` names every subsystem once, the last
-climbed first; without it, the system file's order. `"LX"` needs every state, so a
-composite's `levels` must equal its dimension, and it is refused for a hierarchical
-circuit, which keeps fewer.
+climbed first; without it, the system file's order. `"LX"` needs every state, so
+`levels` must equal the model's dimension.
 
 A Python quantity names a file beside the spec and a function at its top level. This one
 is a dressed matrix element, in a spectrum:
@@ -156,8 +155,8 @@ anything is dropped, and stores only what it returns: a finite number, or an arr
 - Always: `parameters` by name (`q.EJ` for one in a referenced file), `operators` by name
   in the model's basis, `dimensions` and `subsystem_ids`.
 - For a spectrum: `levels`, every one of the model's `energies_ghz`, `vectors` in columns
-  in the model's basis, `overlaps` (the same columns in the bare product basis, or `None`),
-  `bare_energies_ghz` for each factor, `dressed_index(label)` over the whole spectrum,
+  in the model's basis, which is the bare product basis when there are several subsystems,
+  each subsystem's `bare_energies_ghz`, `dressed_index(label)` over the whole spectrum,
   which raises where no state matches, and `bare_label(index)`, `None` where a state has
   no label.
 - For dynamics: `times_ns`, `states` at every saved time, and `expectations`.

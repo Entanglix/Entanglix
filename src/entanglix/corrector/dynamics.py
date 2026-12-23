@@ -8,7 +8,13 @@ from pathlib import Path
 
 import numpy as np
 
-from entanglix.corrector import CHECK_DEFINITIONS, load_policy, relevant_checks, validate_refinement
+from entanglix.corrector import (
+    CHECK_DEFINITIONS,
+    added_levels,
+    load_policy,
+    relevant_checks,
+    validate_refinement,
+)
 from entanglix.corrector.checks import (
     STORED_STATES,
     check,
@@ -38,8 +44,9 @@ def refinement_reason(loaded, policy):
     except ValueError as exc:
         return str(exc)
     frame = loaded.definition.evolution.frame if loaded.definition.evolution else None
+    added = added_levels(loaded.system, loaded.definition.refinement)
     for name, numbers in (frame.excitation_numbers if frame else {}).items():
-        if name in loaded.definition.refinement and numbers != list(range(len(numbers))):
+        if name in added and numbers != list(range(len(numbers))):
             return (
                 "refinement extends only the canonical frame excitation numbers 0, 1, ...; "
                 f"{name} declares {numbers}"
@@ -48,13 +55,9 @@ def refinement_reason(loaded, policy):
 
 
 def refined_dimensions(loaded):
+    added = added_levels(loaded.system, loaded.definition.refinement)
     return [
-        count
-        + (
-            loaded.definition.refinement[name].retained_levels_step
-            if name in loaded.definition.refinement
-            else 0
-        )
+        count + added.get(name, 0)
         for name, count in zip(loaded.system.subsystem_ids, loaded.system.dimensions)
     ]
 

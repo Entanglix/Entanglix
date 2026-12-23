@@ -48,4 +48,3 @@ capacitance = { value = 2.0, unit = "fF" }
 cutoffs = { theta1 = 10, theta2 = 10 }
 hierarchy = [[1], [2]]
 hierarchy_levels = [10, 10]
-retained_levels = 6

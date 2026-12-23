@@ -10,8 +10,10 @@ import scqubits as scq
 from scipy.constants import e, h
 
 from entanglix.engines import EvolutionInputError, evolve_cpu
+from entanglix.engines.frames import prepare_dynamics
+from entanglix.evolution import EvolutionInput, RotatingFrame
 from entanglix.models import SpecError, TensorTerm, full_matrix, load_system
-from entanglix.quantities import Labels, solve_spectrum
+from entanglix.quantities import Labels, Population, observable_operator, solve_spectrum
 
 ROOT = Path(__file__).resolve().parents[1]
 QUBIT_RESONATOR = ROOT / "examples/qubit-resonator/system.toml"
@@ -341,19 +343,24 @@ factors = ["c.node2.charge", "c.node2.charge"]
     lower = leaf.operators["lower"].full()
     product = lower @ leaf.operators["x"].full()
     # Products on one leaf multiply its retained-basis operators, in authored order.
-    square = circuit.operators["node2.charge"].full() @ circuit.operators["node2.charge"].full()
+    charges = [circuit.operator_terms[f"node{node + 1}.charge"][0].factors[node] for node in (0, 1)]
+    first, second, coupling = circuit.hamiltonian_terms
     expected = [
-        (1, (circuit.hamiltonian_ghz.full(), None, None)),
-        (1, (None, declared, None)),
-        (1, (None, None, declared)),
-        (0.03, (circuit.operators["node1.charge"].full(), x, None)),
-        (0.02, (None, product, lower)),
-        (0.02, (None, product.conj().T, lower.T)),
-        (0.01, (square, None, None)),
+        (1, (first.factors[0], None, None, None)),
+        (1, (None, second.factors[1], None, None)),
+        (1, (None, None, declared, None)),
+        (1, (None, None, None, declared)),
+        (coupling.coefficient_ghz, (*coupling.factors, None, None)),
+        (0.03, (charges[0], None, x, None)),
+        (0.02, (None, None, product, lower)),
+        (0.02, (None, None, product.conj().T, lower.T)),
+        (0.01, (None, charges[1] @ charges[1], None, None)),
     ]
-    assert model.dimensions == (6, 3, 3)
+    # The circuit joins as its groups.
+    assert model.subsystem_ids == ("c.theta1", "c.theta2", "e1", "e2")
+    assert model.dimensions == (10, 10, 3, 3)
     assert len(model.hamiltonian_terms) == len(expected)
-    reference = np.zeros((54, 54), dtype=complex)
+    reference = np.zeros((900, 900), dtype=complex)
     for term, (coefficient, factors) in zip(model.hamiltonian_terms, expected, strict=True):
         assert term.coefficient_ghz == coefficient
         for factor, value in zip(term.factors, factors, strict=True):
@@ -362,8 +369,15 @@ factors = ["c.node2.charge", "c.node2.charge"]
                 np.testing.assert_allclose(factor, value, rtol=0, atol=1e-13)
         reference += coefficient * tensor(factors, model.dimensions)
     # The explicit leaf keeps its declared basis, order and off-diagonal part.
-    np.testing.assert_array_equal(model.hamiltonian_terms[1].factors[1], declared)
+    np.testing.assert_array_equal(model.hamiltonian_terms[2].factors[2], declared)
     np.testing.assert_allclose(model.hamiltonian_ghz.full(), reference, rtol=0, atol=1e-12)
+    # Frames and populations name a group as they name a subsystem.
+    ground = np.eye(900)[0]
+    frame = RotatingFrame({"c.theta1": 5.0}, True)
+    prepared = prepare_dynamics(model, EvolutionInput(ground, np.linspace(0, 1, 3), frame=frame))
+    assert prepared.diagnostics["frame"]["excitation_numbers"]["c.theta1"] == list(range(10))
+    population = Population(kind="population", subsystem="c.theta2", level=0)
+    assert observable_operator(model, population)[0, 0] == 1
 
 
 def test_labels_follow_an_explicit_leaf_in_declared_order(tmp_path):

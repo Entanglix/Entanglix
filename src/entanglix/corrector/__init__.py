@@ -64,8 +64,6 @@ def validate_refinement(plan, document: dict, root: Path, policy: Policy, system
         if "cutoff" in leaf["model"]:
             cutoffs.add("cutoff")
         step = plan.refinement[name]
-        if step.retained_levels_step < minimum["min_retained_levels_step"]:
-            raise ValueError(f"refinement.{name}: retained-level step below policy minimum")
         if step.cutoff_steps.keys() != cutoffs or any(
             value < minimum["min_cutoff_step"] for value in step.cutoff_steps.values()
         ):
@@ -74,15 +72,21 @@ def validate_refinement(plan, document: dict, root: Path, policy: Policy, system
             )
         truncation = leaf.get("truncation", {})
         groups = truncation.get("hierarchy")
+        steps = step.hierarchy_levels_steps
         if groups is None:
-            if step.hierarchy_levels_steps:
+            if steps:
                 raise ValueError(
                     f"refinement.{name}: hierarchy_levels_steps apply only to a hierarchical circuit"
                 )
+            if (step.retained_levels_step or 0) < minimum["min_retained_levels_step"]:
+                raise ValueError(f"refinement.{name}: retained-level step below policy minimum")
             continue
-        if len(step.hierarchy_levels_steps) != len(groups) or any(
-            value < minimum["min_retained_levels_step"] for value in step.hierarchy_levels_steps
-        ):
+        if step.retained_levels_step is not None:
+            raise ValueError(
+                f"refinement.{name}: a hierarchical circuit takes hierarchy_levels_steps, "
+                "not retained_levels_step"
+            )
+        if len(steps) != len(groups) or min(steps) < minimum["min_retained_levels_step"]:
             raise ValueError(
                 f"refinement.{name}: hierarchy_levels_steps must give one step per group "
                 "and meet the retained-level policy minimum"
@@ -94,16 +98,24 @@ def validate_refinement(plan, document: dict, root: Path, policy: Policy, system
             provenance["coordinates"],
             {key: value + step.cutoff_steps[key] for key, value in truncation["cutoffs"].items()},
             groups,
-            [
-                value + increment
-                for value, increment in zip(
-                    truncation["hierarchy_levels"], step.hierarchy_levels_steps, strict=True
-                )
-            ],
-            truncation["retained_levels"] + step.retained_levels_step,
+            [value + added for value, added in zip(truncation["hierarchy_levels"], steps)],
         )
         if problem:
             raise ValueError(f"refinement.{name}: after refinement, {problem}")
+
+
+def added_levels(system, refinement) -> dict[str, int]:
+    """The levels a refinement adds to each subsystem, or to each group of a circuit."""
+    added = {}
+    for name, step in refinement.items():
+        if not step.hierarchy_levels_steps:
+            added[name] = step.retained_levels_step or 0
+            continue
+        groups = system.subsystem_ids
+        if "subsystems" in system.provenance:
+            groups = [group for group in groups if group.startswith(f"{name}.")]
+        added |= zip(groups, step.hierarchy_levels_steps)
+    return added
 
 
 CHECK_DEFINITIONS = {

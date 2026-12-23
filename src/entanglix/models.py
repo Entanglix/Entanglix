@@ -16,9 +16,9 @@ from typing import Annotated, Literal
 from zipfile import BadZipFile
 
 import numpy as np
-import scipy.sparse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from scipy.constants import e, h
+from scipy.sparse.linalg import expm_multiply
 
 # Every input file carries this code: the release that last changed an input format.
 FORMAT_VERSION = "0.2.0"
@@ -221,7 +221,8 @@ ModelSpec = Annotated[CircuitSpec | OperatorsSpec | CompositeSpec, Field(discrim
 
 class Truncation(StrictModel):
     cutoffs: dict[str, int]
-    retained_levels: int = Field(gt=0)
+    # A single-node circuit's eigenstates; a hierarchy keeps `hierarchy_levels` of each group.
+    retained_levels: int | None = Field(default=None, gt=0)
     hierarchy: list[list[int]] | None = None
     hierarchy_levels: list[int] | None = None
 
@@ -229,6 +230,10 @@ class Truncation(StrictModel):
     def check_hierarchy(self) -> Truncation:
         if (self.hierarchy is None) != (self.hierarchy_levels is None):
             raise ValueError("hierarchy and hierarchy_levels are declared together")
+        if self.hierarchy is not None and self.retained_levels is not None:
+            raise ValueError(
+                "a hierarchical circuit keeps hierarchy_levels of each group; omit retained_levels"
+            )
         return self
 
 
@@ -301,22 +306,6 @@ class Formed(Mapping):
 
 
 @dataclass(frozen=True)
-class ProductBasis:
-    """The bare product states that dressed-state labels refer to."""
-
-    kind: Literal["subsystem product", "group product"]
-    # Subsystem IDs in tensor order, or a hierarchical circuit's groups.
-    factors: tuple[str, ...]
-    energies_ghz: tuple[np.ndarray, ...]
-    # A hierarchical circuit's retained eigenstates in this basis, kept from its construction.
-    vectors: np.ndarray | None = None
-
-    @property
-    def dimensions(self) -> tuple[int, ...]:
-        return tuple(len(energies) for energies in self.energies_ghz)
-
-
-@dataclass(frozen=True)
 class ConstructedSystem:
     """A model as sums of tensor terms, whose full matrices are formed when first read."""
 
@@ -333,7 +322,8 @@ class ConstructedSystem:
     subsystem_ids: tuple[str, ...] = ()
     # Retained eigenstates in the charge basis of a single periodic circuit coordinate.
     charge_basis_vectors: np.ndarray | None = None
-    product_basis: ProductBasis | None = field(default=None, repr=False, compare=False)
+    # Each subsystem's own energies in its state order, empty once the Hamiltonian is replaced.
+    bare_energies_ghz: tuple[np.ndarray, ...] = field(default=(), repr=False, compare=False)
 
     def _full(self, terms):
         return full_matrix(terms, self.dimensions)
@@ -354,19 +344,6 @@ class ConstructedSystem:
     def dissipators(self) -> Mapping:
         """Each operator with its rate."""
         return Formed(lambda item: (self._full(item[0]), item[1]), self.dissipator_terms)
-
-
-def _shifted(operator, offset: float):
-    """The operator minus offset times the identity, kept sparse when it is sparse."""
-    if offset == 0:
-        return operator
-    size = operator.shape[0]
-    identity = (
-        scipy.sparse.identity(size, format="csc")
-        if scipy.sparse.issparse(operator)
-        else np.eye(size)
-    )
-    return operator - offset * identity
 
 
 def _resolved(value: Value, parameters: dict[str, Parameter], unit: str, label: str) -> float:
@@ -418,7 +395,6 @@ def hierarchy_problem(
     cutoffs: dict[str, int],
     groups: list[list[int]],
     levels: list[int],
-    retained_levels: int,
 ) -> str:
     """Why these hierarchy levels cannot be kept, or an empty string."""
     # scqubits' truncated harmonic construction adds a spurious state at index N/2, which lies
@@ -448,13 +424,12 @@ def hierarchy_problem(
                 f"truncation.hierarchy_levels[{index}] = {count} exceeds {size - 2}, the most "
                 f"kept from group {group}'s {size} construction states"
             )
-    product = math.prod(levels)
-    if retained_levels > product - 2:
-        return (
-            f"truncation.retained_levels = {retained_levels} exceeds {product - 2}, the most "
-            f"kept from the groups' {product} product states"
-        )
     return ""
+
+
+def group_name(group: list[int]) -> str:
+    """The subsystem ID of a hierarchical circuit's group, after its coordinates."""
+    return "_".join(f"theta{index}" for index in group)
 
 
 def _scqubits():
@@ -486,6 +461,7 @@ def _single(name, hamiltonian, operators, basis, provenance, **fields) -> Constr
         (TensorTerm(1, (hamiltonian,)),),
         {key: (TensorTerm(1, (matrix,)),) for key, matrix in operators.items()},
         subsystem_ids=(name,),
+        bare_energies_ghz=(np.diag(hamiltonian).real,),
         **fields,
     )
 
@@ -590,7 +566,11 @@ def _circuit_values(spec: SystemSpec) -> _CircuitValues:
     if not model.branches or not any(branch.kind in ("JJ", "L") for branch in model.branches):
         raise SpecError("circuit requires at least one JJ or L branch")
     if spec.truncation is None:
-        raise SpecError("circuit requires truncation.cutoffs and retained_levels")
+        raise SpecError("circuit requires truncation")
+    if len(model.nodes) == 2 and spec.truncation.hierarchy is not None:
+        raise SpecError("a single-coordinate circuit takes no truncation.hierarchy")
+    if len(model.nodes) == 2 and spec.truncation.retained_levels is None:
+        raise SpecError("a single-coordinate circuit requires truncation.retained_levels")
     branches = {}
     for index, branch in enumerate(model.branches):
         if branch.kind == "L":
@@ -688,11 +668,7 @@ class _Circuit:
             lines.append(
                 f"- [{branch.kind}, {branch.nodes[0]}, {branch.nodes[1]}, {', '.join(entries)}]"
             )
-        circuit = scq.Circuit.from_yaml_string(
-            "\n".join(lines) + "\n",
-            truncated_dim=truncation.retained_levels,
-            ext_basis="harmonic",
-        )
+        circuit = scq.Circuit.from_yaml_string("\n".join(lines) + "\n", ext_basis="harmonic")
         count = len(model.nodes) - 1
         if count == 1 and model.transformation is not None:
             raise SpecError("single-coordinate circuit does not need a transformation matrix")
@@ -769,8 +745,6 @@ class _Circuit:
                 f"partition to adopt: hierarchy = {singletons}, with hierarchy_levels giving "
                 "the eigenstates each group keeps"
             )
-        if count == 1 and groups is not None:
-            raise SpecError("a single-coordinate circuit takes no truncation.hierarchy")
         if groups is not None:
             members = sorted(index for group in groups for index in group)
             if len(groups) < 2 or not all(groups) or members != sorted(active):
@@ -803,10 +777,7 @@ class _Circuit:
                     f"{2 * truncation.retained_levels}"
                 )
         if groups is not None:
-            problem = hierarchy_problem(
-                coordinates, truncation.cutoffs, groups, levels, truncation.retained_levels
-            )
-            if problem:
+            if problem := hierarchy_problem(coordinates, truncation.cutoffs, groups, levels):
                 raise SpecError(problem)
         else:
             basis_size = math.prod(
@@ -834,6 +805,7 @@ class _Circuit:
         self.categories = {name: list(categories[name]) for name in ("periodic", "extended")}
         self.coordinates = coordinates
         self.retained_levels = truncation.retained_levels
+        self.groups = groups
         self.has_junction = any(branch.kind == "JJ" for branch in model.branches)
         self._set(self.values, initial=True)
         if groups is not None:
@@ -870,68 +842,143 @@ class _Circuit:
         self.values = values
 
     def _solve(self) -> None:
-        circuit, matrix = self.circuit, self.matrix
-        periodic = self.categories["periodic"]
-        count = len(matrix)
-        eigenvalues, eigenvectors = circuit.eigensys(evals_count=self.retained_levels)
-        self.vectors = np.asarray(eigenvectors)
-        self.unavailable = {}
-        # Operators are built in the circuit's own basis, then projected on its eigenvectors.
-        coordinate_charges = {
-            index: _shifted(getattr(circuit, f"n{index}_operator")(), self.offsets[index - 1])
-            if index in periodic
-            else getattr(circuit, f"Q{index}_operator")()
-            for index in range(1, count + 1)
-        }
-        if count == 1:
-            direction = float(matrix[0, 0])
-            native = {"charge": coordinate_charges[1] / direction}
-            if not periodic:
-                native["phase"] = direction * circuit.θ1_operator()
-            if periodic or self.has_junction:
-                native["cos_phase"] = circuit.cosθ1_operator()
-                native["sin_phase"] = direction * circuit.sinθ1_operator()
+        """Solve the circuit, or each of its groups, and express its operators in the kept states."""
+        circuit = self.circuit
+        if self.groups is None:
+            solved = [circuit.eigensys(evals_count=self.retained_levels)]
+            self.parts = [circuit]
         else:
-            inverse_transpose = np.linalg.inv(matrix.T)
-            native = {
-                f"node{node}.charge": sum(
-                    inverse_transpose[node - 1, index - 1] * coordinate_charges[index]
-                    for index in range(1, count + 1)
-                )
-                for node in range(1, count + 1)
-            }
-            # φ_K = Σⱼ M_Kj θⱼ is single-valued only when every weighted coordinate is extended.
-            for node in range(1, count + 1):
-                weights = {
-                    index: matrix[node - 1, index - 1]
-                    for index in range(1, count + 1)
-                    if matrix[node - 1, index - 1] != 0
-                }
-                blocking = [f"theta{index}" for index in weights if index in periodic]
-                if blocking:
-                    self.unavailable[f"node{node}.phase"] = (
-                        f"node {node}'s phase depends on periodic coordinate {', '.join(blocking)}"
-                    )
-                else:
-                    native[f"node{node}.phase"] = sum(
-                        weight * getattr(circuit, f"θ{index}_operator")()
-                        for index, weight in weights.items()
-                    )
-        projection = eigenvectors.conj().T
-        self.hamiltonian = np.diag(eigenvalues).astype(np.complex128)
-        self.operators = {
-            name: np.asarray(projection @ matrix @ eigenvectors) for name, matrix in native.items()
+            circuit.update()
+            bare = circuit.hilbert_space
+            self.parts = circuit.subsystems
+            solved = [
+                (np.array(bare["bare_evals"][part][0]), np.array(bare["bare_evecs"][part][0]))
+                for part in range(len(self.parts))
+            ]
+        self.energies, self.vectors = zip(*solved)
+        self.hamiltonian = tuple(
+            self._term({part: np.diag(energies).astype(np.complex128)})
+            for part, energies in enumerate(self.energies)
+        )
+        periodic = self.categories["periodic"]
+        coordinates = range(1, len(self.matrix) + 1)
+        charges = {
+            index: self._projected("n", index)
+            - self.offsets[index - 1] * np.eye(len(self.energies[self._part(index)]))
+            if index in periodic
+            else self._projected("Q", index)
+            for index in coordinates
         }
-        self.product = None
-        if self.structure["truncation"]["hierarchy"] is not None:
-            bare = circuit.hilbert_space["bare_evals"]
-            groups = range(circuit.hilbert_space.subsystem_count)
-            self.product = ProductBasis(
-                "group product",
-                tuple(f"group{index}" for index in groups),
-                tuple(np.array(bare[index][0]) for index in groups),
-                self.vectors,
-            )
+        phases = {index: self._projected("θ", index) for index in self.categories["extended"]}
+        self.unavailable = {}
+        if self.groups is None:
+            direction = float(self.matrix[0, 0])
+            operators = {"charge": charges[1] / direction}
+            if not periodic:
+                operators["phase"] = direction * phases[1]
+            if periodic or self.has_junction:
+                operators["cos_phase"] = self._projected("cosθ", 1)
+                operators["sin_phase"] = direction * self._projected("sinθ", 1)
+            self.operators = {
+                name: (self._term({0: matrix}),) for name, matrix in operators.items()
+            }
+            return
+        self.hamiltonian += tuple(self._couplings())
+        inverse = np.linalg.inv(self.matrix.T)
+        # The inversion can leave a rounding error where the entry is zero.
+        inverse[abs(inverse) <= 1e-12 * abs(inverse).max(axis=1, keepdims=True)] = 0
+        self.operators = {
+            f"node{node}.charge": self._summed(inverse[node - 1], charges) for node in coordinates
+        }
+        # φ_K = Σⱼ M_Kj θⱼ is single-valued only when every weighted coordinate is extended.
+        for node in coordinates:
+            weights = self.matrix[node - 1]
+            blocking = [f"theta{index}" for index in periodic if weights[index - 1] != 0]
+            if blocking:
+                self.unavailable[f"node{node}.phase"] = (
+                    f"node {node}'s phase depends on periodic coordinate {', '.join(blocking)}"
+                )
+            else:
+                self.operators[f"node{node}.phase"] = self._summed(weights, phases)
+
+    def _part(self, index: int) -> int:
+        """Which group holds a coordinate."""
+        groups = self.groups or [[1]]
+        return next(part for part, group in enumerate(groups) if index in group)
+
+    def _native(self, name: str, index: int):
+        """A coordinate's operator in the basis its group is solved in."""
+        return getattr(self.parts[self._part(index)], f"{name}{index}_operator")()
+
+    def _projected(self, name: str, index: int) -> np.ndarray:
+        vectors = self.vectors[self._part(index)]
+        return vectors.conj().T @ (self._native(name, index) @ vectors)
+
+    def _term(self, factors: dict[int, np.ndarray], coefficient: complex = 1) -> TensorTerm:
+        return TensorTerm(coefficient, tuple(factors.get(part) for part in range(len(self.parts))))
+
+    def _summed(self, weights, matrices: dict[int, np.ndarray]) -> tuple[TensorTerm, ...]:
+        """A weighted sum over coordinates, as one term per group."""
+        sums = {}
+        for index, weight in enumerate(weights, start=1):
+            if weight != 0:
+                part = self._part(index)
+                sums[part] = sums.get(part, 0) + weight * matrices[index]
+        return tuple(self._term({part: sums[part]}) for part in sorted(sums))
+
+    def _displaced(self, index: int, weight: float, states: np.ndarray) -> np.ndarray:
+        """exp(i weight θ) of one coordinate acting on its group's states."""
+        if index not in self.categories["periodic"]:
+            return expm_multiply(1j * weight * self._native("θ", index), states)
+        # A periodic coordinate's weight is a whole number of charge steps.
+        step = self._native("cosθ", index) + 1j * np.sign(weight) * self._native("sinθ", index)
+        for _ in range(abs(round(weight))):
+            states = step @ states
+        return states
+
+    def _couplings(self) -> list[TensorTerm]:
+        """scqubits' couplings between the groups, as terms with one factor per group.
+
+        A junction's cosine is half its exponential plus the conjugate, and the exponential of a
+        sum of coordinates is a product over the groups.
+        """
+        import sympy
+
+        circuit = self.circuit
+        values = {flux: 2 * np.pi * getattr(circuit, flux.name) for flux in circuit.external_fluxes}
+        for symbol in (*circuit.offset_charges, *circuit.symbolic_params):
+            values[symbol] = getattr(circuit, symbol.name)
+        values[sympy.Symbol("I")] = 1
+        couplings = []
+        for expression in circuit.subsystem_interactions.values():
+            expanded = sympy.expand(expression.subs(values))
+            for product, coefficient in expanded.as_coefficients_dict().items():
+                coefficient, states = float(coefficient), {}
+                if coefficient == 0:
+                    continue
+                junction = isinstance(product, sympy.cos)
+                phase = product.args[0] if junction else 0
+                # Symbols are named by their kind and coordinate: n1, Q1 or θ1.
+                for symbol in product.free_symbols:
+                    index = int(symbol.name[1:])
+                    part = self._part(index)
+                    state = states.get(part, self.vectors[part])
+                    if junction:
+                        state = self._displaced(index, float(phase.coeff(symbol)), state)
+                    else:
+                        for _ in range(int(product.as_powers_dict()[symbol])):
+                            state = self._native(symbol.name[0], index) @ state
+                    states[part] = state
+                factors = {
+                    part: self.vectors[part].conj().T @ state for part, state in states.items()
+                }
+                if junction:
+                    constant = float(phase.subs(dict.fromkeys(phase.free_symbols, 0)))
+                    term = self._term(factors, coefficient * np.exp(1j * constant) / 2)
+                    couplings += [term, _conjugate(term)]
+                else:
+                    couplings.append(self._term(factors, coefficient))
+        return couplings
 
     def export(self, spec: SystemSpec) -> ConstructedSystem:
         """The solved circuit as its specification declares it."""
@@ -986,16 +1033,23 @@ class _Circuit:
                 for bias, flux in zip(model.external_fluxes, self.values.fluxes, strict=True)
             ],
         }
-        return _single(
+        if self.groups is None:
+            basis, names = "isolated_eigenstates", (spec.id,)
+        else:
+            basis, names = "product", tuple(map(group_name, self.groups))
+            provenance["subsystem_bases"] = dict.fromkeys(names, "isolated_eigenstates")
+        return ConstructedSystem(
             spec.id,
+            tuple(map(len, self.energies)),
+            basis,
+            provenance,
             self.hamiltonian,
             self.operators,
-            "isolated_eigenstates",
-            provenance,
-            charge_basis_vectors=self.vectors
+            subsystem_ids=names,
+            charge_basis_vectors=self.vectors[0]
             if list(self.coordinates.values()) == ["periodic"]
             else None,
-            product_basis=self.product,
+            bare_energies_ghz=self.energies,
         )
 
 
@@ -1038,7 +1092,7 @@ def _construct_named_subsystem(item: SubsystemSpec, values: dict[str, float]) ->
             else:
                 source = scq.Fluxonium(**values, cutoff=item.cutoff, truncated_dim=count)
             native = {
-                "charge": _shifted(source.n_operator(), values.get("ng", 0)),
+                "charge": source.n_operator(),
                 "cos_phase": source.cos_phi_operator(),
                 "sin_phase": source.sin_phi_operator(),
             }
@@ -1049,6 +1103,8 @@ def _construct_named_subsystem(item: SubsystemSpec, values: dict[str, float]) ->
         operators = {
             name: projection @ operator @ eigenvectors for name, operator in native.items()
         }
+        if item.kind == "transmon":
+            operators["charge"] = operators["charge"] - values["ng"] * np.eye(count)
     except (ValueError, RuntimeError, AttributeError, np.linalg.LinAlgError) as exc:
         raise SpecError(f"{item.id}: constructor failed: {exc}") from exc
     return _single(
@@ -1157,23 +1213,40 @@ def _construct_composite(file: _SystemFile, loader: SystemLoader) -> Constructed
         else loader._constructor(item, spec.parameters)
         for item in model.subsystems
     }
-    dimensions = tuple(leaf.dimensions[0] for leaf in leaves.values())
+    dimensions = tuple(size for leaf in leaves.values() for size in leaf.dimensions)
 
-    def placed(index, terms):
-        after = len(dimensions) - index - 1
+    def placed(start, terms):
         return tuple(
-            replace(term, factors=(None,) * index + term.factors + (None,) * after)
+            replace(
+                term,
+                factors=(None,) * start
+                + term.factors
+                + (None,) * (len(dimensions) - start - len(term.factors)),
+            )
             for term in terms
         )
 
-    terms, operators = [], {}
-    for index, (name, leaf) in enumerate(leaves.items()):
-        terms += placed(index, leaf.hamiltonian_terms)
-        for own, value in leaf.operator_terms.items():
-            operators[f"{name}.{own}"] = placed(index, value)
+    terms, couplings, operators, bases = [], [], {}, {}
+    for name, leaf in leaves.items():
+        start, count = len(bases), len(leaf.dimensions)
+        own = placed(start, leaf.hamiltonian_terms)
+        terms += own[:count]
+        couplings += own[count:]
+        operators |= {
+            f"{name}.{key}": placed(start, value) for key, value in leaf.operator_terms.items()
+        }
+        # A hierarchical circuit joins as its groups.
+        if count == 1:
+            bases[name] = leaf.basis
+        else:
+            bases |= {
+                f"{name}.{group}": basis
+                for group, basis in leaf.provenance["subsystem_bases"].items()
+            }
+    terms += couplings
     provenance = {
         "subsystems": {name: leaf.provenance for name, leaf in leaves.items()},
-        "subsystem_bases": {name: leaf.basis for name, leaf in leaves.items()},
+        "subsystem_bases": bases,
     }
     unavailable = unavailable_operators(provenance)
     # Interactions that are Hermitian only together.
@@ -1199,12 +1272,9 @@ def _construct_composite(file: _SystemFile, loader: SystemLoader) -> Constructed
         provenance,
         tuple(terms),
         operators,
-        subsystem_ids=tuple(leaves),
-        product_basis=ProductBasis(
-            "subsystem product",
-            tuple(leaves),
-            # A subsystem's bare energies are its Hamiltonian's diagonal, in its own state order.
-            tuple(np.diag(leaf.hamiltonian_terms[0].factors[0]).real for leaf in leaves.values()),
+        subsystem_ids=tuple(bases),
+        bare_energies_ghz=tuple(
+            energies for leaf in leaves.values() for energies in leaf.bare_energies_ghz
         ),
     )
 

@@ -36,9 +36,8 @@ def compute(loaded, store=None):
         if store != "quantities":
             arrays["energies_ghz"] = energies[: definition.levels]
         if store == "eigenvectors":
-            vectors = data.vectors if data.overlaps is None else data.overlaps
-            arrays["eigenvectors"] = vectors[:, : definition.levels]
-            if data.bare_energies_ghz:
+            arrays["eigenvectors"] = data.vectors[:, : definition.levels]
+            if len(data.bare_energies_ghz) > 1:
                 arrays["bare_energies_ghz"] = functools.reduce(np.add.outer, data.bare_energies_ghz)
     else:
         if loaded.definition.engine == "cudensitymat":

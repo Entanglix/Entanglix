@@ -402,7 +402,6 @@ def test_spectral_refinement_compares_energies_and_not_quantities(tmp_path):
 
 
 HIERARCHY_STEP = {
-    "retained_levels_step": 1,
     "cutoff_steps": {"theta1": 2, "theta2": 2},
     "hierarchy_levels_steps": [2, 2],
 }
@@ -415,7 +414,7 @@ def _spectrum_plan(directory, refinement):
 
 
 def test_spectral_refinement_steps_each_hierarchy_group(tmp_path):
-    from entanglix.corrector.dynamics import refinement_reason
+    from entanglix.corrector.dynamics import refined_dimensions, refinement_reason
     from entanglix.corrector.verification import spectral_refinement
     from entanglix.protocols._plan_job import compute
 
@@ -428,8 +427,7 @@ def test_spectral_refinement_steps_each_hierarchy_group(tmp_path):
     refined = prepare_refinement(loaded, target, policy).system
     assert refined.provenance["hierarchy_levels"] == [12, 12]
     assert refined.provenance["cutoffs"] == {"theta1": 12, "theta2": 12}
-    # Only the outer retained-level step changes the exported dimension.
-    assert refined.dimensions == (7,)
+    assert refined.dimensions == (12, 12) == tuple(refined_dimensions(loaded))
     arrays, _ = compute(loaded)
     assert spectral_refinement(loaded, arrays, policy)["outcome"] == "pass"
     for steps, reason in (
@@ -439,10 +437,14 @@ def test_spectral_refinement_steps_each_hierarchy_group(tmp_path):
     ):
         declaration = {"two_mode_circuit": {**HIERARCHY_STEP, "hierarchy_levels_steps": steps}}
         assert reason in refinement_reason(_spectrum_plan(tmp_path, declaration), policy)
+    declaration = {"two_mode_circuit": {**HIERARCHY_STEP, "retained_levels_step": 1}}
+    assert "takes hierarchy_levels_steps, not retained_levels_step" in refinement_reason(
+        _spectrum_plan(tmp_path, declaration), policy
+    )
 
 
 def test_refinement_steps_a_hierarchical_circuit_inside_a_composite(tmp_path):
-    from entanglix.corrector.dynamics import refinement_reason
+    from entanglix.corrector.dynamics import refined_dimensions, refinement_reason
 
     policy = load_policy()
     shutil.copyfile(ROOT / "examples/two-mode-circuit/system.toml", tmp_path / "circuit.toml")
@@ -476,7 +478,7 @@ def test_refinement_steps_a_hierarchical_circuit_inside_a_composite(tmp_path):
     target.mkdir()
     refined = prepare_refinement(loaded, target, policy).system
     assert refined.provenance["subsystems"]["c"]["hierarchy_levels"] == [12, 12]
-    assert refined.dimensions == (7, 4)
+    assert refined.dimensions == (12, 12, 4) == tuple(refined_dimensions(loaded))
     flat = {"c": HIERARCHY_STEP, "r": {"retained_levels_step": 1, "hierarchy_levels_steps": [1]}}
     assert "apply only to a hierarchical circuit" in refinement_reason(
         _spectrum_plan(tmp_path, flat), policy

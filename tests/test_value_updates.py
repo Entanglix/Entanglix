@@ -1,5 +1,6 @@
 """Systems that differ only in values: in-place updates against freshly built models."""
 
+import functools
 import tomllib
 from pathlib import Path
 
@@ -112,7 +113,6 @@ def fluxonium_pair():
             "cutoffs": {"theta1": 40, "theta2": 40},
             "hierarchy": [[1], [2]],
             "hierarchy_levels": [8, 8],
-            "retained_levels": 6,
         },
     }
 
@@ -152,13 +152,8 @@ def composite():
 
 
 def vectors(held):
-    """A circuit's retained eigenvectors in its construction basis, groups included."""
-    if held.circuit.hierarchical_diagonalization:
-        groups = np.eye(1)
-        for group in held.circuit.hilbert_space["bare_evecs"]:
-            groups = np.kron(groups, np.asarray(group[0]))
-        return groups @ held.vectors
-    return held.vectors
+    """A circuit's model basis in its construction basis: the product of its groups' states."""
+    return functools.reduce(np.kron, held.vectors)
 
 
 def build(path, parameters=None, loader=None):
@@ -175,7 +170,9 @@ def assert_equal(updated, fresh, atol=1e-8):
     np.testing.assert_allclose(abs(overlaps), 1, atol=atol)
     phases = overlaps / abs(overlaps)
     np.testing.assert_allclose(
-        model.hamiltonian_ghz.full(), reference.hamiltonian_ghz.full(), atol=atol
+        model.hamiltonian_ghz.full(),
+        phases.conj()[:, None] * reference.hamiltonian_ghz.full() * phases,
+        atol=atol,
     )
     assert model.operators.keys() == reference.operators.keys()
     for name, operator in reference.operators.items():
@@ -236,10 +233,12 @@ def test_degenerate_levels_span_the_same_subspace(tmp_path):
     loader = SystemLoader({"EJ", "C", "ng"})
     build(path, {"EJ": 10.0, "C": 50.0}, loader)
     values = {"EJ": 14.0, "C": 65.0}
-    (model, leaf), (_, reference_leaf) = build(path, values, loader), build(path, values)
-    energies = np.diag(model.hamiltonian_ghz.full()).real
-    assert energies[2] - energies[1] < 1e-8 < energies[1] - energies[0]
-    ours, theirs = vectors(leaf)[:, 1:3], vectors(reference_leaf)[:, 1:3]
+    spans = []
+    for model, leaf in (build(path, values, loader), build(path, values)):
+        energies, states = np.linalg.eigh(model.hamiltonian_ghz.full())
+        assert energies[2] - energies[1] < 1e-8 < energies[1] - energies[0]
+        spans.append(vectors(leaf) @ states[:, 1:3])
+    ours, theirs = spans
     np.testing.assert_allclose(ours @ ours.conj().T, theirs @ theirs.conj().T, atol=1e-6)
 
 

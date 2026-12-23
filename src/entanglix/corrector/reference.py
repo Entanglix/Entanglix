@@ -86,7 +86,8 @@ def write_refined_system(inputs, refinement, directory: Path) -> Path:
 
     def refine(leaf, step):
         target = leaf.get("truncation", leaf["model"])
-        target["retained_levels"] += step.retained_levels_step
+        if step.retained_levels_step is not None:
+            target["retained_levels"] += step.retained_levels_step
         for name, increment in step.cutoff_steps.items():
             if name == "cutoff":
                 target["cutoff"] += increment

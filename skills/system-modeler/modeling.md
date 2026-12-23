@@ -33,14 +33,13 @@ Two kinds of object have different methods:
 - When: the modes share a netlist, such as coupled fluxoniums or transmons.
 - Call: a circuit with a hierarchy of one group per mode, or a composite of
   per-mode subsystems with derived couplings.
-- Output: the circuit gives the device's dressed eigenstates as one block, with
-  its modes labelled through its groups; the composite gives the product of the
-  modes' eigenbases, with each subsystem's operators.
-- Limits: the circuit needs no coupling derivation; its job observables include
-  node operators such as `node1.charge` and populations of dressed states, which
-  the labels identify per mode, but not a mode's population summed over the other
-  modes. The composite needs the couplings from the capacitances, and also offers
-  those subsystem populations and two-subsystem metrics.
+- Output: either way, the product of the modes' eigenbases with one subsystem per
+  mode, so frames, populations and labels name each mode. A circuit's are its groups,
+  such as `theta1`; a composite's carry the author's IDs.
+- Limits: the circuit needs no coupling derivation, and its operators are node
+  operators such as `node1.charge`, which can act on several groups. The composite
+  needs the couplings from the capacitances, and its operators, such as `a.charge`,
+  belong to one mode each.
 
 ## Capacitive coupling coefficients
 
@@ -60,8 +59,8 @@ Two kinds of object have different methods:
 
 ## Truncation
 
-- Purpose: choose `cutoffs`, a multi-node circuit's `hierarchy` and
-  `hierarchy_levels`, and `retained_levels`.
+- Purpose: choose `cutoffs`, and `retained_levels` or a multi-node circuit's
+  `hierarchy` and `hierarchy_levels`.
 - When: every circuit or constructor subsystem.
 - Call: the fields in `reference/operations/system-spec.md`; `validate_system`
   reports the dimensions and offers a default hierarchy.
@@ -94,7 +93,7 @@ Two kinds of object have different methods:
   `spectrum.dressed_index((1, 0))`. For `LX`, pass
   `Labels(method="LX", order=[...])` as the third argument.
 - Output: energies in GHz, eigenvectors in the columns of `spectrum.vectors`, in the
-  model's basis, and labels in tensor order, one entry per subsystem or group.
+  model's basis, and labels in tensor order, one entry per subsystem.
   `bare_label` gives `None` for an unassigned state, and `dressed_index` raises.
 - Limits: the method and unassigned-state rules in `SKILL.md`.
 

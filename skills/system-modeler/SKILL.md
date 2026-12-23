@@ -23,7 +23,8 @@ meanings, tensor dimensions, and circuit provenance; fix a diagnostic rather tha
 inventing an operator or silently replacing the model. For multi-node circuits
 the author supplies the transformation and the hierarchy with its group levels,
 and validation offers a default transformation and one coordinate per group to
-adopt. Refine the group levels like cutoffs; a transformation that mixes the
+adopt. Each group is a subsystem of the model, named `theta1` or `theta2_theta3`
+after its coordinates. Refine the group levels like cutoffs; a transformation that mixes the
 groups' coordinates can need many more levels. Their coordinates may be
 periodic, extended, or both; a node's phase is exported only when every
 coordinate it involves is extended. Offset charge addresses physical nodes, not
@@ -48,9 +49,7 @@ each subsystem's ladder, only when each subsystem's declared order is its intend
 excitation ladder and its first state the intended ground state; an explicit
 subsystem declared out of energy order breaks that. `LX` assigns states whatever
 their overlap, so read the overlaps with its labels. A label has one entry per
-subsystem in tensor order, or per group of a hierarchical circuit; a circuit
-inside a composite takes one entry, its eigenstate index. Only dressed indices
-below a circuit's `retained_levels` belong to its exported basis.
+subsystem in tensor order, a hierarchical circuit's groups included.
 
 Choose retained levels and cutoffs for the reported quantity. A populated lossy
 mode exercises loss; a ground-state mode does not. Describe convergence evidence

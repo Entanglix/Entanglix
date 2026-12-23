@@ -48,10 +48,10 @@ A multi-node circuit's full construction basis is the product of its coordinates
 
 - Each active quantized coordinate declares an explicit cutoff. There is no universal default.
 - Periodic coordinates use a charge basis: cutoff `N` means charge states `−N…N`. Extended coordinates use a harmonic basis: cutoff `N` means `N` oscillator states.
-- `retained_levels` is separate from the construction cutoffs and sets the number of eigenstates kept after diagonalization. The `transmon` and `fluxonium` constructors use the same cutoff meanings for their single coordinate. The `oscillator` constructor takes only `retained_levels`, because its Fock basis is already its energy eigenbasis.
+- `retained_levels` is separate from the construction cutoffs and sets the number of eigenstates a single-coordinate circuit or a constructor keeps after diagonalization. The `transmon` and `fluxonium` constructors use the same cutoff meanings for their single coordinate. The `oscillator` constructor takes only `retained_levels`, because its Fock basis is already its energy eigenbasis.
 - A multi-node circuit is diagonalized hierarchically, never in its full construction basis:
   - its truncation declares a `hierarchy`, which partitions the active coordinates into at least two groups, each coordinate in exactly one, and `hierarchy_levels`, the number of eigenstates each group keeps;
-  - each group is diagonalized in its construction basis, and the circuit is then diagonalized in the product of the groups' kept eigenstates, keeping `retained_levels` of them;
+  - each group is diagonalized in its construction basis, and the product of the groups' kept eigenstates is the circuit's basis; construction does not diagonalize the whole circuit, which declares no `retained_levels`;
   - groups are not nested.
 - The partition and the group levels are declared explicitly, like cutoffs. `validate` offers one coordinate per group as a partition to adopt; the levels are the author's.
 - A multi-node circuit without a hierarchy is refused at construction, with a diagnostic that gives the partition to adopt.
@@ -98,18 +98,18 @@ Operators are referenced as `<subsystem>.<name>`. Available names depend on the 
 
 ### 2.7 Composite basis and tensor order
 
-- Circuit and constructor subsystems are diagonalized, and their lowest `retained_levels` eigenstates form their basis. Interaction, drive, and dissipator operators are expressed in that basis.
-- A hierarchical circuit is one subsystem. Its basis is the lowest `retained_levels` eigenstates of the whole circuit, and its groups stay internal to its construction.
+- Single-coordinate circuits and constructor subsystems are diagonalized, and their lowest `retained_levels` eigenstates form their basis. Interaction, drive, and dissipator operators are expressed in that basis.
+- A hierarchical circuit is the tensor product of its groups. Each group is a subsystem named after its coordinates, such as `theta1` or `theta2_theta3`, with its kept eigenstates as basis. A circuit joins a composite as its groups, whose names then start with the circuit's ID, as in `chip.theta1`.
 - Explicit-operator subsystems keep their declared basis and dimensions, which may carry computational-state meaning. A later optional basis change must transform operators and state definitions together.
 - A model is a sum of terms, each a coefficient with at most one factor per subsystem:
-  - scqubits builds and solves each circuit or constructor subsystem once per load, and that eigensystem gives its bare energies and the basis its operators are projected on;
+  - scqubits builds and solves each circuit group or constructor subsystem once per load, and that eigensystem gives its bare energies and the basis its operators are projected on;
   - an explicit-operator subsystem enters with its declared matrices, its declared basis states, in declared order, as bare states, and the diagonal of its declared Hamiltonian as bare energies.
 - The Hamiltonian, operators, drives, and dissipators keep this form. A full matrix is formed from the terms when it is first read, in the storage format QuTiP derives from the factors.
 - Loads that differ only in values build each circuit once. A circuit's varied values are set in place and the circuit is diagonalized again; a subsystem whose values are unchanged is reused with its eigensystem. The result is the model that the same file gives when loaded alone, up to the arbitrary eigenvector phases. A circuit whose update fails is built again at the next load.
-- Interactions are sums of operator products with explicit coefficients. Entanglix assembles them; scqubits builds single subsystems only.
-- Subsystem list order determines the tensor product, and the rightmost subsystem index varies fastest in flattened arrays. The Hamiltonian's terms list the local Hamiltonians first, in subsystem order, then the interactions in declared order.
+- Interactions are sums of operator products with explicit coefficients, assembled by Entanglix. The couplings between a circuit's groups are those scqubits derives from its netlist, kept as terms with one factor per group.
+- Subsystem list order determines the tensor product, and the rightmost subsystem index varies fastest in flattened arrays. The Hamiltonian's terms list the local Hamiltonians first, in subsystem order, then the couplings inside circuits, then the interactions in declared order.
 
-**Rationale:** the eigenbasis gives the smallest dimensions for composites and dynamics. Eigenvector phases are arbitrary, so comparisons use phase-invariant quantities or projectors. Terms keep the tensor structure that rotating frames and cuDensityMat use, and every other form follows from them without projecting an operator again. A full matrix grows with the square of the whole dimension, so one that nothing reads is not formed. Most of a circuit's construction is the symbolic analysis of its topology, which a value change does not alter.
+**Rationale:** the eigenbasis gives the smallest dimensions for composites and dynamics. A circuit kept as its groups has the same form as a composite of the same modes, so frames, populations, drives, quantities, and labels address its modes the same way. Keeping only the lowest eigenstates of the whole circuit would remove that structure. Eigenvector phases are arbitrary, so comparisons use phase-invariant quantities or projectors. Terms keep the tensor structure that rotating frames and cuDensityMat use, and every other form follows from them without projecting an operator again. A full matrix grows with the square of the whole dimension, so one that nothing reads is not formed. Most of a circuit's construction is the symbolic analysis of its topology, which a value change does not alter.
 
 ### 2.8 Explicit-operator arrays
 
@@ -121,12 +121,12 @@ Operators are referenced as `<subsystem>.<name>`. Available names depend on the 
 ### 2.9 Dressed-state labels
 
 - Labelling is done on request, by the same code in the session and in a spectral run whose spec names a quantity of labelled states. The model is a composite or a hierarchical circuit; a run refuses such a quantity for any other. Construction adds no labels.
-- A label assigns a dressed state the bare product state it corresponds to: one entry per subsystem in tensor order, or per group in a hierarchical circuit. A circuit inside a composite takes one entry, its own eigenstate index. Only dressed indices below a circuit's `retained_levels` belong to its exported basis.
+- A label assigns a dressed state the bare product state it corresponds to: one entry per subsystem in tensor order, where a hierarchical circuit's groups are subsystems.
 - A run uses one method, declared once for all its quantities:
   - `DE`, the default, matches a bare and a dressed state whose squared overlap exceeds one half, so each has at most one match. A state without a match is reported as unassigned, and a quantity that needs it as unavailable with the reason.
   - `LX` gives the dressed ground state the bare label `(0, …, 0)` and climbs each subsystem's excitation ladder, the last subsystem of the chosen order first, so it applies only where each declared basis is the intended excitation ladder and its first state the intended ground state. It gives every state a label whatever its overlap. It needs every dressed state, so a run that solves fewer refuses it.
 - A run stores the smallest squared overlap behind each value.
-- One eigensystem serves a point's energies, vectors, and labels: the group-product eigenvectors a hierarchical circuit keeps from its construction, or the model's diagonalization. A degenerate level's states can differ between two solutions, so labels of one never name states of another.
+- One eigensystem serves a point's energies, vectors, and labels. A degenerate level's states can differ between two solutions, so labels of one never name states of another.
 - A model derived with a different Hamiltonian, such as a rotating-frame control model, has no labels.
 
 **Rationale:** labels interpret a model for a study the user chooses. Constructing or running the model does not need them, and an assignment that suits one study can mislead in another. Above one half the match is unique in both directions, so an ambiguous state is left unassigned instead of being forced to a label. Both methods follow scqubits' definitions, applied to the solution the run already has; scqubits' own lookup would solve every subsystem and the model again. A derived model's bare states are not those of its Hamiltonian, so labels would describe a different operator.
@@ -142,6 +142,7 @@ Operators are referenced as `<subsystem>.<name>`. Available names depend on the 
 | Construction basis for composites | Much larger dimensions for composites and dynamics |
 | Full construction basis for multi-node circuits | Grows as the product of the coordinates' bases and soon cannot be diagonalized |
 | Optional hierarchy, with the full basis when absent | Leaves two construction paths, one of which fails at realistic cutoffs |
+| The whole circuit's lowest eigenstates as a multi-node circuit's basis | Hides its modes from frames, populations, and drives, and truncates a second time |
 | A default partition or default group levels | Convergence depends on the circuit and its transformation; a default would hide a truncation choice |
 | Composites assembled by scqubits' `HilbertSpace` | Projects and tensors every operator a second time and forms the full matrix at construction; its factored output needs an optional GPU package |
 | Explicit-operator subsystems diagonalized for labels | Replaces the declared basis, which may carry computational-state meaning |
@@ -155,6 +156,7 @@ Operators are referenced as `<subsystem>.<name>`. Available names depend on the 
 - The schema, `validate`, and the model adapter implement these rules. The derived coordinate offsets, available operator names, and scqubits' default transformation are reported by `validate`.
 - The coordinate maps `Mᵀ` and `M⁻ᵀ`, the gauge and eliminated-coordinate rules, the transformation constraint, and the node-phase availability rule need tests. The custom two-mode circuit fixture exercises them.
 - Offset and flux signs need observable checks, such as charge expectations or a multi-loop case, because opposite signs can give identical spectra.
+- The couplings between groups need tests against the Hamiltonian scqubits assembles.
 - The partition rules, the convergence of group levels against the full basis where it is small enough, and a transformation that slows convergence need tests.
 - Models updated in place need tests against models built from the same values, with one alignment of the eigenstates applied to every operator.
 - Labels need tests against scqubits' lookup.
