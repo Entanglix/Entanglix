@@ -353,8 +353,9 @@ entanglix rerun research_runs/<system_id>/<run_id>
 ```
 
 Points use the base's selected engine and device; a sweep rerun keeps the parent's
-engine. The job builds each circuit once and sets the swept values in it; a subsystem
-whose values are unchanged is not diagonalized again. What the sweep stores remains in
+engine. The job reuses the subsystems its launch solved. It builds a circuit whose values
+are swept once, or once in each worker, and sets the values in it; a subsystem whose
+values are unchanged is not diagonalized again. What the sweep stores remains in
 per-point artifacts. A point
 publishes its array archive first and then its atomic result. `read-run` shows
 completed points while the run is active or interrupted. No aggregate result

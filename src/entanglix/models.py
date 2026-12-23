@@ -672,10 +672,18 @@ class _Circuit:
 
     def accepts(self, spec: SystemSpec, values: _CircuitValues) -> bool:
         """Whether the specification differs only in values this circuit can set in place."""
-        return self.structure == _circuit_structure(spec) and all(
-            key in self.symbols or value == self.values.branches[key]
-            for key, value in values.branches.items()
+        return self.structure == _circuit_structure(spec) and (
+            values == self.values
+            or self.circuit is not None
+            and all(
+                key in self.symbols or value == self.values.branches[key]
+                for key, value in values.branches.items()
+            )
         )
+
+    def __getstate__(self) -> dict:
+        # scqubits circuits cannot be pickled: a copy serves its solved values only.
+        return {**self.__dict__, "circuit": None, "parts": None}
 
     def update(self, values: _CircuitValues) -> None:
         if values != self.values:
@@ -1442,7 +1450,7 @@ class SystemLoader:
     ``varied`` names the parameters that change between files, ``subsystem.name`` for one in a
     referenced file. Every file gives the model `load_system` gives: a subsystem with unchanged
     values is reused, a circuit's varied values are set in place, and anything else is built
-    again.
+    again. A pickled loader keeps its solved subsystems without their scqubits circuits.
     """
 
     def __init__(self, varied=()):

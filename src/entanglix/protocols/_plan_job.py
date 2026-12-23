@@ -7,7 +7,8 @@ from pathlib import Path
 
 import numpy as np
 
-from entanglix.models import eigensystem
+from entanglix.models import SystemLoader, eigensystem
+from entanglix.protocols import handed_over
 from entanglix.protocols.plans import load_plan
 from entanglix.quantities import (
     PythonQuantity,
@@ -90,7 +91,9 @@ def point_values(loaded, arrays):
 def execute(plan: Path) -> None:
     run = Path(os.environ["ENTANGLIX_RUN_DIR"])
     launch = _load_record(run / "run.toml")["launch"]
-    loaded = load_plan(run / "spec/system.toml", plan)
+    source = run / "spec/system.toml"
+    system = (handed_over() or SystemLoader()).load(source)
+    loaded = load_plan(source, plan, system=system)
     if loaded.digest != launch["plan_sha256"]:
         raise ValueError("frozen execution plan digest changed")
     arrays, details = compute(loaded)

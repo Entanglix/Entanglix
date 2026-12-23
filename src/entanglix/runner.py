@@ -666,6 +666,13 @@ def record_reconciliation(run: Path, *, last_observed_state: str) -> None:
         os.close(descriptor)
 
 
+def check_frozen(run: Path, digests: dict[str, str], kind: str = "frozen") -> None:
+    """Refuse a run whose frozen inputs differ from their recorded digests."""
+    for name, digest in digests.items():
+        if _digest((run / "spec" / _relative_file(name)).read_bytes()) != digest:
+            raise ValueError(f"{kind} input digest mismatch: {name}")
+
+
 def _system_inputs(
     source: Path, constructed, *, reserved: set[str], files: dict[str, bytes] | None = None
 ) -> tuple[dict, dict]:
@@ -1250,9 +1257,7 @@ def _rerun_script(
     if manifest["protocol"] != "script" or "launch" not in manifest:
         raise ValueError("attempt has no recorded script launch; replay its frozen inputs manually")
     run = Path(record["path"])
-    for name, digest in manifest["spec_sha256"].items():
-        if _digest((run / "spec" / _relative_file(name)).read_bytes()) != digest:
-            raise ValueError(f"frozen input digest mismatch: {name}")
+    check_frozen(run, manifest["spec_sha256"])
     launch = manifest["launch"]
     if (
         manifest.get("investigation_id")

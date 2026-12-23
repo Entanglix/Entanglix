@@ -202,8 +202,8 @@ def register_result(
         _digest,
         _load_record,
         _read_attempt,
-        _relative_file,
         _script_result,
+        check_frozen,
     )
 
     if design not in DESIGNS:
@@ -223,9 +223,7 @@ def register_result(
     for name, value in (("point", point), ("solution", solution), ("artifact", artifact)):
         if value is not None and protocol != SELECTORS[name]:
             raise ValueError(f"{name} selects a design of a {SELECTORS[name]} run")
-    for name, digest in manifest["spec_sha256"].items():
-        if _digest((run / "spec" / _relative_file(name)).read_bytes()) != digest:
-            raise ValueError(f"source input digest mismatch: {name}")
+    check_frozen(run, manifest["spec_sha256"], "source")
     result = _script_result(run)
     result_sha256 = _digest((run / "result.toml").read_bytes())
     prefix = f"{manifest['system_id']}/{manifest['run_id']}"

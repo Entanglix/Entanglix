@@ -1,7 +1,9 @@
-"""Shared source declaration, system overrides and input freezing for built-in protocols."""
+"""Shared source declaration, system overrides, input freezing and the gate's handover."""
 
 import hashlib
 import math
+import os
+import pickle
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
@@ -9,7 +11,7 @@ from pathlib import Path
 import tomli_w
 from pydantic import Field, model_validator
 
-from entanglix.models import StrictModel
+from entanglix.models import StrictModel, SystemLoader
 
 
 class SystemSource(StrictModel):
@@ -165,3 +167,22 @@ def write_frozen(directory: Path, files: dict[str, bytes]) -> None:
         with (directory / name).open("xb") as target:
             target.write(data)
         (directory / name).chmod(0o444)
+
+
+def hand_over(loader: SystemLoader, directory: Path) -> str:
+    """Write the subsystems a launch gate solved for its job; the result names the file."""
+    content = pickle.dumps(loader)
+    path = directory / "subsystems.pickle"
+    path.write_bytes(content)
+    return f"{hashlib.sha256(content).hexdigest()}:{path}"
+
+
+def handed_over() -> SystemLoader | None:
+    """The loader holding the subsystems this job's gate solved, or None without one."""
+    if "ENTANGLIX_SUBSYSTEMS" not in os.environ:
+        return None
+    digest, _, path = os.environ["ENTANGLIX_SUBSYSTEMS"].partition(":")
+    content = Path(path).read_bytes()
+    if hashlib.sha256(content).hexdigest() != digest:
+        raise ValueError("solved subsystems changed after launch validation")
+    return pickle.loads(content)

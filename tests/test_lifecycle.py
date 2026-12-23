@@ -352,14 +352,12 @@ def test_gpu_remains_owned_after_job_exit_until_finish(allocation, tmp_path):
 
 
 def test_executor_accounts_allocation_and_releases_finished_gpu(allocation, tmp_path):
-    owner = allocation(tmp_path / "one")
-    script = owner.path / "spec/script.py"
-    script.chmod(0o644)
-    script.write_text("""import os
+    (tmp_path / "script.py").write_text("""import os
 from pathlib import Path
 from entanglix.runner import publish_toml
 publish_toml(Path(os.environ['ENTANGLIX_RUN_DIR']) / 'result.toml', {'engine': 'fixture', 'metrics': {'value': 1}}, replace=True)
 """)
+    owner = allocation(tmp_path / "one")
     with owner, acquire_gpu(DEVICE) as gpu:
         gpu.bind_run(owner)
         result = _execute_job(

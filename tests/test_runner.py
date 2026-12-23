@@ -329,6 +329,27 @@ def test_invalid_result_preserves_failed_execution(launch, source, reason):
     assert reason in record["log_tail"]
 
 
+def test_a_script_does_not_start_on_a_frozen_input_changed_after_admission(
+    launch, runner_repository
+):
+    execute, _, _, _ = launch
+    worker = runner_repository / "src/entanglix/_script_job.py"
+    check = "    check_frozen(run"
+    assert check in worker.read_text()
+    worker.write_text(
+        worker.read_text().replace(
+            check,
+            "    changed = run / 'spec/system.toml'\n"
+            "    changed.chmod(0o644)\n"
+            "    changed.write_bytes(changed.read_bytes() + b'#')\n" + check,
+        )
+    )
+    job = execute("print('must not run')")
+    record = read_run(Path(job["path"]))
+    assert record["status"] == "failed" and "must not run" not in record["log_tail"]
+    assert "frozen input digest mismatch: system.toml" in record["log_tail"]
+
+
 def test_authored_checks_table_is_data_without_trusted_check_history(launch):
     execute, _, _, _ = launch
     job = execute(

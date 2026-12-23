@@ -14,8 +14,6 @@ def execute(problem: Path):
     run = Path(os.environ["ENTANGLIX_RUN_DIR"])
     record = _load_record(run / "run.toml")
     launch = record["launch"]
-    if _digest(problem.read_bytes()) != launch["problem_sha256"]:
-        raise ValueError("frozen ProblemSpec digest changed")
     control = _load_record(run / "spec/control.toml")
     solver = control["solver"]
     backend, selection = select_solver(solver["backend"], solver.get("fallback"))
@@ -26,8 +24,6 @@ def execute(problem: Path):
         from entanglix.protocols.control import STARTING_PULSE, channel_pulse
 
         content = (run / "spec" / STARTING_PULSE).read_bytes()
-        if _digest(content) != launch["starting_pulse"]["sha256"]:
-            raise ValueError("frozen starting pulse digest changed")
         channels = [channel["id"] for channel in control["channels"]]
         start = {"initial_pulse": channel_pulse(_neutral_pulse(io.BytesIO(content)), channels)}
         selection["initial_pulse"] = backend.capabilities().get("initial_pulse") is True

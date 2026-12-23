@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 
 from entanglix.calibration import UNEXPLAINED, UNRESOLVED, calibrate_problem
+from entanglix.protocols import handed_over
 from entanglix.protocols.calibrate import ENGINE, NUISANCE, load_calibration, prepare, tolerances
 from entanglix.runner import _digest, _load_record, publish_toml
 
@@ -11,9 +12,7 @@ from entanglix.runner import _digest, _load_record, publish_toml
 def execute(spec: Path):
     run = Path(os.environ["ENTANGLIX_RUN_DIR"])
     launch = _load_record(run / "run.toml")["launch"]
-    if _digest(spec.read_bytes()) != launch["calibration_sha256"]:
-        raise ValueError("frozen calibration spec digest changed")
-    loaded = load_calibration(spec)
+    loaded = load_calibration(spec, loader=handed_over())
     problem, record = prepare(loaded)
     starts = [[start[name] for name in loaded.names] for start in loaded.spec.starts]
     found = calibrate_problem(problem, starts)

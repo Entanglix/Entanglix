@@ -3,7 +3,6 @@
 import json
 import math
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,7 +21,14 @@ from entanglix.corrector.dynamics import check_listing
 from entanglix.engines.selection import EngineSelectionError, select_engine
 from entanglix.installation import environment_lease, missing_hint
 from entanglix.models import FORMAT_VERSION, FormatVersion, StrictModel, SystemLoader
-from entanglix.protocols import SystemSource, override_parameters
+from entanglix.protocols import (
+    SystemSource,
+    base_files,
+    hand_over,
+    override_parameters,
+    read_inputs,
+    write_frozen,
+)
 from entanglix.protocols.plans import EvolutionSpec, QuantityName, Refinement, load_plan
 from entanglix.quantities import Labels, PythonQuantity, Quantity, check_function
 from entanglix.runner import (
@@ -35,6 +41,7 @@ from entanglix.runner import (
     acquire_gpu,
     capture_code,
     capture_environment,
+    check_frozen,
     check_gpu_environment,
     create_run,
     engine_defaults,
@@ -88,9 +95,11 @@ def _adjacent(root, name):
     return path
 
 
-def compile_simulation(*arguments, **options):
+def compile_simulation(protocol: Path, directory: Path, *arguments, **options):
     """Compile and check in the synchronized job environment, before admission."""
-    return compile_base(*arguments, **options)[0]
+    loader = SystemLoader()
+    gate, _ = compile_base(protocol, directory, *arguments, loader=loader, **options)
+    return {**gate, "subsystems": hand_over(loader, directory)}
 
 
 def compile_base(
@@ -103,11 +112,11 @@ def compile_base(
     retain_base=False,
     runs_root=Path("research_runs"),
     replay_source=None,
+    loader: SystemLoader,
 ):
     """The launch record of a simulation and its loaded plan, which a sweep's points vary."""
     content = protocol.read_bytes()
     raw = tomllib.loads(content.decode())
-    original = SimulationSpec.model_validate(raw)
     if values:
         from entanglix.protocols.sweep import _set_target
 
@@ -125,46 +134,28 @@ def compile_base(
     ):
         raise ValueError("timeout_seconds must be finite and positive")
     source, catalog = spec.resolve_system(protocol.resolve(), runs_root, replay_source)
-    loader = SystemLoader(spec.parameters)
-    system = loader.load(source)
-    inputs, hashes = _system_inputs(source, system, reserved={"plan.toml", "simulate.toml"})
-    base_inputs = {}
-    base_paths = {}
+    # Built once, overrides included; freezing checks the authored bytes it was built from.
+    files = {}
+    system = loader.load(source, parameters=spec.parameters, files=files)
+    reserved = {"plan.toml", "simulate.toml"}
+    paths, hashes = _system_inputs(source, None, reserved=reserved, files=files)
+    inputs = read_inputs(paths, hashes, "system")
+    adjacent = list(spec.quantity_files)
+    if spec.evolution is not None and spec.evolution.array_file is not None:
+        if spec.evolution.array_file in {*inputs, *reserved}:
+            raise ValueError("an array initial_state requires a distinct adjacent array_file")
+        adjacent.append(spec.evolution.array_file)
+    inputs |= {name: _adjacent(protocol.parent, name).read_bytes() for name in adjacent}
+    base_inputs, base = {}, {}
     if retain_base:
-        originals = {**inputs, "simulate.toml": protocol}
-        adjacent = list(original.quantity_files)
-        if original.evolution is not None and original.evolution.array_file is not None:
-            adjacent.append(original.evolution.array_file)
-        originals.update({name: _adjacent(protocol.parent, name) for name in adjacent})
-        base_directory = directory / "base"
-        base_directory.mkdir()
-        for name, path in originals.items():
-            frozen = base_directory / name
-            data = content if name == "simulate.toml" else path.read_bytes()
-            if name in hashes and _digest(data) != hashes[name]:
-                raise ValueError(f"system input changed during compilation: {name}")
-            frozen.write_bytes(data)
-            base_inputs[name] = _digest(data)
-            base_paths[f"base/{name}"] = frozen
-        if spec.system is not None and spec.system != "system.toml":
-            alias = base_directory / spec.system
-            shutil.copyfile(base_directory / "system.toml", alias)
-            base_paths[f"base/{spec.system}"] = alias
-        inputs = {name: base_directory / name for name in inputs}
-    for name, path in inputs.items():
-        shutil.copyfile(path, directory / name)
-        if _digest((directory / name).read_bytes()) != hashes[name]:
-            raise ValueError(f"system input changed during compilation: {name}")
-    if spec.parameters:
-        overridden, files = override_parameters(
-            (directory / "system.toml").read_bytes(),
-            spec.parameters,
-            lambda name: (directory / name).read_bytes(),
-        )
-        for name, data in {"system.toml": overridden, **files}.items():
-            (directory / name).write_bytes(data)
-            inputs[name] = directory / name
-        system = loader.load(directory / "system.toml")
+        authored = {**inputs, "simulate.toml": content}
+        base_inputs = {name: _digest(data) for name, data in authored.items()}
+        base = base_files(authored, spec.system, "simulation")
+    inputs["system.toml"], files = override_parameters(
+        inputs["system.toml"], spec.parameters, inputs.__getitem__
+    )
+    inputs.update(files)
+    write_frozen(directory, {**inputs, **base})
     definition = {
         "format_version": FORMAT_VERSION,
         "kind": spec.kind,
@@ -178,14 +169,9 @@ def compile_base(
         definition["levels"] = spec.levels
     if spec.labels is not None:
         definition["labels"] = spec.labels.model_dump(exclude_none=True)
-    for name in spec.quantity_files:
-        shutil.copyfile(
-            directory / "base" / name if retain_base else _adjacent(protocol.parent, name),
-            directory / name,
-        )
     for item in spec.quantities.values():
         if isinstance(item, PythonQuantity):
-            check_function((directory / item.file).read_bytes(), item.file, item.function)
+            check_function(inputs[item.file], item.file, item.function)
     if spec.evolution is not None:
         evolution = spec.evolution.model_dump(exclude_none=True)
         if isinstance(spec.evolution.times_ns, OutputGrid):
@@ -209,14 +195,8 @@ def compile_base(
             state[np.ravel_multi_index(tuple(initial), system.dimensions)] = 1
             np.savez(directory / name, initial_state=state)
             evolution.update(array_file=name, initial_state="initial_state")
-        else:
-            name = spec.evolution.array_file
-            if name is None or name in {*inputs, "simulate.toml", "plan.toml"}:
-                raise ValueError("an array initial_state requires a distinct adjacent array_file")
-            shutil.copyfile(
-                directory / "base" / name if retain_base else _adjacent(protocol.parent, name),
-                directory / name,
-            )
+        elif spec.evolution.array_file is None:
+            raise ValueError("an array initial_state requires a distinct adjacent array_file")
         definition["evolution"] = evolution
     plan = directory / "plan.toml"
     plan.write_text(tomli_w.dumps(definition))
@@ -276,7 +256,11 @@ def compile_base(
         gpu_check = check_gpu_environment(
             os.environ["CUDA_VISIBLE_DEVICES"], engine=loaded.definition.engine
         )
-    paths = {**loaded.inputs, "simulate.toml": directory / "simulate.toml", **base_paths}
+    paths = {
+        **loaded.inputs,
+        "simulate.toml": directory / "simulate.toml",
+        **{name: directory / name for name in base},
+    }
     selection_details = (
         {key: value for key, value in selection.__dict__.items() if value is not None}
         if selection
@@ -489,6 +473,8 @@ def _launch_leased(
                     if _load_record(run / "run.toml")["spec_sha256"] != gate["spec_sha256"]:
                         raise ValueError(f"inputs changed after {operation} validation")
                     environment.update(ENTANGLIX_RUN_DIR=str(run))
+                    if "subsystems" in gate:
+                        environment.update(ENTANGLIX_SUBSYSTEMS=gate["subsystems"])
                     result = _execute_job(
                         owner,
                         command,
@@ -530,9 +516,7 @@ def _rerun_protocol(run, *, operation, repository=None, runs_root=None):
         raise ValueError(f"rerun requires an inactive {operation} attempt")
     run = Path(record["path"])
     repository = (repository or Path(__file__).resolve().parents[3]).resolve()
-    for name, digest in record["manifest"]["spec_sha256"].items():
-        if _digest((run / "spec" / name).read_bytes()) != digest:
-            raise ValueError(f"frozen input digest mismatch: {name}")
+    check_frozen(run, record["manifest"]["spec_sha256"])
     manifest = record["manifest"]
     investigation_id = manifest.get("investigation_id")
     if investigation_id and runs_root is not None and runs_root.resolve() != run.parent.parent:

@@ -239,7 +239,7 @@ def create_verification_run(
     from pydantic import TypeAdapter
 
     from entanglix.protocols.plans import Refinement
-    from entanglix.runner import _digest, _read_attempt, _relative_file, _script_result, create_run
+    from entanglix.runner import _digest, _read_attempt, _script_result, check_frozen, create_run
 
     if not checks or set(checks) - CHECK_DEFINITIONS.keys():
         raise ValueError("name at least one known check")
@@ -263,9 +263,7 @@ def create_verification_run(
         raise ValueError(
             "a holdout dataset, a solution and a coverage expectation apply to calibration runs"
         )
-    for name, digest in manifest["spec_sha256"].items():
-        if _digest((source / "spec" / _relative_file(name)).read_bytes()) != digest:
-            raise ValueError(f"source input digest mismatch: {name}")
+    check_frozen(source, manifest["spec_sha256"], "source")
     result = _script_result(source)
     is_control = protocol == "control"
     loaded = _load_check_source(source / "spec", protocol)
@@ -383,6 +381,7 @@ def load_verification(run: Path):
         _read_attempt,
         _relative_file,
         _script_result,
+        check_frozen,
     )
 
     manifest = _load_record(run / "run.toml")
@@ -390,9 +389,7 @@ def load_verification(run: Path):
         raise ValueError("attempt is not a verification run")
     binding = manifest["launch"]
     load_policy(binding["policy_version"])
-    for name, digest in manifest["spec_sha256"].items():
-        if _digest((run / "spec" / _relative_file(name)).read_bytes()) != digest:
-            raise ValueError(f"verification input digest mismatch: {name}")
+    check_frozen(run, manifest["spec_sha256"], "verification")
     protocol = next((name for name, key in IDENTITY.items() if key in binding), "plan")
     loaded = _load_check_source(run / "spec", protocol)
     identity = IDENTITY.get(protocol, "plan_sha256")

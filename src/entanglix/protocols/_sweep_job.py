@@ -12,9 +12,9 @@ from pathlib import Path
 import numpy as np
 
 from entanglix.engines.selection import EngineSelectionError
-from entanglix.models import SystemLoader
+from entanglix.protocols import handed_over
 from entanglix.protocols._plan_job import compute, point_values
-from entanglix.protocols.sweep import Points, load_sweep
+from entanglix.protocols.sweep import load_sweep
 from entanglix.quantities import (
     archived_only,
     assemble_grids,
@@ -23,7 +23,13 @@ from entanglix.quantities import (
     named_basis,
     number_grids,
 )
-from entanglix.runner import _digest, _load_record, failure_message, publish_toml
+from entanglix.runner import (
+    _digest,
+    _load_record,
+    check_frozen,
+    failure_message,
+    publish_toml,
+)
 
 # BLAS and OpenMP libraries read these; JAX can create further threads of its own.
 THREAD_VARIABLES = (
@@ -69,9 +75,7 @@ def compute_point(points, run, store, entry, frozen):
         traceback.print_exc()
         error = failure_message(exc) or type(exc).__name__
     # A failure is the point's own only on its frozen inputs; a changed one ends the sweep.
-    for name, digest in frozen.items():
-        if _digest((run / "spec" / name).read_bytes()) != digest:
-            raise ValueError(f"frozen input digest mismatch: {name}")
+    check_frozen(run, frozen)
     if error is not None:
         files = ("failure.toml",)
         publish_toml(
@@ -113,11 +117,11 @@ def compute_point(points, run, store, entry, frozen):
     return index, values, unavailable, error, artifacts
 
 
-def start_worker(root, entries, varied):
-    """Prepare a worker, which builds its model at its first point and ends with the job."""
+def start_worker(points):
+    """Prepare a worker with its own copy of the points' loader; it ends with the job."""
     global worker_points
     threading.Thread(target=end_with_job, daemon=True).start()
-    worker_points = Points(root, entries, SystemLoader(varied))
+    worker_points = points
 
 
 def end_with_job():
@@ -144,7 +148,7 @@ def computed(loaded, tasks):
             loaded.workers,
             mp_context=multiprocessing.get_context("spawn"),
             initializer=start_worker,
-            initargs=(loaded.root, loaded.manifest["points"], loaded.definition.varied),
+            initargs=(loaded.points,),
         ) as pool:
             # One point for each worker: the pool starts anything queued even after an error.
             running = {
@@ -176,7 +180,7 @@ def extremes(values):
 
 def execute(path):
     run = Path(os.environ["ENTANGLIX_RUN_DIR"])
-    loaded = load_sweep(path.parent)
+    loaded = load_sweep(path.parent, loader=handed_over())
     manifest = _load_record(run / "run.toml")
     if loaded.digest != manifest["launch"]["plan_sha256"]:
         raise ValueError("frozen sweep digest changed")

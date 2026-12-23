@@ -552,6 +552,50 @@ def test_a_linked_dataset_is_frozen_under_its_referenced_name(tmp_path):
     assert prepare(reloaded)[1]["datasets"]["alias.toml"]["peaks"] == 36
 
 
+def test_a_launch_builds_its_model_once(tmp_path, monkeypatch):
+    from entanglix import models
+    from entanglix.protocols import handed_over
+    from entanglix.protocols.calibrate import compile_calibration
+
+    path = write_spec(tmp_path, [sweep_points(tmp_path, np.random.default_rng(20))])
+    built, construct = [], models._construct_named_subsystem
+
+    def counted(item, values):
+        built.append(item.id)
+        return construct(item, values)
+
+    monkeypatch.setattr(models, "_construct_named_subsystem", counted)
+    frozen = tmp_path / "frozen"
+    frozen.mkdir()
+    gate = compile_calibration(path, frozen, [], Path(__file__).resolve().parents[1])
+    monkeypatch.setenv("ENTANGLIX_SUBSYSTEMS", gate["subsystems"])
+    loaded = load_calibration(frozen / "calibrate.toml", loader=handed_over())
+    assert loaded.system.subsystem_ids == ("f", "r") and built == ["f", "r"]
+
+
+@pytest.mark.parametrize("name", ["points.npz", "system.toml", "calibrate.toml"])
+def test_a_job_refuses_a_frozen_input_changed_after_admission(tmp_path, runner_repository, name):
+    from entanglix.protocols.calibrate import calibrate
+    from entanglix.runner import read_run
+
+    path = write_spec(tmp_path, [sweep_points(tmp_path, np.random.default_rng(20))])
+    worker = runner_repository / "src/entanglix/protocols/_simulate_job.py"
+    check = "            check_frozen(run"
+    assert check in worker.read_text()
+    worker.write_text(
+        worker.read_text().replace(
+            check,
+            f"            changed = run / 'spec/{name}'\n"
+            "            changed.chmod(0o644)\n"
+            "            changed.write_bytes(changed.read_bytes() + b'#')\n" + check,
+        )
+    )
+    launched = calibrate(path, runs_root=tmp_path / "runs", repository=runner_repository)
+    record = read_run(Path(launched["path"]))
+    assert record["status"] == "failed" and "result" not in record
+    assert f"frozen input digest mismatch: {name}" in record["log_tail"]
+
+
 def test_a_map_without_a_uniform_grid_is_refused_at_launch(tmp_path):
     frequency = np.array([4.0, 4.001, 4.003, 4.004])
     arrays = {"signal": np.zeros((2, 4)), "frequency": frequency, "bias": np.array([0.1, 0.2])}

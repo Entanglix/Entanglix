@@ -17,7 +17,7 @@ from pydantic import Field, model_validator
 from entanglix.engines.selection import EngineSelectionError, evolves_open_systems
 from entanglix.evolution import refuse_dissipation
 from entanglix.models import FORMAT_VERSION, FormatVersion, StrictModel, SystemLoader, check_values
-from entanglix.protocols import override_parameters, target_fields
+from entanglix.protocols import hand_over, override_parameters, target_fields
 from entanglix.protocols.plans import LoadedPlan, load_plan, read_plan
 from entanglix.protocols.simulate import (
     _adjacent,
@@ -154,15 +154,15 @@ class LoadedSweep:
         return self.definition.store
 
 
-def load_sweep(root, *, base=None):
+def load_sweep(root, *, base=None, loader=None):
     """Check every frozen point's identity; points are built one at a time.
 
-    The base is built here unless it is given.
+    The base is built here unless it is given, with ``loader`` where one holds its subsystems.
     """
     root = Path(root).resolve()
     definition = SweepSpec.model_validate(tomllib.loads((root / "sweep.toml").read_text()))
     manifest = tomllib.loads((root / "sweep-manifest.toml").read_text())
-    loader = SystemLoader(definition.varied)
+    loader = loader or SystemLoader(definition.varied)
     inputs = {name: root / name for name in manifest["base_inputs"]}
     inputs.update({name: root / name for name in ("sweep.toml", "sweep-manifest.toml")})
     for index, entry in enumerate(manifest["points"]):
@@ -201,6 +201,7 @@ def compile_sweep(
     """Build the base once, then freeze every point after checking its declarations and values."""
     content = protocol.read_bytes()
     spec = SweepSpec.model_validate(tomllib.loads(content.decode()))
+    loader = SystemLoader(spec.varied)
     gate, loaded_base = compile_base(
         _adjacent(protocol.parent, spec.base),
         directory,
@@ -209,6 +210,7 @@ def compile_sweep(
         retain_base=retain_base,
         runs_root=runs_root,
         replay_source=replay_source,
+        loader=loader,
     )
     if (spec.workers or 1) > 1 and gate["device"] == "cuda":
         raise ValueError("more than one worker requires device cpu; CUDA points run one at a time")
@@ -295,6 +297,7 @@ def compile_sweep(
         protocol_sha256=_digest(content),
         timeout_seconds=spec.timeout_seconds,
         preview=sweep_listing(loaded),
+        subsystems=hand_over(loader, directory),
     )
     return gate
 

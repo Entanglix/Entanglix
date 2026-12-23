@@ -26,8 +26,8 @@ from entanglix.calibration import (
 )
 from entanglix.extraction import ExtractionSettings, extract, frequency_step
 from entanglix.measurements import Dataset, load_dataset
-from entanglix.models import ConstructedSystem, FormatVersion, StrictModel, load_system
-from entanglix.protocols import SystemSource, base_files, read_inputs, write_frozen
+from entanglix.models import ConstructedSystem, FormatVersion, StrictModel, SystemLoader
+from entanglix.protocols import SystemSource, base_files, hand_over, read_inputs, write_frozen
 from entanglix.protocols.plans import Refinement
 
 ENGINE = "scipy-least-squares"
@@ -198,6 +198,7 @@ def load_calibration(
     *,
     runs_root=Path("research_runs"),
     replay_source=None,
+    loader: SystemLoader | None = None,
 ) -> LoadedCalibration:
     """Validate a calibration spec, its system and datasets; nothing is extracted or fitted."""
     from entanglix.runner import _system_inputs
@@ -207,7 +208,7 @@ def load_calibration(
     spec = CalibrationSpec.model_validate(tomllib.loads(content.decode("utf-8")))
     source, catalog = spec.resolve_system(protocol, runs_root, replay_source)
     authored = source.read_bytes()
-    system = load_system(source, content=authored)
+    system = (loader or SystemLoader()).load(source, content=authored)
     document = tomllib.loads(authored.decode("utf-8"))
     paths, hashes = _system_inputs(source, system, reserved={"calibrate.toml"})
     if protocol in {path.resolve() for path in paths.values()}:
@@ -563,14 +564,17 @@ def compile_calibration(
     from entanglix.corrector.calibration import calibration_listing
     from entanglix.runner import capture_environment
 
-    loaded = load_calibration(protocol, runs_root=runs_root, replay_source=replay_source)
+    loader = SystemLoader()
+    loaded = load_calibration(
+        protocol, runs_root=runs_root, replay_source=replay_source, loader=loader
+    )
     frozen = read_inputs(loaded.inputs, loaded.input_digests, "calibration")
     base = base_files(frozen, loaded.spec.system, "calibration") if retain_base else {}
     frozen["calibrate.toml"] = tomli_w.dumps(loaded.spec.frozen_document()).encode("utf-8")
     frozen.update(base)
     write_frozen(directory, frozen)
     # The job loads exactly these files, so they must validate as frozen.
-    load_calibration(directory / "calibrate.toml")
+    load_calibration(directory / "calibrate.toml", loader=loader)
     digests = {name: hashlib.sha256(data).hexdigest() for name, data in frozen.items()}
     return {
         **loaded.catalog,
@@ -590,6 +594,7 @@ def compile_calibration(
         "kind": "calibrate",
         "selection": {},
         "protocol_sha256": loaded.input_digests["calibrate.toml"],
+        "subsystems": hand_over(loader, directory),
     }
 
 

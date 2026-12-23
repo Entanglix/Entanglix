@@ -202,7 +202,7 @@ The default runs root is `research_runs/` relative to the caller's working direc
 
 Run IDs have the form `r20260930T153012123456Z-<8 hexadecimal digits>`: a UTC timestamp with microseconds and a random suffix. Creation is exclusive; an existing directory is never reused. System IDs must start with an ASCII letter or digit and contain only letters, digits, `.`, `_`, and `-`. Parent run IDs preserve lineage; a rerun gets a new ID.
 
-Every research run, including an authored script, requires a validated system spec frozen as `spec/system.toml`. The launch gate validates the model and collects the files it references; additional inputs keep the names given with `--input NAME=PATH`. Names must be UTF-8 encodable and relative, without `..`, must not alias another file or use a file as a directory, and cannot use `spec/code/`, which is reserved for provenance. Files are copied, hashed, and made read-only, so later source edits do not change the attempt.
+Every research run, including an authored script, requires a validated system spec frozen as `spec/system.toml`. The launch gate validates the model and collects the files it references; additional inputs keep the names given with `--input NAME=PATH`. Names must be UTF-8 encodable and relative, without `..`, must not alias another file or use a file as a directory, and cannot use `spec/code/`, which is reserved for provenance. Files are copied, hashed, and made read-only, so later source edits do not change the attempt. The job compares every frozen file with its recorded digest before it computes, and a difference ends the run `failed`.
 
 ## Record fields and ownership
 

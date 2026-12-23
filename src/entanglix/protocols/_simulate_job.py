@@ -36,11 +36,13 @@ def main(operation="simulate"):
             os.fstat(int(sys.argv[3]))
             if sys.stdin.buffer.read(1) != b"1":
                 return 64
-            if "ENTANGLIX_GPU_LOCK_FD" in os.environ:
-                from entanglix.runner import _load_record, check_gpu_environment
+            from entanglix.runner import _load_record, check_frozen, check_gpu_environment
 
+            run = Path(os.environ["ENTANGLIX_RUN_DIR"])
+            record = _load_record(run / "run.toml")
+            check_frozen(run, record["spec_sha256"])
+            if "ENTANGLIX_GPU_LOCK_FD" in os.environ:
                 os.fstat(int(os.environ["ENTANGLIX_GPU_LOCK_FD"]))
-                record = _load_record(Path(os.environ["ENTANGLIX_RUN_DIR"]) / "run.toml")
                 observed = check_gpu_environment(
                     os.environ["CUDA_VISIBLE_DEVICES"],
                     engine=record["engine"] if operation in {"simulate", "sweep"} else None,

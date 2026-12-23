@@ -11,7 +11,8 @@ import tomli_w
 from entanglix import models, protocols
 from entanglix.models import SpecError, SystemLoader, check_values, load_system
 from entanglix.protocols.control import compile_control, load_control
-from entanglix.protocols.sweep import compile_sweep, load_sweep
+from entanglix.protocols.simulate import compile_simulation, simulate
+from entanglix.protocols.sweep import compile_sweep, load_sweep, sweep
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -429,31 +430,124 @@ def sweep_files(directory):
     return path
 
 
-def compiled(path, target):
+def compiled(path, target, monkeypatch=None):
+    """The frozen sweep; with ``monkeypatch``, this process then reads the gate's handover."""
     target.mkdir()
-    compile_sweep(path, target, [], EXAMPLES.parent)
+    gate = compile_sweep(path, target, [], EXAMPLES.parent)
+    if monkeypatch is not None:
+        monkeypatch.setenv("ENTANGLIX_SUBSYSTEMS", gate["subsystems"])
     return target
 
 
-def test_a_sweep_builds_each_circuit_once_per_process(tmp_path, monkeypatch):
+def test_a_sweep_solves_its_base_once_and_builds_a_varied_circuit_once(tmp_path, monkeypatch):
     path = sweep_files(tmp_path)
     counts = counted(monkeypatch)
-    frozen = compiled(path, tmp_path / "compiled")
-    # Submission: the authored system, then the base's two overrides; no point is built.
-    assert counts == {"build": 2, "solve": 4, "constructor": 1, "assembly": 2}
+    frozen = compiled(path, tmp_path / "compiled", monkeypatch)
+    # Submission: the base with its overrides; no point is built.
+    assert counts == {"build": 2, "solve": 2, "constructor": 1, "assembly": 1}
     for key in counts:
         counts[key] = 0
-    loaded = load_sweep(frozen)
-    assert counts == {"build": 2, "solve": 2, "constructor": 1, "assembly": 1}
+    loaded = load_sweep(frozen, loader=protocols.handed_over())
+    assert counts == {"build": 0, "solve": 0, "constructor": 0, "assembly": 1}
     energies = [np.linalg.eigvalsh(point.system.hamiltonian_ghz.full()) for point in loaded.points]
-    # One solve for each change of a's EJ; the base's own value counts as one.
-    assert counts == {"build": 2, "solve": 5, "constructor": 1, "assembly": 7}
+    # Only a's circuit varies: built at the first point, then solved at each change of its EJ.
+    assert counts == {"build": 1, "solve": 3, "constructor": 0, "assembly": 7}
     assert len(loaded.points) == len(energies) == 6
     for index, (ej, g) in enumerate((ej, g) for ej in (4.0, 5.0, 6.5) for g in (0.0, 0.1)):
         fresh = load_system(tmp_path / "system.toml", parameters={"a.EJ": ej, "b.phi": 0.1, "g": g})
         np.testing.assert_allclose(
             energies[index], np.linalg.eigvalsh(fresh.hamiltonian_ghz.full()), atol=1e-9
         )
+
+
+def simulated(directory, document, **parameters):
+    """A frozen spectrum of a system, its overrides applied, and its gate's record."""
+    write(directory, document, leaf=fluxonium("leaf"))
+    spec = {
+        "format_version": "0.2.0",
+        "system": "system.toml",
+        "kind": "spectrum",
+        "levels": 4,
+        "parameters": parameters,
+    }
+    (directory / "simulate.toml").write_text(tomli_w.dumps(spec))
+    (directory / "compiled").mkdir()
+    gate = compile_simulation(
+        directory / "simulate.toml", directory / "compiled", [], EXAMPLES.parent
+    )
+    return directory / "compiled/system.toml", gate
+
+
+@pytest.mark.parametrize("name", ["composite", "fluxonium", "transmon_pair"])
+def test_a_job_reuses_what_its_gate_solved(tmp_path, monkeypatch, name):
+    document = {"composite": composite, "fluxonium": fluxonium, "transmon_pair": transmon_pair}[
+        name
+    ]()
+    parameters = {"a.EJ": 5.0, "g": 0.05} if name == "composite" else {"EJ": 5.0}
+    counts = counted(monkeypatch)
+    frozen, gate = simulated(tmp_path, document, **parameters)
+    # The overrides are applied before the one build.
+    assert counts["build"] == counts["solve"] == (2 if name == "composite" else 1)
+    monkeypatch.setenv("ENTANGLIX_SUBSYSTEMS", gate["subsystems"])
+    before = {key: counts[key] for key in ("build", "solve", "constructor")}
+    model = protocols.handed_over().load(frozen)
+    assert before == {key: counts[key] for key in before}
+    fresh = load_system(frozen)
+    assert model.provenance == fresh.provenance
+    np.testing.assert_allclose(
+        np.linalg.eigvalsh(model.hamiltonian_ghz.full()),
+        np.linalg.eigvalsh(fresh.hamiltonian_ghz.full()),
+        atol=1e-9,
+    )
+    # A changed value is never taken from the handover.
+    content = tomllib.loads(frozen.read_text())
+    parameter = content["parameters"]["g" if name == "composite" else "EJ"]
+    parameter["value"] *= 1.1
+    changed = tomli_w.dumps(content).encode()
+    np.testing.assert_allclose(
+        np.linalg.eigvalsh(
+            protocols.handed_over().load(frozen, content=changed).hamiltonian_ghz.full()
+        ),
+        np.linalg.eigvalsh(load_system(frozen, content=changed).hamiltonian_ghz.full()),
+        atol=1e-9,
+    )
+
+
+def test_a_changed_handover_is_refused(tmp_path, monkeypatch):
+    _, gate = simulated(tmp_path, fluxonium())
+    monkeypatch.setenv("ENTANGLIX_SUBSYSTEMS", gate["subsystems"])
+    path = Path(gate["subsystems"].partition(":")[2])
+    path.write_bytes(path.read_bytes() + b"#")
+    with pytest.raises(ValueError, match="solved subsystems changed after launch validation"):
+        protocols.handed_over()
+
+
+@pytest.mark.parametrize("workers", [None, 1, 2])
+def test_a_launch_builds_its_circuits_once(tmp_path, monkeypatch, runner_repository, workers):
+    """A simulation, or a sweep over a composite's coupling, on one process or two workers."""
+    source = runner_repository / "src/entanglix/models.py"
+    marker = "    def _build(self, spec: SystemSpec) -> None:\n"
+    text = source.read_text()
+    assert marker in text
+    source.write_text(
+        text.replace(
+            marker,
+            marker
+            + "        import os, sys\n"
+            + '        with open(os.environ["BUILD_LOG"], "a") as log:\n'
+            + '            log.write(f"{sys.argv[1]}\\n")\n',
+        )
+    )
+    monkeypatch.setenv("BUILD_LOG", str(tmp_path / "builds.log"))
+    path = sweep_files(tmp_path)
+    grid = tomllib.loads(path.read_text())
+    grid["axes"] = grid["axes"][1:]
+    path.write_text(tomli_w.dumps({**grid, "workers": workers or 1}))
+    launch, protocol = (sweep, path) if workers else (simulate, tmp_path / "simulate.toml")
+    launched = launch(protocol, runs_root=tmp_path / "runs", repository=runner_repository)
+    assert launched["status"] == "completed"
+    # Both circuits, by the gate alone.
+    assert (tmp_path / "builds.log").read_text().split() == ["check", "check"]
 
 
 def test_frozen_points_hold_their_own_copy_of_a_shared_file(tmp_path):
