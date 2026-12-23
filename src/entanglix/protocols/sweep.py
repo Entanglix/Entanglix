@@ -16,7 +16,7 @@ from pydantic import Field, model_validator
 
 from entanglix.engines.selection import EngineSelectionError, evolves_open_systems
 from entanglix.evolution import refuse_dissipation
-from entanglix.models import StrictModel, SystemLoader, check_values
+from entanglix.models import FORMAT_VERSION, FormatVersion, StrictModel, SystemLoader, check_values
 from entanglix.protocols import override_parameters, target_fields
 from entanglix.protocols.plans import LoadedPlan, load_plan, read_plan
 from entanglix.protocols.simulate import (
@@ -56,7 +56,7 @@ STORES = {
 
 
 class SweepSpec(StrictModel):
-    format_version: Literal[2]
+    format_version: FormatVersion
     base: str
     axes: list[Axis] = Field(min_length=1)
     store: Literal["quantities", "energies", "eigenvectors", "final", "all"] | None = None
@@ -267,7 +267,7 @@ def compile_sweep(
     (directory / "sweep-manifest.toml").write_text(
         tomli_w.dumps(
             {
-                "format_version": 2,
+                "format_version": FORMAT_VERSION,
                 "kind": gate["kind"],
                 "shape": shape,
                 "base_inputs": list(gate["inputs"]),

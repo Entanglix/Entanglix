@@ -13,8 +13,15 @@ import scqubits as scq
 from scipy.constants import e, h
 
 from entanglix.engines import EvolutionInputError, evolve_cpu
-from entanglix.models import SpecError, SystemSpec, load_system
+from entanglix.investigations import InvestigationSpec
+from entanglix.measurements import DatasetSpec
+from entanglix.models import FORMAT_VERSION, SpecError, SystemSpec, load_system
 from entanglix.protocols import with_parameters
+from entanglix.protocols.calibrate import CalibrationSpec
+from entanglix.protocols.control import ControlSpec
+from entanglix.protocols.plans import ExecutionPlan
+from entanglix.protocols.simulate import SimulationSpec
+from entanglix.protocols.sweep import SweepSpec
 
 ROOT = Path(__file__).resolve().parents[1]
 TWO_LEVEL = ROOT / "examples/two-level/system.toml"
@@ -25,7 +32,7 @@ def test_readout_example_validates():
     assert load_system(ROOT / "examples/readout/system.toml").dimensions == (5, 6)
 
 
-PAIR = """format_version = 2
+PAIR = """format_version = "0.2.0"
 id = "pair"
 
 [units]
@@ -283,3 +290,25 @@ def test_cli_and_generated_schema(tmp_path):
     assert invalid.stdout == ""
     committed_schema = json.loads((ROOT / "schemas/system.schema.json").read_text())
     assert committed_schema == SystemSpec.model_json_schema()
+
+
+def test_every_input_kind_takes_only_the_current_format(tmp_path):
+    for model in (
+        SystemSpec,
+        SimulationSpec,
+        SweepSpec,
+        ControlSpec,
+        CalibrationSpec,
+        DatasetSpec,
+        InvestigationSpec,
+        ExecutionPlan,
+    ):
+        declared = model.model_json_schema()["properties"]["format_version"]
+        assert declared["const"] == FORMAT_VERSION, model.__name__
+    source = _copy_two_level(tmp_path)
+    current = f'format_version = "{FORMAT_VERSION}"'
+    text = source.read_text()
+    for outdated in ("1", "3", '"0.1.0"'):
+        source.write_text(text.replace(current, f"format_version = {outdated}"))
+        with pytest.raises(SpecError, match=f"format_version: Input should be '{FORMAT_VERSION}'"):
+            load_system(source)

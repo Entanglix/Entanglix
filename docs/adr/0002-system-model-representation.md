@@ -1,6 +1,6 @@
 # ADR-0002: System Model Representation
 
-**Date:** 2026-09-29, revised 2026-11-22
+**Date:** 2026-09-29, revised 2026-12-22
 **Status:** Accepted
 **Purpose:** fix how a system specification describes circuits, coupled subsystems, and explicit operators, so that an authored file keeps one physical meaning across scqubits versions and engine exports. The syntax and field reference are documented with the implementation.
 
@@ -54,9 +54,9 @@ A multi-node circuit's full construction basis is the product of its coordinates
   - each group is diagonalized in its construction basis, and the circuit is then diagonalized in the product of the groups' kept eigenstates, keeping `retained_levels` of them;
   - groups are not nested.
 - The partition and the group levels are declared explicitly, like cutoffs. `validate` offers one coordinate per group as a partition to adopt; the levels are the author's.
-- The hierarchy is part of system format version 2. A version-1 multi-node circuit is refused at construction with a diagnostic that gives the partition to adopt; runs that froze one remain inspectable ([ADR-0009](0009-published-formats.md) §2.1). Version-1 files without a multi-node circuit are unaffected.
+- A multi-node circuit without a hierarchy is refused at construction, with a diagnostic that gives the partition to adopt.
 
-**Rationale:** these meanings follow scqubits' conventions, and keeping cutoffs separate from retained levels lets each one be refined independently, as ADR-0001 §3.3 requires. Diagonalizing groups first bounds a multi-node circuit's basis by the product of the groups' kept levels, not the product of every coordinate's basis. How fast a partition converges depends on the circuit and its transformation, so neither the partition nor the levels has a default, and the group levels are refined like the other truncations. A single group would be the full basis, so at least two are required. Requiring a hierarchy keeps one construction path for multi-node circuits. A newly required field changes the format version ([ADR-0009](0009-published-formats.md) §2.1).
+**Rationale:** these meanings follow scqubits' conventions, and keeping cutoffs separate from retained levels lets each one be refined independently, as ADR-0001 §3.3 requires. Diagonalizing groups first bounds a multi-node circuit's basis by the product of the groups' kept levels, not the product of every coordinate's basis. How fast a partition converges depends on the circuit and its transformation, so neither the partition nor the levels has a default, and the group levels are refined like the other truncations. A single group would be the full basis, so at least two are required. Requiring a hierarchy keeps one construction path for multi-node circuits.
 
 ### 2.5 Biases
 
@@ -67,7 +67,7 @@ A multi-node circuit's full construction basis is the product of its coordinates
   - `validate` reports the derived offset of each coordinate.
 - Offsets enter charging terms as `n − ng` on every construction path. Adapters convert to each backend's convention, which differs between scqubits' `Circuit` (`n + ng`) and `Transmon` (`n − ng`) classes.
 - The `transmon` constructor keeps its conventional `ng`. The `fluxonium` constructor has no offset, because its coordinate is extended.
-- A node offset and `ng` are numbers or references to a dimensionless parameter. The reference form is part of system format version 3; files in earlier versions keep numbers.
+- A node offset and `ng` are numbers or references to a dimensionless parameter.
 - **Static flux biases**, in `Phi0`, are attached to loops identified by closure branches:
   - the specification gives a complete closure set, one closure branch per independent loop, and each branch is passed to scqubits as a closure branch;
   - positive flux follows the closure branch's direction, from its first node to its second;
@@ -137,7 +137,7 @@ Operators are referenced as `<subsystem>.<name>`. Available names depend on the 
 | Unpinned transformation for multi-node circuits | A scqubits upgrade could silently reassign cutoffs in existing files |
 | Construction basis for composites | Much larger dimensions for composites and dynamics |
 | Full construction basis for multi-node circuits | Grows as the product of the coordinates' bases and soon cannot be diagonalized |
-| Optional hierarchy, with the full basis when absent | Keeps version-1 multi-node files constructible, but leaves two construction paths, one of which fails at realistic cutoffs |
+| Optional hierarchy, with the full basis when absent | Leaves two construction paths, one of which fails at realistic cutoffs |
 | A default partition or default group levels | Convergence depends on the circuit and its transformation; a default would hide a truncation choice |
 | Composites tensored by Entanglix's own code | A second construction beside scqubits'; labels would need a separately built `HilbertSpace` kept in agreement with it |
 | Explicit-operator subsystems diagonalized for the `HilbertSpace` | Replaces the declared basis, which may carry computational-state meaning |

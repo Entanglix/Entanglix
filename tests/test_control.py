@@ -46,7 +46,7 @@ def control_files(tmp_path):
     system["dissipators"][0]["factors"] = ["x"]
     (tmp_path / "system.toml").write_text(tomli_w.dumps(system))
     definition = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "system": "system.toml",
         "frame": {
             "frequencies_ghz": {system["id"]: 0.2},

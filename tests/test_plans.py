@@ -44,7 +44,7 @@ def plan_files(tmp_path):
         shutil.copyfile(ROOT / "examples/two-level" / name, tmp_path / name)
     np.savez(tmp_path / "state.npz", initial_state=np.array([1, 1j]) / np.sqrt(2))
     definition = {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "kind": "lindblad",
         "engine": "qutip-cpu",
         "evolution": {
@@ -371,7 +371,7 @@ def test_dynamiqs_simulation_runs_in_configured_exact_cpu_environment(
 @pytest.mark.parametrize("levels", [None, 0, True, 3])
 def test_spectrum_requires_valid_reported_levels(plan_files, levels):
     root, _ = plan_files
-    plan = {"format_version": 2, "kind": "spectrum"}
+    plan = {"format_version": "0.2.0", "kind": "spectrum"}
     if levels is not None:
         plan["levels"] = levels
     (root / "plan.toml").write_text(tomli_w.dumps(plan))

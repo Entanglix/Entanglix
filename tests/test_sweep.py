@@ -34,7 +34,7 @@ def sweep_files(root, *, kind="lindblad", device="cpu", axes=2):
         spec["evolution"]["drive_amplitudes_ghz"] = {}
     base.write_text(tomli_w.dumps(spec))
     grid = {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "base": base.name,
         "axes": [
             {
@@ -634,7 +634,7 @@ def test_integrity_covers_updated_points(tmp_path, runner_repository, workers):
     state[0], state[1] = 1 / np.sqrt(2), 1j / np.sqrt(2)
     np.savez(tmp_path / "state.npz", psi=state)
     spec = {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "system": "system.toml",
         "parameters": {"phi": 0.25, "EL": 0.4},
         "evolution": {
@@ -646,7 +646,7 @@ def test_integrity_covers_updated_points(tmp_path, runner_repository, workers):
     }
     (tmp_path / "simulate.toml").write_text(tomli_w.dumps(spec))
     grid = {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "base": "simulate.toml",
         "axes": [
             {"id": "phi", "target": "parameters.phi", "values": [0.1, 0.4]},
@@ -664,8 +664,11 @@ def test_integrity_covers_updated_points(tmp_path, runner_repository, workers):
     assert integrity["coverage"]["checked_points"] == [0, 1, 2, 3]
 
 
-def as_format_1(run):
-    """Rewrite a completed sweep's records as format 1 wrote them."""
+def as_0_1_0(run):
+    """Rewrite a completed sweep's frozen inputs and records as release 0.1.0 wrote them.
+
+    Its verification runs are bound to the rewritten result, as they were to the original.
+    """
     metric = {"excited_population": {"kind": "endpoint_real", "observable": "excited"}}
     for path in [*run.glob("spec/points/*/plan.toml"), run / "spec/plan.toml"]:
         if path.exists():
@@ -674,6 +677,9 @@ def as_format_1(run):
             document.update(format_version=1, metrics=metric, segment_tolerances={})
             path.chmod(0o644)
             path.write_text(tomli_w.dumps(document))
+    for path in run.glob("spec/**/system.toml"):
+        path.chmod(0o644)
+        path.write_text(tomli_w.dumps({**_load_record(path), "format_version": 1}))
     for name, changes in {
         "simulate.toml": {"metrics": metric, "segment_tolerances": {"excited": 0.01}},
         "sweep.toml": {
@@ -710,9 +716,20 @@ def as_format_1(run):
             for artifact in result["artifacts"].values():
                 artifact["sha256"] = _digest((run / artifact["path"]).read_bytes())
         publish_toml(path, result, replace=True)
+    binding = {
+        "source_result_sha256": _digest((run / "result.toml").read_bytes()),
+        "source_artifact_sha256": result["artifacts"]["output"]["sha256"],
+    }
+    for path in run.parent.glob("*/run.toml"):
+        manifest = _load_record(path)
+        if manifest["protocol"] == "verification":
+            manifest["launch"].update(binding)
+            publish_toml(path, manifest, replace=True)
+            report = _load_record(path.with_name("result.toml"))
+            publish_toml(path.with_name("result.toml"), {**report, **binding}, replace=True)
 
 
-def test_an_earlier_format_run_stays_readable(tmp_path, runner_repository):
+def test_a_run_of_an_earlier_release_stays_readable(tmp_path, runner_repository):
     from entanglix.catalog import register_result
     from entanglix.mcp_views import run_view
     from entanglix.runner import list_runs
@@ -720,15 +737,19 @@ def test_an_earlier_format_run_stays_readable(tmp_path, runner_repository):
     path, _ = sweep_files(tmp_path, axes=1)
     run = Path(sweep(path, runs_root=tmp_path / "runs", repository=runner_repository)["path"])
     check_report(run, ("integrity",), runner_repository)
-    values = read_run(run)["result"]["metrics"]["excited"]
-    as_format_1(run)
+    before = read_run(run)
+    values = before["result"]["metrics"]["excited"]
+    as_0_1_0(run)
     record = read_run(run)
     assert record["status"] == "completed" and record["failed_count"] == 0
     assert record["result"]["metrics"] == {"excited_population": values}
     progress = record["sweep_progress"]["completed_points"]
     assert [item["metrics"]["excited_population"] for item in progress] == values
-    # Its check history is kept; new checks and replays belong to the current format.
-    assert [item["status"] for item in record["verification"]] == ["completed"]
+    # Its check history is kept; whatever parses its frozen inputs is refused.
+    [verified] = record["verification"]
+    assert verified["status"] == "completed" and verified["source_matches"]
+    assert verified["checks"] == before["verification"][0]["checks"]
+    assert [item["name"] for item in verified["checks"]] == ["integrity"]
     assert record["check_listing"]["checks"] == []
     assert "format_version" in record["check_listing"]["reason"]
     assert run_view(record)["result"]["metrics"] == {"excited_population": values}
@@ -737,8 +758,8 @@ def test_an_earlier_format_run_stays_readable(tmp_path, runner_repository):
         check_run(run, ("integrity",), repository=runner_repository)
     with pytest.raises(ValueError, match="format_version"):
         rerun(run, repository=runner_repository)
-    staged = register_result(run, "device", claim="an earlier point", point=1)
-    assert staged["context"]["sweep"]["values"] == {"parameters.f0": 0.3}
+    with pytest.raises(ValueError, match="format_version"):
+        register_result(run, "device", claim="an earlier point", point=1)
 
 
 @pytest.mark.parametrize(

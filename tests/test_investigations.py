@@ -29,7 +29,7 @@ from entanglix.runner import list_capabilities, publish_toml
 @pytest.fixture
 def terms():
     return {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "question": "Which amplitudes bracket the declared coherence loss?",
         "assumptions": ["Coherence decreases along the sampled line."],
         "scope": {

@@ -51,7 +51,7 @@ def terms():
     system = digest(EXAMPLE / "system.toml")
     capacitance = {"target": "parameters.Csh", "range": list(RANGE)}
     return {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "question": (
             "Which shunt capacitance in 10-90 fF gives the highest worst-sample fidelity of a "
             "6 ns X gate under a 0.15 GHz Rabi-rate bound, over the declared offset-charge and "

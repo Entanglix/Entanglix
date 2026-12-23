@@ -36,7 +36,7 @@ id = "z"
 source = "fixed.toml"
 """
 )
-FIXED = """format_version = 1
+FIXED = """format_version = "0.2.0"
 id = "fixed"
 [units]
 energy = "GHz"

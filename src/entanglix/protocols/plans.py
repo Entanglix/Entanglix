@@ -14,7 +14,7 @@ from pydantic import Field, model_validator
 
 from entanglix.engines.frames import prepare_dynamics
 from entanglix.evolution import Carrier, EvolutionInput, RotatingFrame, normalize_input
-from entanglix.models import ConstructedSystem, StrictModel, load_system
+from entanglix.models import ConstructedSystem, FormatVersion, StrictModel, load_system
 from entanglix.quantities import (
     Observable,
     PythonQuantity,
@@ -27,7 +27,7 @@ from entanglix.quantities import (
 class Refinement(StrictModel):
     retained_levels_step: int = Field(strict=True, gt=0)
     cutoff_steps: dict[str, Annotated[int, Field(strict=True, gt=0)]] = Field(default_factory=dict)
-    # Omitted when empty, so declarations without a hierarchy dump as before.
+    # Omitted when empty.
     hierarchy_levels_steps: list[Annotated[int, Field(strict=True, gt=0)]] = Field(
         default_factory=list, exclude_if=lambda steps: not steps
     )
@@ -61,7 +61,7 @@ QuantityName = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_]*$")]
 
 
 class ExecutionPlan(StrictModel):
-    format_version: Literal[2]
+    format_version: FormatVersion
     kind: Literal["lindblad", "schrodinger", "spectrum"]
     # Any built-in or plugin name; availability and capabilities are resolved at admission.
     engine: str = Field(default="qutip-cpu", pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")

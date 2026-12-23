@@ -64,7 +64,7 @@ COUNTS = {
     1: {"A": (10, 4), "B": (5, 1), "C": (1, 1), "D": (1, 1), "E": (1, 2)},
     2: {"A": (100, 4), "B": (20, 1), "C": (5, 2), "D": (10, 4), "E": (20, 8)},
 }
-SPEC = """format_version = 1
+SPEC = """format_version = "0.2.0"
 id = "squid_transmon"
 [units]
 energy = "GHz"

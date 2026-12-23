@@ -27,7 +27,7 @@ def test_same_engine_segment_scientific_regressions(tmp_path, case, engine_name)
 
     path, spec = protocol_files(tmp_path)
     system = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "id": "segment_regression",
         "units": {"energy": "GHz", "time": "ns"},
         "model": {

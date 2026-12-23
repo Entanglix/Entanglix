@@ -31,7 +31,7 @@ def files(directory, *, kind="lindblad"):
     for name in ("system.toml", "operators.npz"):
         shutil.copyfile(ROOT / "examples/two-level" / name, directory / name)
     np.savez(directory / "state.npz", initial=np.array([1, 1j]) / np.sqrt(2))
-    plan = {"format_version": 2, "kind": kind, "engine": "qutip-cpu"}
+    plan = {"format_version": "0.2.0", "kind": kind, "engine": "qutip-cpu"}
     if kind != "spectrum":
         plan["evolution"] = {
             "array_file": "state.npz",
@@ -95,7 +95,7 @@ def test_reference_refines_every_subsystem_and_keeps_tensor_order(tmp_path):
         shutil.copyfile(ROOT / "examples/qubit-resonator" / name, tmp_path / name)
     np.savez(tmp_path / "state.npz", initial=np.eye(30)[7])
     plan = {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "kind": "lindblad",
         "refinement": {
             "q": {"retained_levels_step": 1, "cutoff_steps": {"theta1": 2}},
@@ -124,7 +124,7 @@ def framed_refinement(tmp_path, numbers):
         shutil.copyfile(ROOT / "examples/qubit-resonator" / name, tmp_path / name)
     np.savez(tmp_path / "state.npz", initial=np.eye(30)[7])
     plan = {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "kind": "lindblad",
         "refinement": {
             "q": {"retained_levels_step": 1, "cutoff_steps": {"theta1": 2}},
@@ -176,7 +176,7 @@ def test_reference_does_not_overwrite_another_leaf_with_a_generated_name(tmp_pat
     for name in ("qubit.toml", "refined-subsystem-0.toml"):
         (tmp_path / name).write_text(leaf)
     system = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "id": "two_qubits",
         "units": {"energy": "GHz", "time": "ns"},
         "model": {
@@ -189,7 +189,7 @@ def test_reference_does_not_overwrite_another_leaf_with_a_generated_name(tmp_pat
     }
     (tmp_path / "system.toml").write_text(tomli_w.dumps(system))
     plan = {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "kind": "spectrum",
         "levels": 4,
         "refinement": {
@@ -357,7 +357,7 @@ def test_spectral_refinement_detects_cutoff_and_reports_only_requested_check(
         (tmp_path / "system.toml").read_text().replace("theta1 = 60", "theta1 = 20")
     )
     plan = {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "kind": "spectrum",
         "levels": 4,
         "refinement": {
@@ -380,7 +380,7 @@ def test_spectral_refinement_compares_energies_and_not_quantities(tmp_path):
     for name in ("system.toml", "qubit.toml"):
         shutil.copyfile(ROOT / "examples/qubit-resonator" / name, tmp_path / name)
     plan = {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "kind": "spectrum",
         "levels": 5,
         "refinement": {
@@ -406,7 +406,7 @@ HIERARCHY_STEP = {
 
 
 def _spectrum_plan(directory, refinement):
-    plan = {"format_version": 2, "kind": "spectrum", "levels": 4, "refinement": refinement}
+    plan = {"format_version": "0.2.0", "kind": "spectrum", "levels": 4, "refinement": refinement}
     (directory / "plan.toml").write_text(tomli_w.dumps(plan))
     return load_plan(directory / "system.toml", directory / "plan.toml")
 
@@ -444,7 +444,7 @@ def test_refinement_steps_a_hierarchical_circuit_inside_a_composite(tmp_path):
     policy = load_policy()
     shutil.copyfile(ROOT / "examples/two-mode-circuit/system.toml", tmp_path / "circuit.toml")
     document = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "id": "circuit_and_resonator",
         "units": {"energy": "GHz", "time": "ns"},
         "model": {
@@ -491,7 +491,7 @@ def test_spectral_refinement_does_not_assign_refined_dressed_labels(tmp_path):
         "retained_levels": 3,
     }
     document = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "id": "resonant",
         "units": {"energy": "GHz", "time": "ns"},
         "model": {
@@ -507,7 +507,7 @@ def test_spectral_refinement_does_not_assign_refined_dressed_labels(tmp_path):
     }
     (tmp_path / "system.toml").write_text(tomli_w.dumps(document))
     plan = {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "kind": "spectrum",
         "levels": 5,
         "refinement": {"r": {"retained_levels_step": 1}, "s": {"retained_levels_step": 1}},
@@ -621,7 +621,7 @@ def test_below_policy_refinement_is_reported_and_does_not_restrict_plan(tmp_path
     for name in ("system.toml", "qubit.toml"):
         shutil.copyfile(ROOT / "examples/qubit-resonator" / name, tmp_path / name)
     plan = {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "kind": "spectrum",
         "levels": 4,
         "refinement": {

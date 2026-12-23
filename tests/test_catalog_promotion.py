@@ -141,6 +141,20 @@ def test_script_device_has_no_builtin_checks_and_remains_readable_without_its_so
     assert (root / entry["device"]["path"] / "operators.npz").is_file()
 
 
+def test_an_outdated_device_a_script_run_staged_is_not_promoted(tmp_path):
+    inputs = {name: ROOT / "examples/two-level" / name for name in ("system.toml", "operators.npz")}
+    gate = {"system_id": "two_level_reference", "inputs": inputs}
+    root = tmp_path / "runs"
+    run = completed(root, gate, "script", {}, kind="script")
+    staged = register_result(run, "device", claim="staged by an earlier release")
+    system = root / staged["device"]["path"] / "system.toml"
+    system.chmod(0o644)
+    system.write_text(system.read_text().replace('"0.2.0"', "1"))
+    with pytest.raises(ValueError, match="format_version"):
+        promote(staged["staged_id"], root)
+    assert not (root / "_catalog/entries").exists()
+
+
 @pytest.mark.parametrize(
     "name", ["integrity", "segments", "spectral_refinement", "replay", "constraints"]
 )
@@ -173,20 +187,8 @@ def test_a_later_pass_does_not_erase_a_failure(tmp_path):
         promote(staged["staged_id"], tmp_path / "runs")
 
 
-@pytest.mark.parametrize("earlier", [False, True])
-def test_sweep_uses_the_selected_point_outcome_and_leaves_unsampled_checks_missing(
-    tmp_path, earlier
-):
-    run = sweep_run(tmp_path / "source", earlier=earlier)
-    # Only a format 1 sweep could declare an expectation; its recorded check still counts.
-    declared = [
-        outcome(
-            "declared_expectation",
-            "fail",
-            coverage={"checked_points": [0, 1]},
-            failure_meaning="declared expectation violated",
-        )
-    ]
+def test_sweep_uses_the_selected_point_outcome_and_leaves_unsampled_checks_missing(tmp_path):
+    run = sweep_run(tmp_path / "source")
     verification(
         run,
         [
@@ -204,19 +206,14 @@ def test_sweep_uses_the_selected_point_outcome_and_leaves_unsampled_checks_missi
                 coverage={"checked_points": [0]},
                 points=[{"index": 0, **outcome("segments")}],
             ),
-            *(declared if earlier else []),
         ],
     )
     staged = register_result(run, "device", claim="second point", point=1)
     assert staged["context"]["sweep"]["values"]["parameters.f0"] == 0.3
     entry = promote(staged["staged_id"], tmp_path / "runs")
-    assert [(item["name"], item["outcome"]) for item in entry["checks"]] == [
-        ("integrity", "pass"),
-        *([("declared_expectation", "fail")] if earlier else []),
-    ]
-    assert entry["checks_not_run"] == ([] if earlier else ["segments", "diagnostics"])
-    assert ("checks_unlisted" in entry) == earlier
-    # A failure recorded at the point blocks it in either format.
+    assert [(item["name"], item["outcome"]) for item in entry["checks"]] == [("integrity", "pass")]
+    assert entry["checks_not_run"] == ["segments", "diagnostics"]
+    # A failure recorded at the point blocks it.
     staged = register_result(run, "device", claim="first point", point=0)
     with pytest.raises(ValueError, match="integrity failed"):
         promote(staged["staged_id"], tmp_path / "runs")

@@ -213,7 +213,7 @@ def test_submission_refuses_a_quantity_the_model_cannot_have(tmp_path, model, qu
     for source in (EXAMPLES / model).glob("*.toml"):
         shutil.copyfile(source, tmp_path / source.name)
     spec = {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "system": "system.toml",
         "kind": "spectrum",
         "levels": 3,
@@ -274,7 +274,7 @@ def readout_sweep(root, quantities, content=ELEMENT, *, values=(12.0, 13.5, 15.0
     shutil.copyfile(EXAMPLES / "readout/system.toml", root / "system.toml")
     (root / "quantities.py").write_text(content)
     spec = {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "system": "system.toml",
         "kind": "spectrum",
         "levels": 5,
@@ -283,7 +283,7 @@ def readout_sweep(root, quantities, content=ELEMENT, *, values=(12.0, 13.5, 15.0
     }
     (root / "simulate.toml").write_text(tomli_w.dumps(spec))
     document = {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "base": "simulate.toml",
         "axes": [{"id": "EJ", "target": "parameters.EJ", "values": list(values)}],
         **grid,

@@ -322,9 +322,9 @@ def test_a_run_source_reached_through_a_link_outside_the_runs_root_is_refused(co
     assert not list(directory.iterdir())
 
 
-def test_an_early_run_pulse_without_kind_is_frozen_as_a_zero_order_start(control_files):
+def test_an_outdated_run_still_supplies_its_pulse_as_a_start(control_files):
     path, definition = control_files
-    source = control_run(control_files, path.parent, amplitudes=AMPLITUDES, kind=None)
+    source = control_run(control_files, path.parent, amplitudes=AMPLITUDES, outdated=True)
     del definition["pulse"]["seed"]
     definition["starting_pulse"] = {"run": f"{source.parent.name}/{source.name}"}
     path.write_text(tomli_w.dumps(definition))
@@ -346,7 +346,7 @@ def test_base_binds_its_starting_file_and_replays_from_the_frozen_copy(
     authored = path.with_name("start.npz").read_bytes()
     inputs = {**load_control(path).input_digests, STARTING_PULSE: _digest(authored)}
     terms = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "question": "Does the gate solve from the supplied start?",
         "assumptions": ["Closed rotating-frame model."],
         "scope": {

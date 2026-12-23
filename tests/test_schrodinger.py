@@ -205,7 +205,7 @@ def test_a_plugin_engine_that_declares_kets_is_admitted(tmp_path, monkeypatch):
 def test_a_sweep_point_with_a_positive_rate_refuses_the_sweep(tmp_path):
     path, _ = ket_files(tmp_path)
     grid = {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "base": path.name,
         "axes": [{"id": "rate", "target": "parameters.rate", "values": [0.0, 0.1]}],
     }
@@ -219,7 +219,7 @@ def test_a_sweep_point_with_a_positive_rate_refuses_the_sweep(tmp_path):
 def test_a_ket_sweep_stores_kets(tmp_path, runner_repository, store):
     path, _ = ket_files(tmp_path)
     grid = {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "base": path.name,
         "store": store,
         "axes": [

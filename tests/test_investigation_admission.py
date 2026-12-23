@@ -44,7 +44,7 @@ from entanglix.runner import (
 @pytest.fixture
 def study(tmp_path):
     system = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "id": "study",
         "units": {"energy": "GHz", "time": "ns"},
         "parameters": {"frequency": {"value": 0.2, "unit": "GHz"}},
@@ -68,7 +68,7 @@ def study(tmp_path):
         "drives": [{"id": "pulse", "factors": ["r.position"]}],
     }
     spec = {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "system": "system.toml",
         "parameters": {"frequency": 0.2},
         "evolution": {
@@ -83,7 +83,7 @@ def study(tmp_path):
     protocol = tmp_path / "simulate.toml"
     protocol.write_text(tomli_w.dumps(spec))
     terms = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "question": "Characterize pulse amplitude.",
         "assumptions": [],
         "scope": {
@@ -227,7 +227,7 @@ def test_base_digests_operations_and_dry_run_are_admission_gates(study, runner_r
 def test_sweep_validates_each_point_and_replays_base(study, runner_repository):
     protocol = study[0].parent / "sweep.toml"
     document = {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "base": "simulate.toml",
         "axes": [
             {"id": "frequency", "target": "parameters.frequency", "values": [0.2, 0.3]},
@@ -426,7 +426,7 @@ def admission(tmp_path):
     lock = tmp_path / "uv.lock"
     lock.write_text("version = 1\n")
     terms = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "question": "Exercise accounting.",
         "assumptions": [],
         "scope": {

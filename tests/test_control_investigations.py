@@ -61,7 +61,7 @@ def control_study(control_files, plugin_repository, tmp_path):
     protocol = tmp_path / "gate.toml"
     protocol.write_text("# Authored base, not canonical TOML\n" + tomli_w.dumps(definition))
     terms = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "question": "Establish the declared X gate and report its requested checks.",
         "assumptions": ["Closed rotating-frame model."],
         "scope": {

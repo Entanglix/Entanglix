@@ -21,7 +21,7 @@ digests of the intended files, for example using `sha256sum system.toml simulate
 Include all model, protocol, and data files in the permitted bundle.
 
 ```toml
-format_version = 1
+format_version = "0.2.0"
 question = "Which amplitudes bracket an additional coherence loss of 0.01?"
 assumptions = ["Coherence decreases with amplitude at the sampled points."]
 review_criteria = ["A wider amplitude range needs user review."]

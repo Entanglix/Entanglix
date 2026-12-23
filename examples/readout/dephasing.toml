@@ -1,4 +1,4 @@
-format_version = 2
+format_version = "0.2.0"
 base = "readout.toml"
 # Segments restart from stored states, so every state is kept.
 store = "all"

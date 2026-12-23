@@ -34,7 +34,6 @@ def write(directory, document, **files):
 def transmon_pair():
     """Two capacitively coupled transmons as one hierarchical circuit, at nonzero offsets."""
     document = tomllib.loads((EXAMPLES / "two-mode-circuit/system.toml").read_text())
-    document["format_version"] = 3
     document["parameters"] = {
         "EJ": declared(15.0, "GHz"),
         "C": declared(60.0, "fF"),
@@ -70,7 +69,7 @@ def fluxonium_pair():
         return {"id": identifier, "kind": kind, "nodes": nodes, **values}
 
     return {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "id": "fluxonium_pair",
         "units": {"energy": "GHz", "time": "ns"},
         "parameters": {
@@ -121,7 +120,7 @@ def fluxonium_pair():
 def composite():
     """Two subsystems sharing one circuit file, a constructor, and a swept coefficient."""
     return {
-        "format_version": 3,
+        "format_version": "0.2.0",
         "id": "composite",
         "units": {"energy": "GHz", "time": "ns"},
         "parameters": {
@@ -340,30 +339,17 @@ def test_a_failed_update_is_followed_by_a_fresh_build(tmp_path, monkeypatch):
     assert_equal(updated, build(path, values))
 
 
-def test_offset_references_need_format_3_and_a_dimensionless_parameter(tmp_path):
+def test_offset_references_need_a_dimensionless_parameter(tmp_path):
     document = transmon_pair()
     literal = load_system(write(tmp_path, document))
     document["model"]["offset_charges"] = {"1": 0.1, "2": 0.2}
     numeric = load_system(write(tmp_path, document))
     np.testing.assert_array_equal(literal.hamiltonian_ghz, numeric.hamiltonian_ghz)
     assert literal.provenance["node_offsets"] == {"1": 0.1, "2": 0.2}
-    # Numbers stay valid in both earlier formats.
-    for version in (1, 2):
-        single = tomllib.loads((EXAMPLES / "junction-shunt/system.toml").read_text())
-        single["format_version"] = version
-        load_system(write(tmp_path, single))
     document["model"]["offset_charges"] = {"1": ref("ng"), "2": 0.2}
-    document["format_version"] = 2
-    with pytest.raises(SpecError, match="requires format_version = 3"):
-        load_system(write(tmp_path, document))
-    document["format_version"] = 3
     document["parameters"]["ng"]["unit"] = "GHz"
     with pytest.raises(SpecError, match="offset_charges.1: expected dimensionless"):
         load_system(write(tmp_path, document))
-    other = composite()
-    other["format_version"] = 2
-    with pytest.raises(SpecError, match="requires format_version = 3"):
-        load_system(write(tmp_path, other, leaf=fluxonium("leaf")))
 
 
 def test_qualified_names_reach_one_subsystem_of_a_shared_file(tmp_path):
@@ -418,7 +404,7 @@ def sweep_files(directory):
     """A spectrum sweep over one subsystem of a shared file, which the base also overrides."""
     write(directory, composite(), leaf=fluxonium("leaf"))
     spec = {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "system": "system.toml",
         "kind": "spectrum",
         "levels": 4,
@@ -426,7 +412,7 @@ def sweep_files(directory):
     }
     (directory / "simulate.toml").write_text(tomli_w.dumps(spec))
     grid = {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "base": "simulate.toml",
         "axes": [
             {"id": "ej", "target": "parameters.a.EJ", "values": [4.0, 5.0, 6.5]},
@@ -537,7 +523,7 @@ def test_control_parameters_reach_a_referenced_subsystem(tmp_path, monkeypatch):
     changed = load_system(tmp_path / "qubit.toml", parameters={"EJ": 14.0})
     frequency = float((changed.hamiltonian_ghz[1, 1] - changed.hamiltonian_ghz[0, 0]).real)
     definition = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "system": "system.toml",
         "parameters": {"q.EJ": 14.0},
         "frame": {"frequencies_ghz": {"q": frequency, "r": frequency}, "rwa": True},

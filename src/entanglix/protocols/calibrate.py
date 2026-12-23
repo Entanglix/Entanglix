@@ -7,7 +7,7 @@ import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated
 
 import numpy as np
 import tomli_w
@@ -26,7 +26,7 @@ from entanglix.calibration import (
 )
 from entanglix.extraction import ExtractionSettings, extract, frequency_step
 from entanglix.measurements import Dataset, load_dataset
-from entanglix.models import ConstructedSystem, StrictModel, load_system
+from entanglix.models import ConstructedSystem, FormatVersion, StrictModel, load_system
 from entanglix.protocols import SystemSource, base_files, read_inputs, write_frozen
 from entanglix.protocols.plans import Refinement
 
@@ -142,7 +142,7 @@ class Conventions(StrictModel):
 
 
 class CalibrationSpec(SystemSource):
-    format_version: Literal[1]
+    format_version: FormatVersion
     datasets: list[str] = Field(min_length=1)
     parameters: dict[str, Fitted] = Field(min_length=1)
     axis_map: AxisMap | None = None

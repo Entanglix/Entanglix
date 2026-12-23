@@ -1,6 +1,6 @@
 # ADR-0008: Results Catalog
 
-**Date:** 2026-10-24, revised 2026-11-22
+**Date:** 2026-10-24, revised 2026-12-22
 **Status:** Accepted
 **Purpose:** fix what a catalogued candidate is, where catalog records live, how a candidate is staged and promoted, which recorded checks block promotion, how lineage is read, how a later job reuses a catalogued device, how a control solve starts from a supplied pulse, and what the first version leaves out. Field lists, formats, and command names are documented with the implementation.
 
@@ -72,8 +72,9 @@ Promotion is the user's decision, and the harness does only what the user reques
   - otherwise, a check on the run's result.
 - **Unusable evidence:** an attempt that is invalid, unfinished, or bound to another result is listed as unusable. It neither counts nor reads as a check that did not run.
 - **Blocking:** a counted `fail` from `integrity`, `segments`, `spectral_refinement`, `replay`, or `constraints`. These report numerical disagreement or a violated pulse constraint. A recorded failure blocks even when a later attempt of the same check passed.
-- **Recorded without blocking:** a missed coverage expectation (`holdout`), an unmet target (`target`), and a `declared_expectation` in reports on earlier sweeps. Descriptive checks never block.
+- **Recorded without blocking:** a missed coverage expectation (`holdout`) and an unmet target (`target`). Descriptive checks never block.
 - **Source mismatch:** promotion refuses when the source run is missing, or when its result, artifact, or source-file digests differ from those recorded at staging.
+- **Outdated inputs:** promotion refuses a device in an earlier format, because no job could load it, and a control run's pulse when the run's frozen inputs are in one, because its relevant checks cannot be listed ([ADR-0009](0009-published-formats.md) §2.2).
 - **The entry records:** the entry and staged IDs, the promoter, the time, the source run and its investigation, `parent_entry_ids`, each counted check with its outcome, attempt, and policy version, the relevant checks that did not run, the unusable evidence, and the claim note.
 - **A refused promotion writes nothing.**
 
@@ -173,7 +174,7 @@ Promotion is the user's decision, and the harness does only what the user reques
 - **Example:** a catalog example registers, promotes, and reuses a co-design candidate.
 - **Tests cover:**
   - **Staging:** candidates from a sweep point, a calibration solution, a control run (device, pulse, and both), a simulation's system, and files a script published; a device with a subsystem source and an operator array keeping both; a calibration-solution device carrying every fitted device value, with the undetermined ones listed; a staged device constructing the same model as its source, for a simulation with a parameter override, a sweep point, and a calibration solution; evolution axes recorded but not written; an incomplete run, a run without a design of the requested kind, and a missing selector refused; the source run unchanged; concurrent staging giving distinct immutable records.
-  - **Promotion:** an entry with no checks listing the relevant checks not run; each blocking check refusing by name; a failure at another sweep point not counted; a missed holdout coverage expectation, an unmet target, and an earlier sweep's violated expectation recorded and allowed; a design of a run in an earlier format keeping its recorded checks; a failure followed by a pass still refusing; a check bound to an earlier result listed as unusable; an artifact changed after staging and a missing source refused; a refused promotion writing nothing; a second promotion of one candidate refused; the promoter's source and OS user recorded.
+  - **Promotion:** an entry with no checks listing the relevant checks not run; each blocking check refusing by name; a failure at another sweep point not counted; a missed holdout coverage expectation and an unmet target recorded and allowed; an outdated control run's pulse and a script run's outdated device refused; a failure followed by a pass still refusing; a check bound to an earlier result listed as unusable; an artifact changed after staging and a missing source refused; a refused promotion writing nothing; a second promotion of one candidate refused; the promoter's source and OS user recorded.
   - **Reuse:** a sweep on an entry's device recording the entry and its source run; an entry and a system path together refused; a rerun needing no catalog; an investigation base whose referenced file differs from the entry's refused; launches under a base naming an entry recording it; `read_entry` listing reuses and reporting a missing source as unavailable.
   - **Starting pulse:** the baseline's first evaluation at the supplied amplitudes, including a pulse on a slightly shifted permitted grid, with the solver's own times returned; a supporting test solver refusing a particular pulse in its preflight before any attempt exists; channels reordered by ID; a missing or extra channel, a different knot count, times outside the bracket, and amplitudes or derivatives beyond the bounds refused without clipping; retained Piccolo knot times accepted; Piccolo refused, also as a fallback; a solver without the capability never receiving the pulse; `init` or `seed` beside a starting pulse refused; the source recorded for an entry, a run, and a file.
   - **Tools:** MCP and CLI parity for staging and reads, with no promote tool on the research surface.

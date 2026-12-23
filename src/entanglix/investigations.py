@@ -14,6 +14,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from entanglix.corrector import CHECK_DEFINITIONS
+from entanglix.models import FormatVersion
 from entanglix.protocols import target_fields
 from entanglix.runner import (
     _load_record,
@@ -162,7 +163,7 @@ class Evidence(Fields):
 
 
 class InvestigationSpec(Fields):
-    format_version: Literal[1]
+    format_version: FormatVersion
     question: Text
     assumptions: list[Text]
     scope: Scope

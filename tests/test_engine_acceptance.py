@@ -26,7 +26,7 @@ def test_dimension_64_complex_dissipative_agreement(tmp_path, engine_name, recor
     from entanglix.evolution import EvolutionInput
 
     document = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "id": "larger_agreement",
         "units": {"energy": "GHz", "time": "ns"},
         "model": {

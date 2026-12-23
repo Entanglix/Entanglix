@@ -31,7 +31,7 @@ result = {"cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
 Path("session-cuda.json").write_text(json.dumps(result) + "\\n")
 print(json.dumps(result))
 """
-PROTOCOL = """format_version = 2
+PROTOCOL = """format_version = "0.2.0"
 system = "system.toml"
 kind = "lindblad"
 timeout_seconds = 60

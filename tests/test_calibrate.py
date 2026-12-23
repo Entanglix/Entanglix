@@ -15,7 +15,7 @@ from entanglix.calibration import ANCHOR_FAILED, UNRESOLVED, calibrate_problem
 from entanglix.models import load_system
 from entanglix.protocols.calibrate import load_calibration, prepare
 
-FLUXONIUM = """format_version = 1
+FLUXONIUM = """format_version = "0.2.0"
 id = "fluxonium"
 [units]
 energy = "GHz"
@@ -41,7 +41,7 @@ kind = "oscillator"
 frequency = { value = 30.0, unit = "GHz" }
 retained_levels = 2
 """
-TRANSMONS = """format_version = 1
+TRANSMONS = """format_version = "0.2.0"
 id = "pair"
 [units]
 energy = "GHz"
@@ -68,7 +68,7 @@ ng = 0.0
 cutoff = 10
 retained_levels = 3
 """
-RESONATOR = """format_version = 1
+RESONATOR = """format_version = "0.2.0"
 id = "qr"
 [units]
 energy = "GHz"
@@ -154,7 +154,7 @@ def write_dataset(directory, name, arrays, level):
     np.savez(buffer, **arrays)
     (directory / f"{name}.npz").write_bytes(buffer.getvalue())
     document = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "id": name,
         "kind": "spectroscopy",
         "array_file": f"{name}.npz",
@@ -226,7 +226,7 @@ def displaced(sign, factor=0.03, values=TRUTH):
 def write_spec(directory, datasets, *, system=FLUXONIUM, **overrides):
     (directory / "system.toml").write_text(system)
     spec = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "system": "system.toml",
         "datasets": datasets,
         "parameters": {"EJ": {"scale": 0.1}, "EL": {"scale": 0.1}},

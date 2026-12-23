@@ -508,7 +508,7 @@ def oscillator(levels, *, composite=False):
         "retained_levels": levels,
     }
     document = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "id": "oscillator_probe",
         "units": {"energy": "GHz", "time": "ns"},
     }

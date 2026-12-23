@@ -752,13 +752,9 @@
   "additionalProperties": false,
   "properties": {
     "format_version": {
-      "enum": [
-        1,
-        2,
-        3
-      ],
+      "const": "0.2.0",
       "title": "Format Version",
-      "type": "integer"
+      "type": "string"
     },
     "id": {
       "minLength": 1,

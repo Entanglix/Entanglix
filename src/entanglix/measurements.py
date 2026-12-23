@@ -16,7 +16,7 @@ import numpy as np
 import tomli_w
 from pydantic import Field, ValidationError, model_validator
 
-from entanglix.models import StrictModel
+from entanglix.models import FormatVersion, StrictModel
 
 SHA256 = r"^[0-9a-f]{64}$"
 
@@ -110,7 +110,7 @@ class Split(StrictModel):
 
 
 class DatasetSpec(StrictModel):
-    format_version: Literal[1]
+    format_version: FormatVersion
     id: str = Field(min_length=1)
     kind: Literal["spectroscopy"]
     array_file: str = Field(min_length=1)

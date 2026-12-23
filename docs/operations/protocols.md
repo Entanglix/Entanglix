@@ -20,13 +20,12 @@ entanglix rerun research_runs/<system_id>/<run_id>
 
 ## Specification
 
-Version 2 uses `format_version = 2`, an adjacent `system` filename or a promoted
-device's `system_entry` ID (exactly one), and `kind =
-"lindblad"`, `"schrodinger"` or `"spectrum"`. Runs recorded in version 1 stay readable;
-they are not checked or rerun. Files must stay beside the protocol; referenced subsystem
-files follow the system specification's rules. Optional `[parameters]` overrides
-named system parameters in their declared units. Frozen `system.toml` contains the
-values actually used.
+A simulation spec has `format_version = "0.2.0"`, an adjacent `system` filename or a
+promoted device's `system_entry` ID (exactly one), and `kind =
+"lindblad"`, `"schrodinger"` or `"spectrum"`. Files must stay beside the protocol;
+referenced subsystem files follow the system specification's rules. Optional
+`[parameters]` overrides named system parameters in their declared units. Frozen
+`system.toml` contains the values actually used.
 
 Catalog entries resolve in the configured runs root; see [device reuse](catalog.md#reusing-a-device).
 The run freezes their system and referenced files and records the entry and source-run lineage.
@@ -279,13 +278,13 @@ Plots and elapsed times need not match byte for byte.
 ## Grid sweeps
 
 `entanglix sweep sweep.toml` runs one static or dynamic grid as one attempt.
-Version 2 requires an adjacent `base` simulation spec and at least one axis.
+It requires an adjacent `base` simulation spec and at least one axis.
 The base supports every computation kind; dynamic sweeps use its declared lab
 or rotating frame, drives, initial state and solver settings. Each point computes the
 base's observables and [quantities](#quantities).
 
 ```toml
-format_version = 2
+format_version = "0.2.0"
 base = "simulate.toml"
 store = "all"
 

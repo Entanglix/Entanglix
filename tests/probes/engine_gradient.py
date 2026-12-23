@@ -68,7 +68,7 @@ def prepare(workspace):
             lower=lowering,
         )
         explicit = {
-            "format_version": 1,
+            "format_version": "0.2.0",
             "id": system.id,
             "units": {"energy": "GHz", "time": "ns"},
             "model": {

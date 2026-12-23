@@ -276,7 +276,7 @@ def test_group_levels_converge_more_slowly_under_a_shear(tmp_path):
 def test_flux_bias_survives_the_hierarchy(tmp_path):
     source = tmp_path / "system.toml"
     source.write_text(
-        """format_version = 2
+        """format_version = "0.2.0"
 id = "junction_loop"
 
 [units]
@@ -368,7 +368,7 @@ def test_group_of_two_coordinates_matches_native_diagonalization(tmp_path):
     ]
     offsets = {"1": 0.1, "2": -0.2, "3": 0.15}
     document = {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "id": "three_node",
         "units": {"energy": "GHz", "time": "ns"},
         "model": {
@@ -422,23 +422,12 @@ def test_hierarchical_circuit_labels_each_group_eigenstate():
         load_system(ROOT / "fluxonium/system.toml").hilbert_space()
 
 
-def test_multinode_circuits_need_version_2_and_a_hierarchy(tmp_path, capsys):
-    version_1 = _variant(tmp_path, "two-mode-circuit", "format_version = 2", "format_version = 1")
-    version_1.write_text(
-        version_1.read_text().replace("hierarchy = [[1], [2]]\nhierarchy_levels = [10, 10]\n", "")
-    )
-    assert main(["validate", str(version_1)]) == 64
+def test_multinode_circuits_require_a_hierarchy(tmp_path, capsys):
+    declared = "hierarchy = [[1], [2]]\nhierarchy_levels = [10, 10]\n"
+    assert main(["validate", str(_variant(tmp_path, "two-mode-circuit", declared, ""))]) == 64
     captured = capsys.readouterr()
-    assert "need format_version = 2 with truncation.hierarchy" in captured.err
+    assert "multi-node circuits require truncation.hierarchy" in captured.err
     assert "partition to adopt: hierarchy = [[1], [2]]" in captured.err
-    version_2 = _variant(tmp_path, "two-mode-circuit", "hierarchy = [[1], [2]]\n", "")
-    version_2.write_text(version_2.read_text().replace("hierarchy_levels = [10, 10]\n", ""))
-    with pytest.raises(SpecError, match="multi-node circuits require truncation.hierarchy"):
-        load_system(version_2)
-    with pytest.raises(SpecError, match="requires format_version = 2"):
-        load_system(
-            _variant(tmp_path, "two-mode-circuit", "format_version = 2", "format_version = 1")
-        )
     assert main(["validate", str(ROOT / "two-mode-circuit/system.toml")]) == 0
     assert "circuit hierarchy: [[1], [2]], keeping [10, 10] eigenstates per group" in (
         capsys.readouterr().out
@@ -479,11 +468,11 @@ def test_eigensolver_keeps_two_fewer_states_than_the_groups_product(tmp_path):
 
 
 def test_single_coordinate_circuit_takes_no_hierarchy(tmp_path):
-    source = _variant(tmp_path, "lc-circuit", "format_version = 1", "format_version = 2")
-    source.write_text(
-        source.read_text().replace(
-            "retained_levels = 6", "retained_levels = 6\nhierarchy = [[1]]\nhierarchy_levels = [6]"
-        )
+    source = _variant(
+        tmp_path,
+        "lc-circuit",
+        "retained_levels = 6",
+        "retained_levels = 6\nhierarchy = [[1]]\nhierarchy_levels = [6]",
     )
     with pytest.raises(SpecError, match="single-coordinate circuit takes no truncation.hierarchy"):
         load_system(source)
@@ -521,7 +510,7 @@ def _two_node_circuit(
 ) -> Path:
     """A grounded two-node circuit with one coordinate per group, branch values in GHz."""
     parts = [
-        'format_version = 2\nid = "two_node"\n\n[units]\nenergy = "GHz"\ntime = "ns"\n',
+        'format_version = "0.2.0"\nid = "two_node"\n\n[units]\nenergy = "GHz"\ntime = "ns"\n',
         f'[model]\nkind = "circuit"\nnodes = [0, 1, 2]\nground = 0\n'
         f"transformation = {transformation}\noffset_charges = {offsets}\n",
     ]
@@ -580,7 +569,7 @@ def test_coupled_fluxonium_netlist_matches_the_composite_workaround(tmp_path):
     # The coupler's E_L(φ₁ − φ₂)²/2 renormalizes each inductive energy and couples the phases.
     composite = tmp_path / "composite.toml"
     composite.write_text(
-        'format_version = 1\nid = "pair"\n\n[units]\nenergy = "GHz"\ntime = "ns"\n\n'
+        'format_version = "0.2.0"\nid = "pair"\n\n[units]\nenergy = "GHz"\ntime = "ns"\n\n'
         '[model]\nkind = "composite"\n\n'
         + "".join(
             f'[[model.subsystems]]\nid = "f{node}"\nkind = "fluxonium"\n'
@@ -715,7 +704,7 @@ def test_observables_name_why_a_node_phase_is_unavailable(tmp_path):
         observable_operator(circuit, "node2.phase")
     composite = tmp_path / "composite.toml"
     composite.write_text(
-        'format_version = 1\nid = "pair"\n\n[units]\nenergy = "GHz"\ntime = "ns"\n\n'
+        'format_version = "0.2.0"\nid = "pair"\n\n[units]\nenergy = "GHz"\ntime = "ns"\n\n'
         '[model]\nkind = "composite"\n\n'
         '[[model.subsystems]]\nid = "c"\nsource = "system.toml"\n\n'
         '[[model.subsystems]]\nid = "r"\nkind = "oscillator"\n'
@@ -778,7 +767,7 @@ def test_sweep_over_a_flux_parameter_matches_separately_built_models(tmp_path):
 
     _flux_parameter(tmp_path)
     spec = {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "system": "system.toml",
         "kind": "spectrum",
         "levels": 3,
@@ -791,7 +780,7 @@ def test_sweep_over_a_flux_parameter_matches_separately_built_models(tmp_path):
     (tmp_path / "simulate.toml").write_text(tomli_w.dumps(spec))
     values = [0.0, 0.25, 0.4]
     grid = {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "base": "simulate.toml",
         "axes": [{"id": "phi", "target": "parameters.phi", "values": values}],
     }

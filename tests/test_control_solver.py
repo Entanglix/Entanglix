@@ -406,18 +406,21 @@ def test_control_dry_run_and_bad_settings_create_no_attempt(
 
 
 @pytest.mark.parametrize(
-    "needs, field",
-    [({"device": "gpu"}, "device"), ({"device": "cuda", "gradients": True}, "gradients")],
+    "changes, field",
+    [
+        ({"needs": {"device": "gpu"}}, "device"),
+        ({"needs": {"device": "cuda", "gradients": True}}, "gradients"),
+        ({"needs": {"device": "cuda"}, "format_version": 1}, "format_version"),
+    ],
 )
-def test_control_invalid_device_needs_never_acquire_gpu(
-    control_files, runner_repository, tmp_path, monkeypatch, needs, field
+def test_invalid_control_input_never_acquires_gpu(
+    control_files, runner_repository, tmp_path, monkeypatch, changes, field
 ):
     path, definition = control_files
-    definition["needs"] = needs
-    path.write_text(tomli_w.dumps(definition))
+    path.write_text(tomli_w.dumps({**definition, **changes}))
 
     def unexpected():
-        pytest.fail("invalid device needs must be refused before acquiring a GPU")
+        pytest.fail("an invalid control input must be refused before acquiring a GPU")
 
     monkeypatch.setattr("entanglix.protocols.simulate.select_gpu", unexpected)
     root = tmp_path / "runs"

@@ -126,7 +126,7 @@ def test_nonuniform_tensor_dimensions_and_order():
 
 def test_fluxonium_constructor_matches_direct_class(tmp_path):
     source = tmp_path / "system.toml"
-    source.write_text("""format_version = 1
+    source.write_text("""format_version = "0.2.0"
 id = "flux_and_mode"
 [units]
 energy = "GHz"
@@ -232,7 +232,7 @@ def test_nonhermitian_interaction_requires_conjugate(tmp_path):
     (tmp_path / "qubit.toml").write_text(TWO_LEVEL.read_text().split("[[drives]]")[0])
     copyfile(TWO_LEVEL.parent / "operators.npz", tmp_path / "operators.npz")
     source = tmp_path / "system.toml"
-    source.write_text("""format_version = 1
+    source.write_text("""format_version = "0.2.0"
 id = "exchange"
 [units]
 energy = "GHz"
@@ -269,7 +269,7 @@ add_hermitian_conjugate = true
         load_system(source)
 
 
-LEVELS = """format_version = 1
+LEVELS = """format_version = "0.2.0"
 id = "levels"
 [units]
 energy = "GHz"
@@ -298,7 +298,7 @@ def test_composite_matches_its_leaves_and_keeps_term_order(tmp_path, monkeypatch
     copyfile(ROOT / "examples/two-mode-circuit/system.toml", tmp_path / "circuit.toml")
     declared, x = _levels(tmp_path)
     source = tmp_path / "system.toml"
-    source.write_text("""format_version = 1
+    source.write_text("""format_version = "0.2.0"
 id = "mixed"
 [units]
 energy = "GHz"

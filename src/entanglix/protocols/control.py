@@ -16,7 +16,7 @@ from pydantic import Field, model_validator
 
 from entanglix.engines.frames import matrix, prepare_dynamics
 from entanglix.evolution import Carrier, EvolutionInput, RotatingFrame, normalize_input
-from entanglix.models import ConstructedSystem, StrictModel, SystemLoader
+from entanglix.models import ConstructedSystem, FormatVersion, StrictModel, SystemLoader
 from entanglix.protocols import (
     SystemSource,
     base_files,
@@ -198,7 +198,7 @@ class ControlNeeds(StrictModel):
 
 
 class ControlSpec(SystemSource):
-    format_version: Literal[1]
+    format_version: FormatVersion
     parameters: dict[str, Finite] = Field(default_factory=dict)
     frame: ControlFrame
     channels: list[Channel] = Field(min_length=1)
@@ -705,9 +705,6 @@ def compile_control(
             base_inputs = {**base_inputs, STARTING_PULSE: start_record["sha256"]}
     base = base_files(frozen, loaded.definition.system, "control") if retain_base else {}
     definition = loaded.definition.frozen_document()
-    if device == "cpu":
-        # Keep the canonical CPU spec compatible with earlier runs.
-        definition.pop("needs")
     if start:
         # The start is frozen beside the unchanged ProblemSpec, so reruns need no catalog.
         definition["starting_pulse"] = {"file": STARTING_PULSE}

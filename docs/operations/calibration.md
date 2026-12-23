@@ -7,7 +7,7 @@ Calibration fits device parameters to measured spectroscopy.
 A dataset is a TOML file and a numeric NPZ archive beside it:
 
 ```toml
-format_version = 1
+format_version = "0.2.0"
 id = "two-tone-cooldown-3"
 kind = "spectroscopy"
 array_file = "two-tone.npz"
@@ -92,7 +92,7 @@ The Python operation `entanglix.extraction.extract(dataset, settings, projection
 `entanglix calibrate calibrate.toml` fits the named system parameters to training datasets as one CPU job. `--dry-run` validates every input and prints the preview without creating an attempt; `--runs-root`, `--parent-run` and `--detach` behave as for the other jobs. A refused launch prints its reason, exits with code `64`, and creates no attempt.
 
 ```toml
-format_version = 1
+format_version = "0.2.0"
 system = "system.toml"
 datasets = ["training.toml"]
 merge_tolerance = 1e-3

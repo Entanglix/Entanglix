@@ -87,7 +87,7 @@ def test_subsystem_reference_is_frozen_automatically(launch, repeated):
     shutil.copyfile(ROOT / "examples/qubit-resonator/system.toml", system)
     shutil.copyfile(ROOT / "examples/qubit-resonator/qubit.toml", system.parent / "qubit.toml")
     if repeated:
-        system.write_text("""format_version = 1
+        system.write_text("""format_version = "0.2.0"
 id = "two_qubits"
 [units]
 energy = "GHz"

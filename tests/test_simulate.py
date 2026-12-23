@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def protocol_files(root, *, kind="lindblad", device="cpu"):
     root.mkdir(exist_ok=True)
     document = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "id": "oscillator",
         "units": {"energy": "GHz", "time": "ns"},
         "model": {
@@ -58,7 +58,7 @@ def protocol_files(root, *, kind="lindblad", device="cpu"):
     }
     (root / "system.toml").write_text(tomli_w.dumps(document))
     spec = {
-        "format_version": 2,
+        "format_version": "0.2.0",
         "system": "system.toml",
         "kind": kind,
         "needs": {"device": device},

@@ -110,7 +110,7 @@ def draft(workspace, *, runs_root, case, checkpoint, job_count=None):
     seed["base"] = "simulate.toml"
     (workspace / "rwa/sweep.toml").write_text(tomli_w.dumps(seed))
     terms = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "question": (
             "Which amplitude adds endpoint-coherence loss 0.01 at 100 ns for each EJ? "
             f"Establish RWA brackets of width {WIDTH:g} GHz with lab-frame confirmation."

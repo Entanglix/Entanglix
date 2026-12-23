@@ -69,8 +69,6 @@ def _neutral_pulse(path: Path, channels: list[str] | None = None) -> dict:
         raise ValueError("a neutral pulse is an NPZ archive of named arrays")
     with loaded as archive:
         arrays = {name: np.array(archive[name]) for name in archive.files}
-    # The earliest control pulses predate `kind`; zero order is the only interpolation.
-    arrays.setdefault("kind", np.array("zero_order"))
     expected = set(PULSE_ARRAYS) - ({"channels"} if channels is not None else set())
     if set(arrays) != expected:
         raise ValueError(f"a neutral pulse holds exactly {sorted(expected)}")
@@ -128,9 +126,7 @@ def _device(run: Path, system: Path, prefix: str, content: bytes | None = None):
 
 def _sweep_point(run: Path, point: int | None, result: dict) -> tuple[Path, dict]:
     """A sweep point's frozen system, which holds its parameter values, and the point's values."""
-    from pydantic import TypeAdapter
-
-    from entanglix.protocols.sweep import Axis
+    from entanglix.protocols.sweep import SweepSpec
     from entanglix.runner import _load_record
 
     if point is None:
@@ -141,8 +137,7 @@ def _sweep_point(run: Path, point: int | None, result: dict) -> tuple[Path, dict
     for failed in result.get("failed_points", []):
         if failed["index"] == point:
             raise ValueError(f"sweep point {point} failed: {failed['error']}")
-    # The axes alone, which every sweep format shares.
-    axes = TypeAdapter(list[Axis]).validate_python(_load_record(run / "spec/sweep.toml")["axes"])
+    axes = SweepSpec.model_validate(_load_record(run / "spec/sweep.toml")).axes
     coordinate = manifest["points"][point]["coordinate"]
     values = {}
     for axis, offset in zip(axes, coordinate, strict=True):
@@ -358,12 +353,7 @@ def _promotion_checks(run: Path, source: dict) -> dict:
     from entanglix.corrector.verification import check_run, verification_history
     from entanglix.runner import _load_record, _relative_file
 
-    names, unlisted = [], {}
-    try:
-        names = [item["name"] for item in check_run(run)["checks"]]
-    except (OSError, ValueError, KeyError) as exc:
-        # A run in an earlier format lists no checks; those recorded on it still count.
-        unlisted = {"checks_unlisted": str(exc)}
+    names = [item["name"] for item in check_run(run)["checks"]]
     checks, unusable, attempted = [], [], set()
     for attempt in verification_history(run):
         reference = str(Path(attempt["path"]).relative_to(run.parent.parent))
@@ -409,7 +399,6 @@ def _promotion_checks(run: Path, source: dict) -> dict:
     return {
         "checks": checks,
         "checks_not_run": [name for name in names if name not in attempted],
-        **unlisted,
         "unusable_evidence": unusable,
     }
 
@@ -417,6 +406,7 @@ def _promotion_checks(run: Path, source: dict) -> dict:
 def promote(identifier: str, runs_root: Path = Path("research_runs")) -> dict:
     """Operator-only action: publish one promoted entry from an unchanged staged design."""
     from entanglix.corrector import _source_artifact
+    from entanglix.models import load_system
     from entanglix.runner import (
         _digest,
         _load_record,
@@ -455,6 +445,7 @@ def promote(identifier: str, runs_root: Path = Path("research_runs")) -> dict:
     folder = f"{CATALOG}/entries/{entry_id}"
     entry = {**staged, "kind": "catalog_entry", "entry_id": entry_id}
     if "device" in staged:
+        load_system(staged_path / "device/system.toml")
         for name in staged["device"]["files"]:
             files[f"device/{name}"] = (staged_path / "device" / _relative_file(name)).read_bytes()
         entry["device"] = {**staged["device"], "path": f"{folder}/device"}

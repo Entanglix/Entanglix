@@ -288,7 +288,7 @@ def test_detached_cuda_deadline_and_continuous_ownership(
         )
     # The source is tiny; a delay inside the admitted job exposes both phases.
     terms = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "question": "Deadline after connection loss",
         "assumptions": [],
         "scope": {
@@ -454,7 +454,7 @@ def test_detached_script_and_sweep_replay(study, runner_repository, operation):
         grid.write_text(
             tomli_w.dumps(
                 {
-                    "format_version": 2,
+                    "format_version": "0.2.0",
                     "base": "simulate.toml",
                     "axes": [
                         {"id": "frequency", "target": "parameters.frequency", "values": [0.2, 0.3]}

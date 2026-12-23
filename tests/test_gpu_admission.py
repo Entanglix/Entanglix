@@ -43,7 +43,7 @@ def launch_context(tmp_path, runner_repository, monkeypatch):
     grid, _ = sweep_files(tmp_path, device="cuda", axes=1)
     inputs = ("system.toml", "simulate.toml")
     terms = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "question": "Test admission on the configured device.",
         "assumptions": [],
         "scope": {
@@ -330,7 +330,7 @@ def test_device_selection_requires_one_canonical_device(monkeypatch, visible, de
     [
         (operation, fault)
         for operation in ("simulate", "sweep")
-        for fault in ("missing", "malformed", "invalid_device")
+        for fault in ("missing", "malformed", "invalid_device", "outdated")
     ]
     + [("sweep", "missing_base")],
 )
@@ -347,6 +347,12 @@ def test_protocol_read_errors_are_launch_refusals(tmp_path, runner_repository, o
         base = tmp_path / "simulate.toml"
         base.write_text(base.read_text().replace('device = "cpu"', 'device = "unknown"'))
         diagnostic = "device"
+    elif fault == "outdated":
+        # Refused before a GPU is chosen, so the diagnostic names the format on any machine.
+        base = tmp_path / "simulate.toml"
+        text = base.read_text().replace('device = "cpu"', 'device = "cuda"')
+        base.write_text(text.replace('format_version = "0.2.0"', "format_version = 1"))
+        diagnostic = "format_version"
     else:
         (tmp_path / "simulate.toml").unlink()
         diagnostic = "No such file"

@@ -33,7 +33,7 @@ Any other completed run supplies its frozen system as a device. A verification r
 - `amplitudes_ghz`: finite, one row of N values per channel;
 - `channels`: one distinct, nonempty name per row.
 
-These are the arrays of the [control pulse](control.md#neutral-pulse-and-candidate-record), with the channel names added. A pulse that does not meet them is refused. A pulse without `kind`, as the earliest control runs wrote it, is read as `zero_order`, and the staged copy holds `kind`; any other `kind` is refused. The same reading applies when such a run's pulse is a starting pulse.
+These are the arrays of the [control pulse](control.md#neutral-pulse-and-candidate-record), with the channel names added. A pulse that does not meet them is refused.
 
 ## Staging
 
@@ -51,6 +51,7 @@ Staging refuses:
 - a run that holds no design of the requested kind, such as a pulse from a simulation;
 - a sweep without `--point`, a point outside the grid, a failed point, and a calibration with several solutions without `--solution`, or with no solution;
 - a pulse not in the neutral form, or a published system file that does not validate;
+- a device whose run froze its inputs in an [earlier format](runs.md#record-fields-and-ownership), while a control run's pulse can still be staged;
 - an empty claim.
 
 A refused request writes nothing, and staging never changes the source run.
@@ -97,8 +98,8 @@ Promotion checks that the source still exists and is completed, and that its res
 A check counts only when it completed, still matches the source result and artifact, and covers the selected candidate. For a sweep point, the point's own outcome is used, even when the aggregate outcome differs because another point failed. For calibration, only checks on the selected solution count. Checks at other points or on other solutions confer no evidence on the candidate.
 
 - A counted failure of `integrity`, `segments`, `spectral_refinement`, `replay` or `constraints` refuses promotion and names the check and attempt. A later pass does not remove an earlier counted failure.
-- A missed holdout coverage expectation, a failed `target`, or a failed `declared_expectation` of an earlier sweep is recorded and permits promotion. Descriptive checks never block.
-- A run recorded in an earlier format lists no relevant checks; its entry gives the reason in `checks_unlisted`, and the checks already recorded on it count as usual.
+- A missed holdout coverage expectation or a failed `target` is recorded and permits promotion. Descriptive checks never block.
+- A device in an earlier format is refused, because no job could load it. A control run's pulse is refused when the run froze inputs in an earlier format, because its relevant checks cannot be listed.
 - Invalid, unfinished and mismatched verification attempts are listed under `unusable_evidence`, with their status, policy version and requested names when readable. They supply no usable outcome, and are distinguished from checks never run.
 
 The entry contains the staging record, with its design paths pointing to its own folder, and adds:
@@ -118,7 +119,7 @@ The check references record the evidence available at promotion. Later checks re
 A simulation, control or calibration spec may name a promoted device through `system_entry` instead of `system`. Declare exactly one. A sweep uses the entry named in its base simulation spec. A staged candidate or a pulse-only entry is refused as a system source.
 
 ```toml
-format_version = 1
+format_version = "0.2.0"
 system_entry = "e20261025T153012123456Z-1a2b3c4d"
 kind = "spectrum"
 levels = 3

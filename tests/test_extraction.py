@@ -62,7 +62,7 @@ def write_map(directory, signal, bias=BIAS, frequency=FREQUENCY):
     np.savez(buffer, **arrays)
     (directory / "map.npz").write_bytes(buffer.getvalue())
     document = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "id": "synthetic",
         "kind": "spectroscopy",
         "array_file": "map.npz",

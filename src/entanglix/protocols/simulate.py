@@ -21,7 +21,7 @@ from pydantic import Field
 from entanglix.corrector.dynamics import check_listing
 from entanglix.engines.selection import EngineSelectionError, select_engine
 from entanglix.installation import environment_lease, missing_hint
-from entanglix.models import StrictModel, SystemLoader
+from entanglix.models import FORMAT_VERSION, FormatVersion, StrictModel, SystemLoader
 from entanglix.protocols import SystemSource, override_parameters
 from entanglix.protocols.plans import EvolutionSpec, QuantityName, Refinement, load_plan
 from entanglix.quantities import PythonQuantity, Quantity, check_function
@@ -62,7 +62,7 @@ class SimulationEvolution(EvolutionSpec):
 
 
 class SimulationSpec(SystemSource):
-    format_version: Literal[2]
+    format_version: FormatVersion
     parameters: dict[str, float] = Field(default_factory=dict)
     kind: Literal["lindblad", "schrodinger", "spectrum"] = "lindblad"
     engine: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
@@ -165,7 +165,7 @@ def compile_base(
             inputs[name] = directory / name
         system = loader.load(directory / "system.toml")
     definition = {
-        "format_version": 2,
+        "format_version": FORMAT_VERSION,
         "kind": spec.kind,
         "engine": "qutip-cpu",
         "refinement": {name: step.model_dump() for name, step in spec.refinement.items()},
@@ -373,11 +373,11 @@ def _launch_leased(
         if operation == "calibrate":
             device = "cpu"
         elif operation == "control":
-            from entanglix.protocols.control import ControlNeeds
+            from entanglix.protocols.control import ControlSpec
 
-            device = ControlNeeds.model_validate(document.get("needs", {})).device
+            device = ControlSpec.model_validate(document).needs.device
         else:
-            device = Needs.model_validate(document.get("needs", {})).device
+            device = SimulationSpec.model_validate(document).needs.device
     except (OSError, ValueError) as exc:
         raise ValueError(f"{operation} rejected: {exc}") from exc
     with acquire_gpu(select_gpu()) if device == "cuda" else nullcontext() as gpu:

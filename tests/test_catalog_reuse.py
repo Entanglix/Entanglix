@@ -49,7 +49,7 @@ def spectrum(directory, root, entry):
     path.write_text(
         tomli_w.dumps(
             {
-                "format_version": 2,
+                "format_version": "0.2.0",
                 "system_entry": entry["entry_id"],
                 "kind": "spectrum",
                 "levels": 3,
@@ -69,7 +69,7 @@ def test_entry_sweep_freezes_all_device_files_and_replays_without_catalog(
     grid.write_text(
         tomli_w.dumps(
             {
-                "format_version": 2,
+                "format_version": "0.2.0",
                 "base": protocol.name,
                 "axes": [{"id": "a", "target": "parameters.a", "values": [5.0, 5.2]}],
             }
@@ -104,7 +104,12 @@ def test_entry_sweep_freezes_all_device_files_and_replays_without_catalog(
 @pytest.mark.parametrize("schema", [SimulationSpec, ControlSpec, CalibrationSpec])
 def test_source_choice_is_exclusive(schema, control_files, device):
     if schema is SimulationSpec:
-        document = {"format_version": 2, "system": "system.toml", "kind": "spectrum", "levels": 2}
+        document = {
+            "format_version": "0.2.0",
+            "system": "system.toml",
+            "kind": "spectrum",
+            "levels": 2,
+        }
     elif schema is ControlSpec:
         document = copy.deepcopy(control_files[1])
     else:

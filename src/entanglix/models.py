@@ -20,6 +20,10 @@ import scipy.sparse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from scipy.constants import e, h
 
+# Every input file carries this code: the release that last changed an input format.
+FORMAT_VERSION = "0.2.0"
+FormatVersion = Literal[FORMAT_VERSION]
+
 
 class SpecError(ValueError):
     """A system cannot be validated or constructed as authored."""
@@ -240,7 +244,7 @@ class Drive(StrictModel):
 
 
 class SystemSpec(StrictModel):
-    format_version: Literal[1, 2, 3]
+    format_version: FormatVersion
     id: str = Field(min_length=1)
     units: Units
     parameters: dict[str, Parameter] = Field(default_factory=dict)
@@ -248,21 +252,6 @@ class SystemSpec(StrictModel):
     truncation: Truncation | None = None
     drives: list[Drive] = Field(default_factory=list)
     dissipators: list[Dissipator] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def check_version(self) -> SystemSpec:
-        if self.format_version == 1 and self.truncation and self.truncation.hierarchy is not None:
-            raise ValueError("truncation.hierarchy requires format_version = 2")
-        offsets = (
-            [item.ng for item in self.model.subsystems]
-            if isinstance(self.model, CompositeSpec)
-            else list(self.model.offset_charges.values())
-            if isinstance(self.model, CircuitSpec)
-            else []
-        )
-        if self.format_version < 3 and any(isinstance(value, ParameterRef) for value in offsets):
-            raise ValueError("an offset charge parameter reference requires format_version = 3")
-        return self
 
 
 @dataclass(frozen=True)
@@ -776,9 +765,8 @@ class _Circuit:
         groups, levels = truncation.hierarchy, truncation.hierarchy_levels
         singletons = [[index] for index in sorted(active)]
         if count > 1 and groups is None:
-            needs = "need format_version = 2 with" if spec.format_version == 1 else "require"
             raise SpecError(
-                f"multi-node circuits {needs} truncation.hierarchy and truncation.hierarchy_levels; "
+                "multi-node circuits require truncation.hierarchy and truncation.hierarchy_levels; "
                 f"partition to adopt: hierarchy = {singletons}, with hierarchy_levels giving "
                 "the eigenstates each group keeps"
             )

@@ -69,7 +69,7 @@ def write(directory, name, bias, frequency, signal, measured_at):
     np.savez(buffer, signal=signal, frequency=frequency, bias=bias)
     (directory / f"{name}.npz").write_bytes(buffer.getvalue())
     document = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "id": f"transmon-calibration-{name}",
         "kind": "spectroscopy",
         "array_file": f"{name}.npz",

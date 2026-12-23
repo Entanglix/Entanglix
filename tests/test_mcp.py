@@ -730,7 +730,7 @@ def test_job_tools_record_parent_lineage_as_the_cli(study, runner_repository, tm
     grid.write_text(
         tomli_w.dumps(
             {
-                "format_version": 2,
+                "format_version": "0.2.0",
                 "base": "simulate.toml",
                 "axes": [{"id": "frequency", "target": "parameters.frequency", "values": [0.2]}],
             }

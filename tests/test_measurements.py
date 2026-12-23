@@ -18,7 +18,7 @@ FREQUENCY = np.linspace(4.0, 6.0, 21)
 
 def _document(**levels):
     return {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "id": "two-tone",
         "kind": "spectroscopy",
         "array_file": "data.npz",
