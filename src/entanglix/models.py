@@ -285,36 +285,6 @@ def full_matrix(terms, dimensions: tuple[int, ...]):
     return functools.reduce(lambda total, product: total + product, products)
 
 
-# Terms that cancel leave a `factor_norm` of about 1e-8 of their own size.
-CANCELLED = 1e-7
-
-
-def factor_norm(groups, dimensions: tuple[int, ...]) -> float:
-    """The Frobenius norm of groups of terms, from their factors alone.
-
-    Terms add up within a group; different groups must fill different matrix elements.
-    """
-    total = 0.0
-    for terms in groups:
-        coefficients = np.array([term.coefficient_ghz for term in terms])
-        overlaps = np.outer(coefficients.conj(), coefficients)
-        for axis, size in enumerate(dimensions):
-            factors = np.array(
-                [
-                    (np.eye(size) if term.factors[axis] is None else term.factors[axis]).ravel()
-                    for term in terms
-                ]
-            )
-            overlaps = overlaps * (factors.conj() @ factors.T)
-        total += overlaps.sum().real
-    return math.sqrt(max(total, 0.0))
-
-
-def terms_size(terms, dimensions: tuple[int, ...]) -> float:
-    """How large terms are before any cancel: the root of their summed squared norms."""
-    return factor_norm([[term] for term in terms], dimensions)
-
-
 class Formed(Mapping):
     """Values by name, each formed from its source when first read."""
 
@@ -412,7 +382,7 @@ def eigensystem(
             full = full.real
         if states:
             energies, vectors = eigh(full, subset_by_index=lowest)
-            return energies, vectors.astype(complex), "scipy-eigh"
+            return energies, vectors.astype(complex, copy=False), "scipy-eigh"
         return eigh(full, subset_by_index=lowest, eigvals_only=True), None, "scipy-eigh"
     matrix = matrix.to("CSR").data.as_scipy()
     if _is_real(matrix.data):
@@ -420,7 +390,7 @@ def eigensystem(
     energies, vectors = eigsh(matrix, k=count, which="SA")
     order = np.argsort(energies)
     # The states it finds of a degenerate level need not be orthogonal.
-    vectors = np.linalg.qr(vectors[:, order])[0].astype(complex) if states else None
+    vectors = np.linalg.qr(vectors[:, order])[0].astype(complex, copy=False) if states else None
     return energies[order], vectors, "scipy-eigsh"
 
 
@@ -1270,12 +1240,19 @@ def _conjugate(term: TensorTerm) -> TensorTerm:
 
 
 def _hermitian(terms, dimensions: tuple[int, ...]) -> bool:
-    """Whether terms sum to a Hermitian operator, decided from their factors."""
-    difference = [
-        *terms,
-        *(replace(term, coefficient_ghz=-term.coefficient_ghz) for term in map(_conjugate, terms)),
-    ]
-    return factor_norm([difference], dimensions) <= CANCELLED * terms_size(terms, dimensions)
+    """Whether terms sum to a Hermitian operator; only those not Hermitian alone are formed."""
+
+    def alone(term):
+        return not np.imag(term.coefficient_ghz) and all(
+            factor is None or np.allclose(factor, factor.conj().T, rtol=0, atol=1e-10)
+            for factor in term.factors
+        )
+
+    rest = [term for term in terms if not alone(term)]
+    if not rest:
+        return True
+    formed = full_matrix(rest, dimensions)
+    return (formed - formed.dag()).norm("max") <= 1e-10
 
 
 def _referenced(file: _SystemFile) -> dict[str, _SystemFile]:
@@ -1350,7 +1327,7 @@ def _construct_composite(file: _SystemFile, loader: SystemLoader) -> Constructed
         "subsystem_bases": bases,
     }
     unavailable = unavailable_operators(provenance)
-    # Interactions that must be Hermitian together, as each alone is not.
+    # Interactions declared without their conjugates, which must be Hermitian together.
     unpaired = []
     for index, interaction in enumerate(model.interactions):
         label = f"model.interactions.{index}"
@@ -1362,9 +1339,9 @@ def _construct_composite(file: _SystemFile, loader: SystemLoader) -> Constructed
         terms += added
         if interaction.add_hermitian_conjugate:
             terms += [_conjugate(term) for term in added]
-        elif not _hermitian(added, dimensions):
+        else:
             unpaired += added
-    if unpaired and not _hermitian(unpaired, dimensions):
+    if not _hermitian(unpaired, dimensions):
         raise SpecError(NOT_HERMITIAN)
     return ConstructedSystem(
         spec.id,
@@ -1410,15 +1387,16 @@ def _read_system(
     changed: dict[str, bytes] | None = None,
 ) -> _SystemFile:
     read = read or _reader(source.parent, {})
-    changed = {} if changed is None else changed
+    overridden = {}
     try:
         content = read(source.name) if content is None else content
         if parameters:
             # Imported here because the protocols package imports this module.
             from entanglix.protocols import override_parameters
 
-            content, files = override_parameters(content, parameters, read)
-            changed.update(files, **{"system.toml": content})
+            content, overridden = override_parameters(content, parameters, read)
+            if changed is not None:
+                changed.update(overridden, **{"system.toml": content})
         spec = SystemSpec.model_validate(tomllib.loads(content.decode("utf-8")))
     except OSError as exc:
         raise SpecError(f"cannot read system file {source}: {exc}") from exc
@@ -1431,9 +1409,7 @@ def _read_system(
             f"{'.'.join(map(str, error['loc']))}: {error['msg']}" for error in exc.errors()
         )
         raise SpecError(issues) from exc
-    return _SystemFile(
-        source, content, spec, lambda name: changed[name] if name in changed else read(name)
-    )
+    return _SystemFile(source, content, spec, lambda name: overridden.get(name) or read(name))
 
 
 def _rate(dissipator: Dissipator, parameters: dict[str, Parameter]) -> float:

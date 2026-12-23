@@ -44,7 +44,7 @@ STOP_REASONS = (
 )
 TARGET = re.compile(
     r"^(parameters\.[^.]+(\.[^.]+)?|evolution\.drive_amplitudes_ghz\.[^.]+|"
-    r"evolution\.carriers\.[^.]+\.frequency_ghz|evolution\.frame\.frequencies_ghz\.[^.]+|"
+    r"evolution\.carriers\.[^.]+\.frequency_ghz|evolution\.frame\.frequencies_ghz\.[^.]+(\.[^.]+)?|"
     r"pulse\.seed)$"
 )
 

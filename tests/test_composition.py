@@ -503,13 +503,15 @@ def test_full_matrices_are_formed_when_first_read_in_the_format_of_their_factors
     assert type(lone.operators["charge"].data).__name__ == "Dense"
 
 
-def test_hermiticity_is_decided_from_the_factors(tmp_path, monkeypatch):
-    """A weak coupling is held to the same standard as a strong one, and no matrix is formed."""
+def test_interactions_must_be_hermitian_together(tmp_path, monkeypatch):
+    """Couplings of Hermitian factors are, without forming a matrix; the rest are added up."""
 
     def refuse(*_):
         raise AssertionError("formed a matrix during construction")
 
-    monkeypatch.setattr(models, "full_matrix", refuse)
+    with monkeypatch.context() as patched:
+        patched.setattr(models, "full_matrix", refuse)
+        load_system(THREE)
     _levels(tmp_path)
     with np.load(tmp_path / "levels.npz") as archive:
         arrays = dict(archive)
@@ -532,12 +534,35 @@ def test_hermiticity_is_decided_from_the_factors(tmp_path, monkeypatch):
         )
 
     exchange = written(0.05, "lower", "raise") + written(0.05, "raise", "lower")
-    weak = written(1e-11, "lower", "lower")
     source.write_text(base + exchange)
     assert len(load_system(source).hamiltonian_terms) == 4
-    source.write_text(base + exchange + weak + written(-1e-11, "lower", "lower"))
-    load_system(source)
-    for missing in (written(0.05, "lower", "raise"), weak, weak * 50):
-        source.write_text(base + missing)
-        with pytest.raises(SpecError, match="must be Hermitian"):
-            load_system(source)
+    source.write_text(base + written(0.05, "lower", "raise"))
+    with pytest.raises(SpecError, match="must be Hermitian"):
+        load_system(source)
+
+
+def test_a_leaf_may_be_named_system_toml(tmp_path):
+    """The name a launch freezes the composite under is not the leaf's."""
+    _levels(tmp_path)
+    (tmp_path / "levels.toml").rename(tmp_path / "system.toml")
+    head = THREE.read_text().split("[model]")[0]
+    (tmp_path / "chip.toml").write_text(
+        head
+        + """[parameters.g]
+value = 0.1
+unit = "GHz"
+[model]
+kind = "composite"
+[[model.subsystems]]
+id = "e"
+source = "system.toml"
+[[model.subsystems]]
+id = "f"
+source = "system.toml"
+[[model.interactions]]
+coefficient = { parameter = "g" }
+factors = ["e.x", "f.x"]
+"""
+    )
+    doubled = load_system(tmp_path / "chip.toml", parameters={"g": 0.2})
+    assert [term.coefficient_ghz for term in doubled.hamiltonian_terms] == [1, 1, 0.2]

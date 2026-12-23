@@ -201,11 +201,6 @@ def test_factorized_composite_rwa_matches_direct_numeric_projection(integrator):
     formed = full_matrix(prepared.hamiltonian, system.dimensions).full()
     np.testing.assert_allclose(formed, projected, rtol=0, atol=1e-13)
     assert all(len(term.factors) == 2 for term in prepared.hamiltonian)
-    np.testing.assert_allclose(
-        prepared.diagnostics["frame"]["removed_hamiltonian_frobenius_ghz"],
-        np.linalg.norm(np.where(mask, 0, system.hamiltonian_ghz.full())),
-        rtol=1e-12,
-    )
     result = integrator.evolve(system, request)
     reference = QuTiPIntegrator().evolve(system, request)
     assert max(np.linalg.norm(a - b) for a, b in zip(result.states, reference.states)) < 1e-7
@@ -213,7 +208,7 @@ def test_factorized_composite_rwa_matches_direct_numeric_projection(integrator):
 
 
 @pytest.mark.parametrize("phase", [0.0, 0.47, 1.2])
-def test_removed_drive_norm_counts_only_dropped_sectors(phase):
+def test_removed_drive_shifts_name_only_dropped_sectors(phase):
     system = load_system(ROOT / "examples/two-level/system.toml")
     request = EvolutionInput(
         np.array([1, 0]),
@@ -222,13 +217,11 @@ def test_removed_drive_norm_counts_only_dropped_sectors(phase):
         frame=RotatingFrame({system.id: 0.2}, rwa=True, excitation_numbers={system.id: [0, 1]}),
     )
     prepared = prepare_dynamics(system, normalize_input(system, request))
-    assert prepared.diagnostics["frame"]["removed_drive_frobenius"]["x_drive"] == 0
+    assert prepared.diagnostics["frame"]["removed_drive_shifts_ghz"]["x_drive"] == []
     mixed = system.drives["x_drive"].full() + np.diag([1.0, -1.0])
     system = replace(system, drive_terms={"x_drive": (TensorTerm(1, (mixed,)),)})
     prepared = prepare_dynamics(system, normalize_input(system, request))
-    np.testing.assert_allclose(
-        prepared.diagnostics["frame"]["removed_drive_frobenius"]["x_drive"], np.sqrt(2)
-    )
+    assert prepared.diagnostics["frame"]["removed_drive_shifts_ghz"]["x_drive"] == [0]
 
 
 def test_frame_and_carrier_diagnostics():
@@ -341,53 +334,20 @@ def test_dynamiqs_carrier_gradient(frame_kind, piecewise, device, record_propert
     record_property("device", device)
 
 
-def test_a_dissipator_may_keep_one_shift_after_its_terms_cancel(tmp_path):
-    """The product of two node charges, q1 q2 = Qa^2 - Qb^2, whose cross terms cancel."""
-    import tomli_w
+def test_rounding_in_a_dissipator_is_not_another_shift(tmp_path):
+    """A transmon's cos_phase keeps parity, so between levels 0 and 1 it holds only rounding."""
+    text = (ROOT / "examples/three-subsystem/system.toml").read_text()
+    (tmp_path / "system.toml").write_text(
+        text.replace("retained_levels = 3", "retained_levels = 2")
+    )
+    system = load_system(tmp_path / "system.toml")
+    ket = np.eye(np.prod(system.dimensions))[0]
+    request = EvolutionInput(ket, np.linspace(0, 1, 2), frame=RotatingFrame({"q1": 5.0}, rwa=True))
 
-    def branch(kind, nodes, energy):
-        field = {"L": "inductive_energy", "C": "charging_energy"}[kind]
-        name = f"{kind}{nodes[0]}{nodes[1]}"
-        return {"id": name, "kind": kind, "nodes": nodes, field: {"value": energy, "unit": "GHz"}}
+    def prepare(name):
+        lossy = replace(system, dissipator_terms={"loss": (system.operator_terms[name], 1.0)})
+        return prepare_dynamics(lossy, normalize_input(lossy, request))
 
-    def system(factors):
-        document = {
-            "format_version": "0.2.0",
-            "id": "pair",
-            "units": {"energy": "GHz", "time": "ns"},
-            "model": {
-                "kind": "circuit",
-                "nodes": [0, 1, 2],
-                "ground": 0,
-                "transformation": [[1, 1], [1, -1]],
-                "offset_charges": {},
-                "branches": [
-                    *(branch("L", [0, node], 1.0) for node in (1, 2)),
-                    *(branch("C", [0, node], 1.0) for node in (1, 2)),
-                    branch("L", [1, 2], 0.3),
-                    branch("C", [1, 2], 4.0),
-                ],
-            },
-            "truncation": {
-                "cutoffs": {"theta1": 20, "theta2": 20},
-                "hierarchy": [[1], [2]],
-                "hierarchy_levels": [2, 4],
-            },
-            "dissipators": [
-                {"id": "pair_loss", "factors": factors, "rate": {"value": 2.0, "unit": "1/ns"}}
-            ],
-        }
-        (tmp_path / "system.toml").write_text(tomli_w.dumps(document))
-        return load_system(tmp_path / "system.toml")
-
-    # Equal weights on levels 0 and 1 of the first group, 0 and 2 of the second.
-    ket = np.kron([1, 1], [1, 0, 1, 0]) / 2
-    lab = EvolutionInput(ket, np.linspace(0, 2, 3))
-    rotating = replace(lab, frame=RotatingFrame({"theta1": 4.0}, rwa=True))
-    model = system(["node1.charge", "node2.charge"])
-    reference, result = (QuTiPIntegrator().evolve(model, request) for request in (lab, rotating))
-    np.testing.assert_allclose(result.states, reference.states, rtol=0, atol=1e-7)
-    # The dissipator acts: it dephases the second group.
-    assert abs(reference.states[-1][0, 2]) < 0.9 * abs(reference.states[0][0, 2])
+    prepare("q1.cos_phase")
     with pytest.raises(EvolutionInputError, match="one excitation-frequency shift"):
-        QuTiPIntegrator().evolve(system(["node1.charge"]), rotating)
+        prepare("q1.charge")
