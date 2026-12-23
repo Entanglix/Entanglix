@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from entanglix.engines.selection import EngineSelectionError
+from entanglix.models import choose_solver
 from entanglix.protocols import handed_over
 from entanglix.protocols._plan_job import compute, point_values
 from entanglix.protocols.sweep import load_sweep
@@ -57,7 +58,7 @@ def draw_metric(axes, grid_axes, values, name):
         axes.set(xlabel="Point index (last axis varies fastest)", ylabel=name)
 
 
-def compute_point(points, run, store, entry, frozen):
+def compute_point(points, run, store, solver, entry, frozen):
     """Compute and publish one point; returns its index, values, what it lacks, and files."""
     index = entry["index"]
     target = run / "artifacts/points" / f"{index:06d}"
@@ -66,7 +67,7 @@ def compute_point(points, run, store, entry, frozen):
     unavailable = []
     try:
         point = points[index]
-        arrays, details = compute(point, store)
+        arrays, details = compute(point, store, solver)
         values = point_values(point, arrays)
         unavailable = details["unavailable"]
     except EngineSelectionError:
@@ -188,8 +189,13 @@ def execute(path):
     for name, digest in manifest["spec_sha256"].items():
         frozen.setdefault(str(Path(name).parent), {})[name] = digest
     entries = loaded.manifest["points"]
+    # A value can make a stored operator sparse, so no point chooses its own solver.
+    definition = loaded.base.definition
+    solver = None
+    if definition.kind == "spectrum":
+        solver = choose_solver(loaded.system, definition.levels)
     tasks = [
-        (run, loaded.store, entry, frozen[f"points/{index:06d}"])
+        (run, loaded.store, solver, entry, frozen[f"points/{index:06d}"])
         for index, entry in enumerate(entries)
     ]
     artifacts, rows, failed, unavailable = {}, {}, [], []
@@ -208,7 +214,6 @@ def execute(path):
     unavailable.sort(key=lambda item: item["index"])
     if not rows:
         raise ValueError(f"every point failed; point 0: {failed[0]['error']}")
-    definition = loaded.base.definition
     shape = loaded.manifest["shape"]
     grids = assemble_grids(loaded.base, rows, shape)
     numbers = number_grids(grids, shape)

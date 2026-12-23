@@ -1,13 +1,15 @@
 """Numeric rotating-wave projection, retaining local tensor factors for all engines."""
 
+import functools
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from itertools import product
 
 import numpy as np
 
 from entanglix.evolution import EvolutionInputError, NormalizedInput
-from entanglix.models import ConstructedSystem, TensorTerm, full_matrix
+from entanglix.models import CANCELLED, ConstructedSystem, TensorTerm, factor_norm, terms_size
 
 FREQUENCY_ATOL_GHZ = 1e-10
 
@@ -18,7 +20,12 @@ class PreparedDynamics:
     drives: dict[str, tuple[TensorTerm, ...]]
     collapse: tuple[tuple[TensorTerm, ...], ...]
     frame_levels_ghz: np.ndarray | None
-    diagnostics: dict
+    diagnose: Callable[[], dict]
+
+    @functools.cached_property
+    def diagnostics(self) -> dict:
+        """The frame and carriers as applied, worked out when first read."""
+        return self.diagnose()
 
     def initial_state(self, request):
         state = request.initial_state
@@ -54,12 +61,18 @@ def _sectors(factor, levels):
     return parts
 
 
-def _split(term, levels):
-    for parts in product(*(_sectors(factor, local) for factor, local in zip(term.factors, levels))):
-        yield (
-            sum(part[0] for part in parts),
-            TensorTerm(term.coefficient_ghz, tuple(part[1] for part in parts)),
-        )
+def _split(terms, levels):
+    """A sum of terms as (shift, terms), one for each change of frame frequency."""
+    groups = {}
+    for term in terms:
+        for parts in product(
+            *(_sectors(factor, local) for factor, local in zip(term.factors, levels))
+        ):
+            shift = sum(part[0] for part in parts)
+            groups.setdefault(round(shift / FREQUENCY_ATOL_GHZ), (shift, []))[1].append(
+                TensorTerm(term.coefficient_ghz, tuple(part[1] for part in parts))
+            )
+    return list(groups.values())
 
 
 def prepare_dynamics(system: ConstructedSystem, request: NormalizedInput) -> PreparedDynamics:
@@ -77,7 +90,11 @@ def prepare_dynamics(system: ConstructedSystem, request: NormalizedInput) -> Pre
     }
     if request.frame is None:
         return PreparedDynamics(
-            hamiltonian, drives, collapse, None, {"frame": {"kind": "lab"}, "carriers": carriers}
+            hamiltonian,
+            drives,
+            collapse,
+            None,
+            lambda: {"frame": {"kind": "lab"}, "carriers": carriers},
         )
 
     frame = request.frame
@@ -116,79 +133,76 @@ def prepare_dynamics(system: ConstructedSystem, request: NormalizedInput) -> Pre
     if not np.all(np.isfinite(total_levels)):
         raise EvolutionInputError("total frame frequencies must be finite")
 
-    def norm(terms):
-        return float(full_matrix(terms, system.dimensions).norm("fro")) if terms else 0.0
-
     untouched = (None,) * len(levels)
-    static, removed, removed_shifts = [], [], set()
-    for term in hamiltonian:
-        for shift, projected in _split(term, levels):
-            if abs(shift) <= FREQUENCY_ATOL_GHZ:
-                static.append(projected)
-            else:
-                removed.append(projected)
-                removed_shifts.add(shift)
+    static, removed = [], {}
+    for shift, terms in _split(hamiltonian, levels):
+        if abs(shift) <= FREQUENCY_ATOL_GHZ:
+            static += terms
+        else:
+            removed[shift] = terms
     for axis, local in enumerate(levels):
         factors = list(untouched)
         factors[axis] = np.diag(local)
         static.append(TensorTerm(-1, tuple(factors)))
 
-    projected_drives, removed_drives, removed_drive_shifts = {}, {}, {}
-    for name, terms in drives.items():
+    projected_drives, removed_drives = {}, {}
+    for name, drive in drives.items():
         carrier = request.carriers.get(name)
-        retained, dropped_terms = [], []
-        dropped = set()
-        for term in terms:
-            for shift, projected in _split(term, levels):
-                selected = False
-                if carrier is None:
-                    if abs(shift) <= FREQUENCY_ATOL_GHZ:
-                        retained.append(projected)
-                        selected = True
-                else:
-                    for sign in (-1, 1):
-                        if abs(shift - sign * carrier.frequency_ghz) <= FREQUENCY_ATOL_GHZ:
-                            retained.append(
-                                TensorTerm(
-                                    projected.coefficient_ghz
-                                    * np.exp(-sign * 1j * carrier.phase_rad)
-                                    / 2,
-                                    projected.factors,
-                                )
-                            )
-                            selected = True
-                if not selected:
-                    dropped.add(shift)
-                    dropped_terms.append(projected)
+        # Each kept shift with the factor its terms take.
+        if carrier is None:
+            kept = [(0.0, 1)]
+        else:
+            kept = [
+                (sign * carrier.frequency_ghz, np.exp(-sign * 1j * carrier.phase_rad) / 2)
+                for sign in (-1, 1)
+            ]
+        retained, dropped = [], {}
+        for shift, terms in _split(drive, levels):
+            scales = [scale for at, scale in kept if abs(shift - at) <= FREQUENCY_ATOL_GHZ]
+            if not scales:
+                dropped[shift] = terms
+            retained += [
+                replace(term, coefficient_ghz=term.coefficient_ghz * scale)
+                for scale in scales
+                for term in terms
+            ]
         # A zero drive remains a valid control, including a differentiated override.
-        if not retained:
-            retained = [TensorTerm(0, untouched)]
-        projected_drives[name] = tuple(retained)
-        removed_drives[name] = norm(dropped_terms)
-        removed_drive_shifts[name] = sorted(dropped)
+        projected_drives[name] = tuple(retained) or (TensorTerm(0, untouched),)
+        removed_drives[name] = dropped
 
     for terms in collapse:
-        shifts = [shift for term in terms for shift, _ in _split(term, levels)]
+        # Parts of different terms can cancel, such as those of two node charges multiplied.
+        size = terms_size(terms, system.dimensions)
+        shifts = [
+            shift
+            for shift, parts in _split(terms, levels)
+            if factor_norm([parts], system.dimensions) > CANCELLED * size
+        ]
         if shifts and max(shifts) - min(shifts) > FREQUENCY_ATOL_GHZ:
             raise EvolutionInputError(
                 "rotating-frame dissipators must have one excitation-frequency shift"
             )
-    diagnostics = {
-        "kind": "rotating",
-        "rwa": True,
-        "frequencies_ghz": dict(frame.frequencies_ghz),
-        "excitation_numbers": numbers,
-        "frequency_atol_ghz": FREQUENCY_ATOL_GHZ,
-        "removed_hamiltonian_frobenius_ghz": norm(removed),
-        "removed_hamiltonian_shifts_ghz": sorted(removed_shifts),
-        "removed_drive_frobenius": removed_drives,
-        "removed_drive_shifts_ghz": removed_drive_shifts,
-        "returned_state_basis": "lab",
-    }
+
+    def diagnose():
+        rotating = {
+            "kind": "rotating",
+            "rwa": True,
+            "frequencies_ghz": dict(frame.frequencies_ghz),
+            "excitation_numbers": numbers,
+            "frequency_atol_ghz": FREQUENCY_ATOL_GHZ,
+            "removed_hamiltonian_frobenius_ghz": factor_norm(removed.values(), system.dimensions),
+            "removed_hamiltonian_shifts_ghz": sorted(removed),
+            "removed_drive_frobenius": {
+                name: factor_norm(dropped.values(), system.dimensions)
+                for name, dropped in removed_drives.items()
+            },
+            "removed_drive_shifts_ghz": {
+                name: sorted(dropped) for name, dropped in removed_drives.items()
+            },
+            "returned_state_basis": "lab",
+        }
+        return {"frame": rotating, "carriers": carriers}
+
     return PreparedDynamics(
-        tuple(static),
-        projected_drives,
-        collapse,
-        total_levels.ravel(),
-        {"frame": diagnostics, "carriers": carriers},
+        tuple(static), projected_drives, collapse, total_levels.ravel(), diagnose
     )

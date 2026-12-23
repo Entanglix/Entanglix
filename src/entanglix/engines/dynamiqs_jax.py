@@ -190,10 +190,14 @@ class DynamiqsIntegrator:
                 initial[:, None] if request.kets else initial, dims=system.dimensions
             )
             names = sorted(controls)
-            hamiltonians = [prepared.hamiltonian, *(prepared.drives[name] for name in names)]
+            if normalized.frame is None:
+                base = system.hamiltonian_ghz
+            else:
+                base = full_matrix(prepared.hamiltonian, system.dimensions)
+            drives = [full_matrix(prepared.drives[name], system.dimensions) for name in names]
             base_hamiltonian, *operators = _qarrays(
                 [
-                    *(2 * np.pi * full_matrix(terms, system.dimensions) for terms in hamiltonians),
+                    *(2 * np.pi * operator for operator in (base, *drives)),
                     *(full_matrix(terms, system.dimensions) for terms in prepared.collapse),
                 ],
                 system.dimensions,

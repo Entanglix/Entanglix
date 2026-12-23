@@ -26,7 +26,6 @@ from entanglix.models import (
 from entanglix.protocols import (
     SystemSource,
     base_files,
-    override_parameters,
     override_system,
     read_inputs,
     write_frozen,
@@ -243,6 +242,8 @@ class LoadedControl:
     digest: str
     inputs: dict[str, Path]
     input_digests: dict[str, str]
+    # The system files the spec's parameters rewrite, by frozen name.
+    changed: dict[str, bytes]
     listing: dict
     catalog: dict
 
@@ -507,8 +508,8 @@ def load_control(
     source, catalog = spec.resolve_system(protocol, runs_root, replay_source)
     source = source.resolve()
     # Freezing checks the authored bytes the model was built from, before any override.
-    files = {}
-    original = SystemLoader().load(source, parameters=spec.parameters, files=files)
+    files, changed = {}, {}
+    original = SystemLoader().load(source, parameters=spec.parameters, files=files, changed=changed)
     if spec.evaluation is not None:
         # Only the names are checked here; the corrector builds each sampled model.
         override_system(files[source.name], dict.fromkeys(spec.evaluation.quantities, 0.0))
@@ -626,7 +627,7 @@ def load_control(
         **({"resolved": resolved} if resolved else {}),
     }
     return LoadedControl(
-        spec, control_model, generated, data, digest, paths, hashes, listing, catalog
+        spec, control_model, generated, data, digest, paths, hashes, changed, listing, catalog
     )
 
 
@@ -710,10 +711,7 @@ def compile_control(
         definition["starting_pulse"] = {"file": STARTING_PULSE}
         frozen[STARTING_PULSE] = start_bytes
     frozen["control.toml"] = tomli_w.dumps(definition).encode("utf-8")
-    frozen["system.toml"], files = override_parameters(
-        frozen["system.toml"], loaded.definition.parameters, frozen.__getitem__
-    )
-    frozen.update(files)
+    frozen.update(loaded.changed)
     frozen["problem.toml"] = loaded.problem_bytes
     frozen.update(base)
     write_frozen(directory, frozen)

@@ -13,7 +13,14 @@ from test_simulate import protocol_files
 from test_sweep import check_report, sweep_files
 
 from entanglix import models
-from entanglix.models import SystemLoader, eigensystem, full_matrix, load_circuit, load_system
+from entanglix.models import (
+    SpecError,
+    SystemLoader,
+    eigensystem,
+    full_matrix,
+    load_circuit,
+    load_system,
+)
 from entanglix.protocols._plan_job import compute
 from entanglix.protocols.plans import load_plan
 from entanglix.protocols.simulate import compile_simulation, simulate
@@ -989,6 +996,57 @@ def test_the_matrix_and_the_levels_pick_the_solver(tmp_path, sizes, levels, meth
     np.testing.assert_allclose(alone, expected, rtol=0, atol=1e-9)
 
 
+def solved_types(monkeypatch):
+    """The type of every matrix handed to SciPy."""
+    types = []
+    for name in ("eigh", "eigsh"):
+        solver = getattr(models, name)
+
+        def recording(matrix, *args, solver=solver, **kwargs):
+            types.append(matrix.dtype)
+            return solver(matrix, *args, **kwargs)
+
+        monkeypatch.setattr(models, name, recording)
+    return types
+
+
+def test_a_matrix_real_up_to_rounding_is_solved_as_real(tmp_path, monkeypatch):
+    # The couplings between a circuit's groups leave imaginary parts of rounding size.
+    circuit = load_system(EXAMPLES / "two-mode-circuit/system.toml")
+    assert circuit.hamiltonian_ghz.full().imag.any()
+    chain = oscillators(tmp_path, (10, 10, 10), (5.0, 6.1, 7.3))
+    types = solved_types(monkeypatch)
+    for system, levels in ((circuit, 5), (chain, 20)):
+        full = system.hamiltonian_ghz.full()
+        energies, vectors, _ = eigensystem(system, levels)
+        assert vectors.dtype == complex
+        np.testing.assert_allclose(energies, np.linalg.eigvalsh(full)[:levels], rtol=0, atol=1e-9)
+        np.testing.assert_allclose(full @ vectors, vectors * energies, rtol=0, atol=1e-8)
+    assert types == [float, float]
+
+
+@pytest.mark.parametrize("sizes", [(10, 10), (10, 10, 10)])
+@pytest.mark.parametrize("size", [1e-3, 1e-12])
+def test_an_imaginary_coupling_is_kept(monkeypatch, sizes, size):
+    """Even one far below every energy difference, but above rounding."""
+    lower = np.diag(np.sqrt(np.arange(1.0, 10)), 1)
+    number, coupling = lower.T @ lower, 1j * (lower - lower.T)
+    rest = (None,) * (len(sizes) - 2)
+    terms = [
+        models.TensorTerm(1, (number, None, *rest)),
+        models.TensorTerm(1, (None, number, *rest)),
+        models.TensorTerm(size, (coupling, lower + lower.T, *rest)),
+    ]
+    terms += [models.TensorTerm(1, (None, None, number)) for _ in rest]
+    system = models.ConstructedSystem("m", sizes, "declared", {}, tuple(terms), {})
+    full = system.hamiltonian_ghz.full()
+    types = solved_types(monkeypatch)
+    energies, vectors, _ = eigensystem(system, 4)
+    assert types == [complex]
+    np.testing.assert_allclose(energies, np.linalg.eigvalsh(full)[:4], rtol=0, atol=1e-12)
+    np.testing.assert_allclose(full @ vectors, vectors * energies, rtol=0, atol=1e-8)
+
+
 def test_a_dense_matrix_is_solved_densely():
     dimension = 1000
     matrix = np.random.default_rng(0).normal(size=(dimension, dimension))
@@ -1036,3 +1094,22 @@ def test_a_built_in_quantity_uses_only_the_runs_levels():
         spectrum.dressed_index((1, 1))
     with pytest.raises(ValueError, match="LX needs every state; set levels = 30"):
         solve_spectrum(system, 4, Labels(method="LX"))
+
+
+def test_an_explicit_model_is_solved_whatever_its_basis_is_called(tmp_path):
+    """Only a circuit's own construction gives its solution, not a declared basis name."""
+    document = tomllib.loads((EXAMPLES / "two-level/system.toml").read_text())
+    document["model"].update(basis="isolated_eigenstates", array_file="flip.npz")
+    source = tmp_path / "system.toml"
+    source.write_text(tomli_w.dumps(document))
+    keys = {document["model"]["hamiltonian"], *document["model"]["operators"].values()}
+    np.savez(tmp_path / "flip.npz", **dict.fromkeys(keys, np.diag([1.0, -1.0])))
+    energies, _, method = eigensystem(load_system(source))
+    np.testing.assert_allclose(energies, [-1, 1], atol=1e-14)
+    assert method == "scipy-eigh"
+    # Frames read the name as solved levels, so other matrices may not take it.
+    np.savez(tmp_path / "flip.npz", **dict.fromkeys(keys, np.array([[0.0, 1], [1, 0]])))
+    with pytest.raises(SpecError, match="not diagonal; name the basis differently"):
+        load_system(source)
+    source.write_text(source.read_text().replace("isolated_eigenstates", "computational"))
+    np.testing.assert_allclose(eigensystem(load_system(source))[0], [-1, 1], atol=1e-14)

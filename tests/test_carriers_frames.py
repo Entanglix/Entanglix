@@ -201,6 +201,11 @@ def test_factorized_composite_rwa_matches_direct_numeric_projection(integrator):
     formed = full_matrix(prepared.hamiltonian, system.dimensions).full()
     np.testing.assert_allclose(formed, projected, rtol=0, atol=1e-13)
     assert all(len(term.factors) == 2 for term in prepared.hamiltonian)
+    np.testing.assert_allclose(
+        prepared.diagnostics["frame"]["removed_hamiltonian_frobenius_ghz"],
+        np.linalg.norm(np.where(mask, 0, system.hamiltonian_ghz.full())),
+        rtol=1e-12,
+    )
     result = integrator.evolve(system, request)
     reference = QuTiPIntegrator().evolve(system, request)
     assert max(np.linalg.norm(a - b) for a, b in zip(result.states, reference.states)) < 1e-7
@@ -334,3 +339,55 @@ def test_dynamiqs_carrier_gradient(frame_kind, piecewise, device, record_propert
         float(np.max(abs(gradient - np.asarray(finite).reshape(control.shape)))),
     )
     record_property("device", device)
+
+
+def test_a_dissipator_may_keep_one_shift_after_its_terms_cancel(tmp_path):
+    """The product of two node charges, q1 q2 = Qa^2 - Qb^2, whose cross terms cancel."""
+    import tomli_w
+
+    def branch(kind, nodes, energy):
+        field = {"L": "inductive_energy", "C": "charging_energy"}[kind]
+        name = f"{kind}{nodes[0]}{nodes[1]}"
+        return {"id": name, "kind": kind, "nodes": nodes, field: {"value": energy, "unit": "GHz"}}
+
+    def system(factors):
+        document = {
+            "format_version": "0.2.0",
+            "id": "pair",
+            "units": {"energy": "GHz", "time": "ns"},
+            "model": {
+                "kind": "circuit",
+                "nodes": [0, 1, 2],
+                "ground": 0,
+                "transformation": [[1, 1], [1, -1]],
+                "offset_charges": {},
+                "branches": [
+                    *(branch("L", [0, node], 1.0) for node in (1, 2)),
+                    *(branch("C", [0, node], 1.0) for node in (1, 2)),
+                    branch("L", [1, 2], 0.3),
+                    branch("C", [1, 2], 4.0),
+                ],
+            },
+            "truncation": {
+                "cutoffs": {"theta1": 20, "theta2": 20},
+                "hierarchy": [[1], [2]],
+                "hierarchy_levels": [2, 4],
+            },
+            "dissipators": [
+                {"id": "pair_loss", "factors": factors, "rate": {"value": 2.0, "unit": "1/ns"}}
+            ],
+        }
+        (tmp_path / "system.toml").write_text(tomli_w.dumps(document))
+        return load_system(tmp_path / "system.toml")
+
+    # Equal weights on levels 0 and 1 of the first group, 0 and 2 of the second.
+    ket = np.kron([1, 1], [1, 0, 1, 0]) / 2
+    lab = EvolutionInput(ket, np.linspace(0, 2, 3))
+    rotating = replace(lab, frame=RotatingFrame({"theta1": 4.0}, rwa=True))
+    model = system(["node1.charge", "node2.charge"])
+    reference, result = (QuTiPIntegrator().evolve(model, request) for request in (lab, rotating))
+    np.testing.assert_allclose(result.states, reference.states, rtol=0, atol=1e-7)
+    # The dissipator acts: it dephases the second group.
+    assert abs(reference.states[-1][0, 2]) < 0.9 * abs(reference.states[0][0, 2])
+    with pytest.raises(EvolutionInputError, match="one excitation-frequency shift"):
+        QuTiPIntegrator().evolve(system(["node1.charge"]), rotating)

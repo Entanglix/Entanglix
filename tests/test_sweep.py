@@ -15,7 +15,8 @@ from test_simulate import ROOT, protocol_files, wait_for
 from test_simulate import gpu_repository as gpu_repository
 
 from entanglix.corrector.verification import check_run
-from entanglix.protocols.sweep import compile_sweep, load_sweep, sweep
+from entanglix.models import choose_solver, load_system
+from entanglix.protocols.sweep import _set_target, compile_sweep, load_sweep, sweep
 from entanglix.runner import _digest, _load_record, publish_toml, read_run, rerun
 
 
@@ -559,7 +560,7 @@ def test_an_engine_changed_during_the_run_fails_the_sweep(tmp_path, runner_repos
         tmp_path,
         runner_repository,
         (1,),
-        place="arrays, details = compute(point, store)",
+        place="arrays, details = compute(point, store, solver)",
         fault='raise EngineSelectionError("engine installation changed")',
     )
     launched = sweep(path, runs_root=tmp_path / "runs", repository=runner_repository)
@@ -570,7 +571,7 @@ def test_an_engine_changed_during_the_run_fails_the_sweep(tmp_path, runner_repos
 
 def test_failed_evidence_points_leave_a_bounded_check_inapplicable(tmp_path, runner_repository):
     path, _ = failing_sweep(
-        tmp_path, runner_repository, (0, 2), place="arrays, details = compute(point, store)"
+        tmp_path, runner_repository, (0, 2), place="arrays, details = compute(point, store, solver)"
     )
     launched = sweep(path, runs_root=tmp_path / "runs", repository=runner_repository)
     run = Path(launched["path"])
@@ -965,3 +966,70 @@ def test_cancelling_a_parallel_sweep_leaves_no_worker(tmp_path, runner_repositor
         if supervisor.poll() is None:
             supervisor.kill()
             supervisor.communicate(timeout=10)
+
+
+def test_a_group_of_a_circuit_in_a_composite_is_a_frame_target():
+    frequencies = {"chip.theta1": 5.0, "q": 4.0}
+    document = {"evolution": {"frame": {"frequencies_ghz": frequencies}}}
+    _set_target(document, "evolution.frame.frequencies_ghz.chip.theta1", 5.5)
+    assert frequencies == {"chip.theta1": 5.5, "q": 4.0}
+    with pytest.raises(ValueError, match="must name a declared scalar"):
+        _set_target(document, "evolution.frame.frequencies_ghz.chip.theta2", 5.5)
+
+
+def test_a_sweep_uses_one_solver_for_every_point(tmp_path, runner_repository):
+    """At half a flux quantum a symmetric SQUID has no Josephson energy, so its charge is stored
+    sparse and the point alone would take the sparse solver."""
+
+    def value(number, unit="GHz"):
+        return {"value": number, "unit": unit}
+
+    def junction(name, nodes, energy):
+        energies = {"josephson_energy": value(energy), "charging_energy": value(20.0)}
+        return {"id": name, "kind": "JJ", "nodes": nodes, **energies}
+
+    def capacitor(name, nodes, energy):
+        return {"id": name, "kind": "C", "nodes": nodes, "charging_energy": value(energy)}
+
+    document = {
+        "format_version": "0.2.0",
+        "id": "squid",
+        "units": {"energy": "GHz", "time": "ns"},
+        "parameters": {"phi": value(0.3, "Phi0")},
+        "model": {
+            "kind": "circuit",
+            "nodes": [0, 1, 2],
+            "ground": 0,
+            "transformation": [[1, 0], [0, 1]],
+            "offset_charges": {"1": 0.1, "2": 0.2},
+            "branches": [
+                junction("a", [0, 1], 8.0),
+                junction("b", [0, 1], 8.0),
+                junction("c", [0, 2], 15.0),
+                capacitor("s1", [0, 1], 0.3),
+                capacitor("s2", [0, 2], 0.28),
+                capacitor("s12", [1, 2], 6.0),
+            ],
+            "external_fluxes": [{"branch": "b", "value": {"parameter": "phi"}}],
+        },
+        "truncation": {
+            "cutoffs": {"theta1": 20, "theta2": 20},
+            "hierarchy": [[1], [2]],
+            "hierarchy_levels": [32, 32],
+        },
+    }
+    (tmp_path / "system.toml").write_text(tomli_w.dumps(document))
+    alone = [
+        choose_solver(load_system(tmp_path / "system.toml", parameters={"phi": phi}), 8)
+        for phi in (0.3, 0.5)
+    ]
+    assert alone == ["scipy-eigh", "scipy-eigsh"]
+    base = {"format_version": "0.2.0", "system": "system.toml", "kind": "spectrum", "levels": 8}
+    (tmp_path / "simulate.toml").write_text(tomli_w.dumps({**base, "parameters": {"phi": 0.3}}))
+    axis = {"id": "phi", "target": "parameters.phi", "values": [0.3, 0.5]}
+    grid = {"format_version": "0.2.0", "base": "simulate.toml", "axes": [axis], "workers": 2}
+    (tmp_path / "sweep.toml").write_text(tomli_w.dumps(grid))
+    job = sweep(tmp_path / "sweep.toml", runs_root=tmp_path / "runs", repository=runner_repository)
+    assert job["exit_code"] == 0, read_run(Path(job["path"]))["log_tail"]
+    points = sorted((Path(job["path"]) / "artifacts/points").glob("*/result.toml"))
+    assert [_load_record(point)["method"] for point in points] == ["scipy-eigh"] * 2

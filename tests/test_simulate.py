@@ -13,6 +13,7 @@ import pytest
 import tomli_w
 
 from entanglix.corrector.verification import check_run
+from entanglix.protocols import plans
 from entanglix.protocols.plans import load_plan
 from entanglix.protocols.simulate import compile_simulation, simulate
 from entanglix.runner import (
@@ -447,3 +448,28 @@ def test_launch_dry_run_and_inspection_list_unavailable_checks(
     reports = read_run(Path(checked["path"]))["result"]["report"]["checks"]
     assert reports[0]["outcome"] == "inapplicable" and reports[0]["reason"]
     assert "outcome" not in reports[1] and reports[1]["values"]["refined_cutoff_omitted"]
+
+
+def test_the_gate_checks_the_evolution_once(tmp_path, monkeypatch):
+    checked = []
+    normalize = plans.normalize_input
+    monkeypatch.setattr(
+        plans, "normalize_input", lambda *given: checked.append(given) or normalize(*given)
+    )
+    protocol, _ = protocol_files(tmp_path)
+    target = tmp_path / "compiled"
+    target.mkdir()
+    gate = compile_simulation(protocol, target, [], ROOT)
+    assert len(checked) == 1
+    # The plan's identity still includes the engine chosen after the check.
+    assert gate["plan_sha256"] == load_plan(target / "system.toml", target / "plan.toml").digest
+
+
+def test_a_system_file_may_be_a_link_beside_the_spec(tmp_path):
+    protocol, _ = protocol_files(tmp_path)
+    (tmp_path / "system.toml").rename(tmp_path / "device.toml")
+    (tmp_path / "system.toml").symlink_to("device.toml")
+    target = tmp_path / "compiled"
+    target.mkdir()
+    compile_simulation(protocol, target, [], ROOT)
+    assert (target / "system.toml").read_bytes() == (tmp_path / "device.toml").read_bytes()

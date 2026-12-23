@@ -9,6 +9,7 @@ import tempfile
 import time
 import tomllib
 from contextlib import nullcontext
+from dataclasses import replace
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Annotated, Literal
@@ -25,11 +26,16 @@ from entanglix.protocols import (
     SystemSource,
     base_files,
     hand_over,
-    override_parameters,
     read_inputs,
     write_frozen,
 )
-from entanglix.protocols.plans import EvolutionSpec, QuantityName, Refinement, load_plan
+from entanglix.protocols.plans import (
+    EvolutionSpec,
+    QuantityName,
+    Refinement,
+    load_plan,
+    read_plan,
+)
 from entanglix.quantities import Labels, PythonQuantity, Quantity, check_function
 from entanglix.runner import (
     _cpu_job_context,
@@ -134,9 +140,10 @@ def compile_base(
     ):
         raise ValueError("timeout_seconds must be finite and positive")
     source, catalog = spec.resolve_system(protocol.resolve(), runs_root, replay_source)
+    source = source.resolve()
     # Built once, overrides included; freezing checks the authored bytes it was built from.
-    files = {}
-    system = loader.load(source, parameters=spec.parameters, files=files)
+    files, changed = {}, {}
+    system = loader.load(source, parameters=spec.parameters, files=files, changed=changed)
     reserved = {"plan.toml", "simulate.toml"}
     paths, hashes = _system_inputs(source, None, reserved=reserved, files=files)
     inputs = read_inputs(paths, hashes, "system")
@@ -151,10 +158,7 @@ def compile_base(
         authored = {**inputs, "simulate.toml": content}
         base_inputs = {name: _digest(data) for name, data in authored.items()}
         base = base_files(authored, spec.system, "simulation")
-    inputs["system.toml"], files = override_parameters(
-        inputs["system.toml"], spec.parameters, inputs.__getitem__
-    )
-    inputs.update(files)
+    inputs.update(changed)
     write_frozen(directory, {**inputs, **base})
     definition = {
         "format_version": FORMAT_VERSION,
@@ -242,7 +246,14 @@ def compile_base(
                 ) from exc
         definition.update(engine=selection.engine, device=spec.needs.device)
         plan.write_text(tomli_w.dumps(definition))
-        loaded = load_plan(directory / "system.toml", plan, system=system)
+        # The engine changes the plan's identity, not the request already checked.
+        final = read_plan(directory / "system.toml", plan, system)
+        loaded = replace(
+            loaded,
+            definition=final.definition,
+            digest=final.digest,
+            input_digests=final.input_digests,
+        )
     canonical = spec.model_dump(exclude_none=True)
     canonical.pop("system_entry", None)
     canonical["system"] = "system.toml"

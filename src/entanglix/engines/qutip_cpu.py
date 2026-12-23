@@ -13,7 +13,7 @@ from entanglix.evolution import (
     expectation,
     normalize_input,
 )
-from entanglix.models import ConstructedSystem, full_matrix
+from entanglix.models import ConstructedSystem, Formed, full_matrix
 
 
 def timed_hamiltonian(base, drives, amplitudes: dict[str, float], carriers) -> qt.QobjEvo:
@@ -44,13 +44,19 @@ class QuTiPIntegrator:
         initial = prepared.initial_state(normalized)
         state = qt.Qobj(initial, dims=[dimensions, [1]] if request.kets else qdims)
 
-        def operator(terms):
-            # Sparse operators keep reference-size CPU solves practical without changing vern9.
-            return full_matrix(terms, system.dimensions).to("CSR")
+        def formed(terms):
+            return full_matrix(terms, system.dimensions)
 
-        collapse = [operator(terms) for terms in prepared.collapse]
-        base_hamiltonian = 2 * np.pi * operator(prepared.hamiltonian)
-        drives = {name: 2 * np.pi * operator(terms) for name, terms in prepared.drives.items()}
+        if normalized.frame is None:
+            base, drives = system.hamiltonian_ghz, system.drives
+        else:
+            base, drives = formed(prepared.hamiltonian), Formed(formed, prepared.drives)
+        # Sparse operators keep reference-size CPU solves practical without changing vern9.
+        base_hamiltonian = 2 * np.pi * base.to("CSR")
+        drives = {
+            name: 2 * np.pi * drives[name].to("CSR") for name in normalized.drive_amplitudes_ghz
+        }
+        collapse = [formed(terms).to("CSR") for terms in prepared.collapse]
         # A rotating frame has already absorbed the carriers.
         carriers = normalized.carriers if normalized.frame is None else {}
 

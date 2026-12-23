@@ -343,11 +343,14 @@ def _climbed(vectors: np.ndarray, dimensions, oscillators, order) -> np.ndarray:
 
 
 def solve_spectrum(
-    system: ConstructedSystem, levels: int, labels: Labels | None = None
+    system: ConstructedSystem,
+    levels: int,
+    labels: Labels | None = None,
+    solver: str | None = None,
 ) -> Spectrum:
     """The model's lowest ``levels`` states, solved once, and their labels."""
     check_labels(system, labels, levels)
-    energies, vectors, method = eigensystem(system, levels)
+    energies, vectors, method = eigensystem(system, levels, solver=solver)
     assigned = None
     if labels is not None and labels.method == "LX":
         children = system.provenance.get("subsystems", {})

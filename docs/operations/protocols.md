@@ -44,9 +44,9 @@ not the portable protocol. Spectra require CPU without gradients and engine
 `qutip-cpu`; defaults do not apply to them, and any other named engine is refused.
 SciPy finds the `levels` lowest states: `eigsh` where the Hamiltonian is stored sparse,
 its dimension is at least 1000 and `levels` is below 5% of it, and `eigh` otherwise. A
-circuit with one coordinate is not solved again after its construction. The result's
-`method` names the solver. `eigsh` can miss a state of an exactly degenerate level, such
-as one of identical uncoupled subsystems.
+sweep uses the solver chosen for its base model at every point. A circuit with one
+coordinate is not solved again after its construction. The result's `method` names the
+solver.
 
 For `"lindblad"` and `"schrodinger"`, `[evolution]` supplies:
 

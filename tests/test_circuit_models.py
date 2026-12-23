@@ -1,5 +1,8 @@
 """Physical-component references and separate basis/refinement evidence."""
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -7,6 +10,7 @@ import pytest
 import scqubits as scq
 from scipy.constants import e, h, pi
 
+from entanglix import models
 from entanglix.cli import main
 from entanglix.models import SpecError, hierarchy_problem, load_circuit, load_system
 from entanglix.quantities import solve_spectrum
@@ -929,3 +933,76 @@ def test_sweep_over_a_flux_parameter_matches_separately_built_models(tmp_path):
             point.system.hamiltonian_ghz.full(), load_system(literal).hamiltonian_ghz.full()
         )
         assert point.system.provenance["oriented_loops"][0]["value"] == value
+
+
+# A junction from node 1 reaches both coordinates of the second group.
+SPREAD_JUNCTION = """
+import sys
+from entanglix.models import load_system
+for term in load_system(sys.argv[1]).hamiltonian_terms:
+    print(term.coefficient_ghz, *(f if f is None else f.tobytes().hex() for f in term.factors))
+"""
+
+
+def test_a_circuit_is_the_same_to_the_last_bit_in_every_process(tmp_path):
+    """Control checks compare a frozen problem byte by byte with one built again."""
+    import tomli_w
+
+    def value(number):
+        return {"value": number, "unit": "GHz"}
+
+    branches = [("j1", "JJ", [0, 1], 4.0), ("bridge", "JJ", [1, 2], 1.5), ("l1", "L", [0, 1], 1.0)]
+    branches += [("l2", "L", [0, 2], 0.9), ("l3", "L", [0, 3], 0.8), ("l23", "L", [2, 3], 0.5)]
+    branches += [("c1", "C", [0, 1], 1.2), ("c2", "C", [0, 2], 1.1), ("c3", "C", [0, 3], 1.0)]
+    quantity = {"JJ": "josephson_energy", "L": "inductive_energy", "C": "charging_energy"}
+    document = {
+        "format_version": "0.2.0",
+        "id": "spread",
+        "units": {"energy": "GHz", "time": "ns"},
+        "model": {
+            "kind": "circuit",
+            "nodes": [0, 1, 2, 3],
+            "ground": 0,
+            "transformation": [[1, 0, 0], [0, 1, 1], [0, 1, -1]],
+            "offset_charges": {},
+            "branches": [
+                {"id": name, "kind": kind, "nodes": nodes, quantity[kind]: value(energy)}
+                | ({"charging_energy": value(10.0)} if kind == "JJ" else {})
+                for name, kind, nodes, energy in branches
+            ],
+            "external_fluxes": [
+                {"branch": name, "value": flux, "unit": "Phi0"}
+                for name, flux in (("j1", 0.2), ("bridge", 0.2), ("l23", 0.0))
+            ],
+        },
+        "truncation": {
+            "cutoffs": {"theta1": 20, "theta2": 14, "theta3": 14},
+            "hierarchy": [[1], [2, 3]],
+            "hierarchy_levels": [6, 6],
+        },
+    }
+    source = tmp_path / "system.toml"
+    source.write_text(tomli_w.dumps(document))
+    jobs = [
+        subprocess.Popen(
+            [sys.executable, "-W", "ignore", "-c", SPREAD_JUNCTION, str(source)],
+            env={**os.environ, "PYTHONHASHSEED": seed},
+            stdout=subprocess.PIPE,
+        )
+        for seed in ("0", "2")
+    ]
+    first, second = (job.communicate()[0] for job in jobs)
+    assert first and first == second
+
+
+def test_each_operator_of_a_circuit_is_projected_once(monkeypatch):
+    read = []
+    native = models._Circuit._native
+
+    def counted(self, name, index):
+        read.append((name, index))
+        return native(self, name, index)
+
+    monkeypatch.setattr(models._Circuit, "_native", counted)
+    load_system(ROOT / "two-mode-circuit/system.toml")
+    assert sorted(read) == [("n", 1), ("n", 2)]

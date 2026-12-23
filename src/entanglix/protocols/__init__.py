@@ -50,9 +50,11 @@ class SystemSource(StrictModel):
 
 
 def target_fields(target: str) -> list[str]:
-    """A target's keys in its document; a parameter's name is one key, `subsystem.name` included."""
-    head, _, rest = target.partition(".")
-    return [head, rest] if head == "parameters" else target.split(".")
+    """A target's keys in its document; `subsystem.name` and `circuit.group` are one key each."""
+    for table in ("parameters.", "evolution.frame.frequencies_ghz."):
+        if target.startswith(table):
+            return [*table.split(".")[:-1], target.removeprefix(table)]
+    return target.split(".")
 
 
 def override_system(content: bytes, changes: dict[str, float], *, owner: str = "") -> bytes:

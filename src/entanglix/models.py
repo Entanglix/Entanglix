@@ -285,6 +285,36 @@ def full_matrix(terms, dimensions: tuple[int, ...]):
     return functools.reduce(lambda total, product: total + product, products)
 
 
+# Terms that cancel leave a `factor_norm` of about 1e-8 of their own size.
+CANCELLED = 1e-7
+
+
+def factor_norm(groups, dimensions: tuple[int, ...]) -> float:
+    """The Frobenius norm of groups of terms, from their factors alone.
+
+    Terms add up within a group; different groups must fill different matrix elements.
+    """
+    total = 0.0
+    for terms in groups:
+        coefficients = np.array([term.coefficient_ghz for term in terms])
+        overlaps = np.outer(coefficients.conj(), coefficients)
+        for axis, size in enumerate(dimensions):
+            factors = np.array(
+                [
+                    (np.eye(size) if term.factors[axis] is None else term.factors[axis]).ravel()
+                    for term in terms
+                ]
+            )
+            overlaps = overlaps * (factors.conj() @ factors.T)
+        total += overlaps.sum().real
+    return math.sqrt(max(total, 0.0))
+
+
+def terms_size(terms, dimensions: tuple[int, ...]) -> float:
+    """How large terms are before any cancel: the root of their summed squared norms."""
+    return factor_norm([[term] for term in terms], dimensions)
+
+
 class Formed(Mapping):
     """Values by name, each formed from its source when first read."""
 
@@ -347,31 +377,60 @@ class ConstructedSystem:
         return Formed(lambda item: (self._full(item[0]), item[1]), self.dissipator_terms)
 
 
-def eigensystem(system: ConstructedSystem, levels: int | None = None, states: bool = True):
-    """A model's lowest ``levels`` energies, or all; their states in columns; and the method.
-
-    Without ``states``, None stands in their place.
-    """
-    import qutip as qt
+def choose_solver(system: ConstructedSystem, levels: int) -> str:
+    """SciPy's solver for the lowest ``levels``: sparse for few levels of a large sparse model."""
+    from qutip.core.data import Dense
 
     dimension = math.prod(system.dimensions)
+    few = dimension >= 1000 and levels < 0.05 * dimension
+    if few and not isinstance(system.hamiltonian_ghz.data, Dense):
+        return "scipy-eigsh"
+    return "scipy-eigh"
+
+
+def eigensystem(
+    system: ConstructedSystem,
+    levels: int | None = None,
+    states: bool = True,
+    solver: str | None = None,
+):
+    """A model's lowest ``levels`` energies, or all; their states in columns; and the method.
+
+    Without ``states``, None stands in their place. ``solver`` is `choose_solver`'s for another
+    point of the same sweep; omitted, it is chosen for this model.
+    """
+    dimension = math.prod(system.dimensions)
     count = levels or dimension
-    if system.basis == "isolated_eigenstates" and system.bare_energies_ghz:
+    if "scqubits_version" in system.provenance and len(system.bare_energies_ghz) == 1:
         # Construction solved this circuit, and its model is in its own eigenstates.
         vectors = np.eye(dimension, count, dtype=complex) if states else None
         return system.bare_energies_ghz[0][:count], vectors, "scqubits-circuit"
     matrix = system.hamiltonian_ghz
-    dense = isinstance(matrix.data, qt.core.data.Dense)
-    if dense or dimension < 1000 or count >= 0.05 * dimension:
+    if (solver or choose_solver(system, count)) == "scipy-eigh":
         full, lowest = matrix.full(), [0, count - 1]
+        if _is_real(full):
+            full = full.real
         if states:
-            return *eigh(full, subset_by_index=lowest), "scipy-eigh"
+            energies, vectors = eigh(full, subset_by_index=lowest)
+            return energies, vectors.astype(complex), "scipy-eigh"
         return eigh(full, subset_by_index=lowest, eigvals_only=True), None, "scipy-eigh"
-    energies, vectors = eigsh(matrix.data.as_scipy(), k=count, which="SA")
+    matrix = matrix.to("CSR").data.as_scipy()
+    if _is_real(matrix.data):
+        matrix = matrix.real
+    energies, vectors = eigsh(matrix, k=count, which="SA")
     order = np.argsort(energies)
     # The states it finds of a degenerate level need not be orthogonal.
-    vectors = np.linalg.qr(vectors[:, order])[0] if states else None
+    vectors = np.linalg.qr(vectors[:, order])[0].astype(complex) if states else None
     return energies[order], vectors, "scipy-eigsh"
+
+
+def _is_real(entries: np.ndarray) -> bool:
+    """Whether a Hamiltonian's imaginary part is only rounding.
+
+    SciPy chooses its algorithm by type, and the real ones are faster. Dropping a part this
+    small changes the energies by no more than the solver's own rounding.
+    """
+    return abs(entries.imag).max() <= np.finfo(float).eps * abs(entries).max()
 
 
 def _resolved(value: Value, parameters: dict[str, Parameter], unit: str, label: str) -> float:
@@ -532,6 +591,14 @@ def _construct_operators(file: _SystemFile) -> ConstructedSystem:
         raise SpecError(f"model.array_file: cannot read numeric NPZ: {exc}") from exc
     if not np.allclose(hamiltonian, hamiltonian.conj().T, rtol=0, atol=1e-10):
         raise SpecError(NOT_HERMITIAN)
+    if model.basis == "isolated_eigenstates" and not np.allclose(
+        hamiltonian, np.diag(np.diag(hamiltonian)), rtol=0, atol=1e-10
+    ):
+        # Rotating frames and named transitions read this name as solved levels.
+        raise SpecError(
+            'model.basis: "isolated_eigenstates" is the basis of the Hamiltonian\'s own states, '
+            "but the Hamiltonian is not diagonal; name the basis differently"
+        )
     return _single(
         spec.id,
         hamiltonian,
@@ -649,7 +716,7 @@ def _circuit_errors():
 
 
 class _Circuit:
-    """A scqubits circuit built once for its structure, with its current values solved."""
+    """A scqubits circuit built once for its structure; `update` solves its current values."""
 
     def __init__(self, spec: SystemSpec, values: _CircuitValues, varied: set[str]):
         self.structure = _circuit_structure(spec)
@@ -666,9 +733,9 @@ class _Circuit:
                 source = sources[quantity]
                 if isinstance(source, ParameterRef) and source.parameter in varied:
                     self.symbols[index, quantity] = f"{quantity}b{index}"
+        self.energies = None
         with _circuit_errors():
             self._build(spec)
-            self._solve()
 
     def accepts(self, spec: SystemSpec, values: _CircuitValues) -> bool:
         """Whether the specification differs only in values this circuit can set in place."""
@@ -686,7 +753,7 @@ class _Circuit:
         return {**self.__dict__, "circuit": None, "parts": None}
 
     def update(self, values: _CircuitValues) -> None:
-        if values != self.values:
+        if self.energies is None or values != self.values:
             with _circuit_errors():
                 self._set(values)
                 self._solve()
@@ -898,14 +965,18 @@ class _Circuit:
         )
         periodic = self.categories["periodic"]
         coordinates = range(1, len(self.matrix) + 1)
+        extended = self.categories["extended"]
+        projected = {f"n{index}": self._projected("n", index) for index in periodic}
+        for index in extended:
+            projected |= {f"{name}{index}": self._projected(name, index) for name in "Qθ"}
         charges = {
-            index: self._projected("n", index)
+            index: projected[f"n{index}"]
             - self.offsets[index - 1] * np.eye(len(self.energies[self._part(index)]))
             if index in periodic
-            else self._projected("Q", index)
+            else projected[f"Q{index}"]
             for index in coordinates
         }
-        phases = {index: self._projected("θ", index) for index in self.categories["extended"]}
+        phases = {index: projected[f"θ{index}"] for index in extended}
         self.unavailable = {}
         if self.groups is None:
             direction = float(self.matrix[0, 0])
@@ -919,7 +990,7 @@ class _Circuit:
                 name: (self._term({0: matrix}),) for name, matrix in operators.items()
             }
             return
-        self.hamiltonian += tuple(self._couplings())
+        self.hamiltonian += tuple(self._couplings(projected))
         inverse = np.linalg.inv(self.matrix.T)
         # The inversion can leave a rounding error where the entry is zero.
         inverse[abs(inverse) <= 1e-12 * abs(inverse).max(axis=1, keepdims=True)] = 0
@@ -972,11 +1043,12 @@ class _Circuit:
             states = step @ states
         return states
 
-    def _couplings(self) -> list[TensorTerm]:
+    def _couplings(self, projected: dict[str, np.ndarray]) -> list[TensorTerm]:
         """scqubits' couplings between the groups, as terms with one factor per group.
 
         A junction's cosine is half its exponential plus the conjugate, and the exponential of a
-        sum of coordinates is a product over the groups.
+        sum of coordinates is a product over the groups. Any other coupling is a product of
+        charges or phases of different groups, whose projections are given by name.
         """
         import sympy
 
@@ -989,31 +1061,29 @@ class _Circuit:
         for expression in circuit.subsystem_interactions.values():
             expanded = sympy.expand(expression.subs(values))
             for product, coefficient in expanded.as_coefficients_dict().items():
-                coefficient, states = float(coefficient), {}
+                coefficient = float(coefficient)
                 if coefficient == 0:
                     continue
-                junction = isinstance(product, sympy.cos)
-                phase = product.args[0] if junction else 0
-                # Symbols are named by their kind and coordinate: n1, Q1 or θ1.
-                for symbol in product.free_symbols:
+                # Named by kind and coordinate: n1, Q1 or θ1. SymPy's own order changes between
+                # processes, and with it the rounding.
+                symbols = sorted(product.free_symbols, key=str)
+                if not isinstance(product, sympy.cos):
+                    factors = {self._part(int(s.name[1:])): projected[s.name] for s in symbols}
+                    couplings.append(self._term(factors, coefficient))
+                    continue
+                [phase], states = product.args, {}
+                for symbol in symbols:
                     index = int(symbol.name[1:])
                     part = self._part(index)
-                    state = states.get(part, self.vectors[part])
-                    if junction:
-                        state = self._displaced(index, float(phase.coeff(symbol)), state)
-                    else:
-                        for _ in range(int(product.as_powers_dict()[symbol])):
-                            state = self._native(symbol.name[0], index) @ state
-                    states[part] = state
+                    states[part] = self._displaced(
+                        index, float(phase.coeff(symbol)), states.get(part, self.vectors[part])
+                    )
                 factors = {
                     part: self.vectors[part].conj().T @ state for part, state in states.items()
                 }
-                if junction:
-                    constant = float(phase.subs(dict.fromkeys(phase.free_symbols, 0)))
-                    term = self._term(factors, coefficient * np.exp(1j * constant) / 2)
-                    couplings += [term, _conjugate(term)]
-                else:
-                    couplings.append(self._term(factors, coefficient))
+                constant = float(phase.subs(dict.fromkeys(phase.free_symbols, 0)))
+                term = self._term(factors, coefficient * np.exp(1j * constant) / 2)
+                couplings += [term, _conjugate(term)]
         return couplings
 
     def export(self, spec: SystemSpec) -> ConstructedSystem:
@@ -1200,17 +1270,12 @@ def _conjugate(term: TensorTerm) -> TensorTerm:
 
 
 def _hermitian(terms, dimensions: tuple[int, ...]) -> bool:
-    """Whether terms sum to a Hermitian operator, formed only on the subsystems they act on."""
-    acted = [
-        axis
-        for axis in range(len(dimensions))
-        if any(term.factors[axis] is not None for term in terms)
+    """Whether terms sum to a Hermitian operator, decided from their factors."""
+    difference = [
+        *terms,
+        *(replace(term, coefficient_ghz=-term.coefficient_ghz) for term in map(_conjugate, terms)),
     ]
-    formed = full_matrix(
-        [replace(term, factors=tuple(term.factors[axis] for axis in acted)) for term in terms],
-        tuple(dimensions[axis] for axis in acted),
-    )
-    return (formed - formed.dag()).norm("max") <= 1e-10
+    return factor_norm([difference], dimensions) <= CANCELLED * terms_size(terms, dimensions)
 
 
 def _referenced(file: _SystemFile) -> dict[str, _SystemFile]:
@@ -1285,8 +1350,8 @@ def _construct_composite(file: _SystemFile, loader: SystemLoader) -> Constructed
         "subsystem_bases": bases,
     }
     unavailable = unavailable_operators(provenance)
-    # Interactions that are Hermitian only together.
-    partial = []
+    # Interactions that must be Hermitian together, as each alone is not.
+    unpaired = []
     for index, interaction in enumerate(model.interactions):
         label = f"model.interactions.{index}"
         coefficient = _resolved(interaction.coefficient, spec.parameters, "GHz", label)
@@ -1298,8 +1363,8 @@ def _construct_composite(file: _SystemFile, loader: SystemLoader) -> Constructed
         if interaction.add_hermitian_conjugate:
             terms += [_conjugate(term) for term in added]
         elif not _hermitian(added, dimensions):
-            partial += added
-    if partial and not _hermitian(partial, dimensions):
+            unpaired += added
+    if unpaired and not _hermitian(unpaired, dimensions):
         raise SpecError(NOT_HERMITIAN)
     return ConstructedSystem(
         spec.id,
@@ -1342,16 +1407,18 @@ def _read_system(
     content: bytes | None = None,
     parameters: dict[str, float] | None = None,
     read: Callable[[str], bytes] | None = None,
+    changed: dict[str, bytes] | None = None,
 ) -> _SystemFile:
     read = read or _reader(source.parent, {})
-    changed = {}
+    changed = {} if changed is None else changed
     try:
         content = read(source.name) if content is None else content
         if parameters:
             # Imported here because the protocols package imports this module.
             from entanglix.protocols import override_parameters
 
-            content, changed = override_parameters(content, parameters, read)
+            content, files = override_parameters(content, parameters, read)
+            changed.update(files, **{"system.toml": content})
         spec = SystemSpec.model_validate(tomllib.loads(content.decode("utf-8")))
     except OSError as exc:
         raise SpecError(f"cannot read system file {source}: {exc}") from exc
@@ -1464,23 +1531,27 @@ class SystemLoader:
         content: bytes | None = None,
         parameters: dict[str, float] | None = None,
         files: dict[str, bytes] | None = None,
+        changed: dict[str, bytes] | None = None,
     ) -> ConstructedSystem:
-        """Load as `load_system` does; ``files`` collects the bytes read, by name, for freezing."""
+        """Load as `load_system` does, collecting bytes by name for freezing.
+
+        ``files`` collects those read, and ``changed`` those ``parameters`` rewrote, the system
+        file as ``system.toml``.
+        """
         source = Path(path).resolve()
         read = _reader(source.parent, {} if files is None else files)
-        return _construct(_read_system(source, content, parameters, read), self)
+        return _construct(_read_system(source, content, parameters, read, changed), self)
 
     # A held subsystem is put back only once it is solved, so a failed update builds it again.
 
     def _circuit(self, spec: SystemSpec, key: str):
         values = _circuit_values(spec)
         held = self._held.pop(key, None)
-        if isinstance(held, _Circuit) and held.accepts(spec, values):
-            held.update(values)
-        else:
+        if not (isinstance(held, _Circuit) and held.accepts(spec, values)):
             prefix = f"{key}." if key else ""
             names = {name.removeprefix(prefix) for name in self._varied if name.startswith(prefix)}
             held = _Circuit(spec, values, names)
+        held.update(values)
         self._held[key] = held
         return held.export(spec)
 

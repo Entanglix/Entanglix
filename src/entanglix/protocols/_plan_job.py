@@ -23,23 +23,32 @@ from entanglix.quantities import (
 from entanglix.runner import _digest, _load_record, publish_toml
 
 
-def compute(loaded, store=None):
-    """One computation's arrays to keep, as ``store`` names them, and how it was done."""
+def compute(loaded, store=None, solver=None):
+    """One computation's arrays to keep, as ``store`` names them, and how it was done.
+
+    ``solver`` is the one a sweep chose for the spectra of all its points.
+    """
     definition, system = loaded.definition, loaded.system
     if loaded.definition.kind == "spectrum":
-        arrays, details, data = {}, {"engine": "qutip-cpu", "diagnostics": {}}, None
-        if definition.quantities or store == "eigenvectors":
-            data = solve_spectrum(system, definition.levels, definition.labels)
-            energies = data.energies_ghz
-            details.update(method=data.method, basis=named_basis(system))
+        arrays, data = {}, None
+        if definition.quantities:
+            data = solve_spectrum(system, definition.levels, definition.labels, solver)
+            energies, vectors, method = data.energies_ghz, data.vectors, data.method
         else:
-            energies, _, details["method"] = eigensystem(system, definition.levels, states=False)
+            energies, vectors, method = eigensystem(
+                system, definition.levels, states=store == "eigenvectors", solver=solver
+            )
+        details = {"engine": "qutip-cpu", "diagnostics": {}, "method": method}
+        if vectors is not None:
+            details["basis"] = named_basis(system)
         if store != "quantities":
             arrays["energies_ghz"] = energies
         if store == "eigenvectors":
-            arrays["eigenvectors"] = data.vectors
-            if len(data.bare_energies_ghz) > 1:
-                arrays["bare_energies_ghz"] = functools.reduce(np.add.outer, data.bare_energies_ghz)
+            arrays["eigenvectors"] = vectors
+            if len(system.bare_energies_ghz) > 1:
+                arrays["bare_energies_ghz"] = functools.reduce(
+                    np.add.outer, system.bare_energies_ghz
+                )
     else:
         if loaded.definition.engine == "cudensitymat":
             from entanglix.engines.cudensitymat import CuQuantumIntegrator

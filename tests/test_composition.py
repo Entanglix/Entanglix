@@ -9,6 +9,7 @@ import pytest
 import scqubits as scq
 from scipy.constants import e, h
 
+from entanglix import models
 from entanglix.engines import EvolutionInputError, evolve_cpu
 from entanglix.engines.frames import prepare_dynamics
 from entanglix.evolution import EvolutionInput, RotatingFrame
@@ -500,3 +501,43 @@ def test_full_matrices_are_formed_when_first_read_in_the_format_of_their_factors
     lone = load_system(ROOT / "examples/junction-shunt/system.toml")
     assert type(lone.hamiltonian_ghz.data).__name__ == "Dia"
     assert type(lone.operators["charge"].data).__name__ == "Dense"
+
+
+def test_hermiticity_is_decided_from_the_factors(tmp_path, monkeypatch):
+    """A weak coupling is held to the same standard as a strong one, and no matrix is formed."""
+
+    def refuse(*_):
+        raise AssertionError("formed a matrix during construction")
+
+    monkeypatch.setattr(models, "full_matrix", refuse)
+    _levels(tmp_path)
+    with np.load(tmp_path / "levels.npz") as archive:
+        arrays = dict(archive)
+    np.savez(tmp_path / "levels.npz", **arrays, **{"raise": np.eye(3, k=-1)})
+    leaf = tmp_path / "levels.toml"
+    leaf.write_text(leaf.read_text().replace('lower = "lower"', 'lower = "lower", raise = "raise"'))
+    source = tmp_path / "system.toml"
+    base = "".join(
+        [
+            THREE.read_text().split("[[model.subsystems]]")[0],
+            '[[model.subsystems]]\nid = "e"\nsource = "levels.toml"\n',
+            '[[model.subsystems]]\nid = "f"\nsource = "levels.toml"\n',
+        ]
+    )
+
+    def written(coefficient, first, second):
+        return (
+            f'[[model.interactions]]\ncoefficient = {{ value = {coefficient}, unit = "GHz" }}\n'
+            f'factors = ["e.{first}", "f.{second}"]\n'
+        )
+
+    exchange = written(0.05, "lower", "raise") + written(0.05, "raise", "lower")
+    weak = written(1e-11, "lower", "lower")
+    source.write_text(base + exchange)
+    assert len(load_system(source).hamiltonian_terms) == 4
+    source.write_text(base + exchange + weak + written(-1e-11, "lower", "lower"))
+    load_system(source)
+    for missing in (written(0.05, "lower", "raise"), weak, weak * 50):
+        source.write_text(base + missing)
+        with pytest.raises(SpecError, match="must be Hermitian"):
+            load_system(source)
