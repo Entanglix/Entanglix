@@ -1,6 +1,6 @@
 # M5 Guide — Device–Control Co-design
 
-**Status:** Planned. The decisions are recorded in [ADR-0006](adr/0006-device-control-co-design.md); completion and acceptance evidence belong to the checklist.
+**Status:** Completed implementation guide. The decisions are recorded in [ADR-0006](adr/0006-device-control-co-design.md); completion and acceptance evidence belong to the checklist.
 **Scope:** M5, Block 8 (device–control co-design).
 **Authority:** [roadmap](roadmap.md#block-8--devicecontrol-co-design), [ADR-0006](adr/0006-device-control-co-design.md), [ADR-0005](adr/0005-control-problems-and-solvers.md), and [harness contract](../HARNESS_CONTRACT.md#4-bounded-investigations). [The checklist](checklist.md#m5--devicecontrol-co-design-block-8) owns completion status and acceptance evidence.
 **Audience:** the owner and implementation agents. This is a planning document; operational docs and production agents must work without it.

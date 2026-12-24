@@ -1,6 +1,6 @@
 # S3 Guide — Results Catalog
 
-**Status:** Planned. The decisions are recorded in [ADR-0008](adr/0008-results-catalog.md); completion and acceptance evidence belong to the checklist.
+**Status:** Completed implementation guide. The decisions are recorded in [ADR-0008](adr/0008-results-catalog.md); completion and acceptance evidence belong to the checklist.
 **Scope:** S3, Block 11 (results catalog).
 **Authority:** [roadmap](roadmap.md#block-11--results-catalog), [ADR-0008](adr/0008-results-catalog.md), [ADR-0003](adr/0003-runs-verification-and-dispatch.md), [ADR-0005](adr/0005-control-problems-and-solvers.md), and [harness contract](../HARNESS_CONTRACT.md#6-history-audit-and-promotion). [The checklist](checklist.md#s3--results-catalog-block-11) owns completion status and acceptance evidence.
 **Audience:** the owner and implementation agents. This is a planning document; operational docs and production agents must work without it.

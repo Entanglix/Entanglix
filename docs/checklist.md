@@ -29,6 +29,12 @@ Supporting milestones, scheduled by dependency and research need:
 | S2 — Calibration | Block 10 | **complete** |
 | S3 — Results catalog | Block 11 | **complete** |
 
+Upgrades after the first release:
+
+| Release | Subsections | Status |
+|---|---|---|
+| 0.2.0 | Modeling, sweeps, and setup; GPU upgrade | GPU upgrade in progress |
+
 ## Acceptance Evidence for Every Block
 
 Each block's quality checkbox covers the applicable standards in [roadmap §4](roadmap.md#4-standing-disciplines-every-block) and conformance requirements in [contract §8](../HARNESS_CONTRACT.md#8-versioning-and-conformance). Record links to the relevant tests, reports, examples, or run artifacts when checking it.
@@ -370,8 +376,54 @@ The [M4 guide](m4-guide.md) records the implementation approach; [ADR-0005](adr/
 
 ---
 
+## 0.2.0 — Upgrades after the First Release
+
+The [GPU guide](0.2.0-gpu-guide.md) records the implementation approach for the GPU upgrade. The operational references describe the other upgrades, and the ADRs hold their decisions.
+
+### [x] Modeling, Sweeps, and Setup
+
+**Builds on:** Blocks 1–8, 10, and 11; engine plugins; installation and project setup.
+
+- [x] Multi-node circuits diagonalized in declared groups of coordinates, each group a subsystem of the model; extended coordinates, alone or mixed with periodic ones; a circuit that declares no groups is refused with the partition to adopt ([circuit reference](operations/system-spec.md#component-circuits), [ADR-0002 §2.4](adr/0002-system-model-representation.md#24-construction-bases-cutoffs-and-retained-levels), [circuit tests](../tests/test_circuit_models.py), [example](../examples/two-mode-circuit/system.toml))
+- [x] Dressed states labelled by overlap, or by climbing each subsystem's ladder with `[labels]`, in the session and in spectral runs ([ADR-0002 §2.9](adr/0002-system-model-representation.md#29-dressed-state-labels), [label tests](../tests/test_quantities.py), [explicit-model test](../tests/test_composition.py))
+- [x] Modeling in the session on the installation's Python, with parameter overrides at load and `"q.EJ"` for a parameter of a referenced subsystem ([modeling reference](../skills/system-modeler/modeling.md), [conduct](research-agent.md), [load tests](../tests/test_models.py), [override tests](../tests/test_value_updates.py))
+- [x] Requested quantities, including a user's Python function; a sweep's `store`; kets under `kind = "schrodinger"` on CPU ([quantities](operations/protocols.md#quantities), [quantity and storage tests](../tests/test_quantities.py), [ket tests](../tests/test_schrodinger.py))
+- [x] Segments compared by trace distance with one optional tolerance; spectral refinement compares excitation energies ([check reference](operations/protocols.md#requested-checks-and-segment-tolerances), [segment tests](../tests/test_schrodinger.py), [refinement tests](../tests/test_verification.py))
+- [x] Sweeps set varied values in circuits built once, record a failed point and run the rest, and compute CPU points in a declared number of `workers` ([grid sweeps](operations/protocols.md#grid-sweeps), [sweep and worker tests](../tests/test_sweep.py), [value-update tests](../tests/test_value_updates.py))
+- [x] Repeated computation removed: operators kept as tensor terms, with matrices formed when read; a launch's model solved once and reused by its job; only the requested states solved, by a sparse solver for large sparse models ([model interface](operations/system-spec.md), [composition tests](../tests/test_composition.py), [frame tests](../tests/test_carriers_frames.py), [launch reuse tests](../tests/test_value_updates.py), [solver tests](../tests/test_quantities.py))
+- [x] Every job compares its frozen files with their recorded digests before it computes ([ADR-0003 §2.2](adr/0003-runs-verification-and-dispatch.md#22-execution-environment-and-process-ownership), [lifecycle tests](../tests/test_lifecycle.py), [calibration test](../tests/test_calibrate.py))
+- [x] Attaching a user's own solver: the interface reference, an example plugin, and a refresh of the dependencies a plugin declares as local folders ([solver reference](operations/control.md#your-own-solver), [example](../examples/transmon-control/README.md), [plugin tests](../tests/test_engine_plugins.py))
+- [x] One input format, `format_version = "0.2.0"`; files from earlier releases are refused, and earlier runs stay readable ([ADR-0009](adr/0009-published-formats.md), [record rules](operations/runs.md#record-fields-and-ownership), [catalog tests](../tests/test_catalog.py), [starting-pulse tests](../tests/test_control_starting_pulse.py))
+- [x] Setup: macOS on Apple Silicon for CPU engines and both control solvers, a Cursor template, Entanglix's tools pre-approved in Claude Code, CUDA hidden from session commands, and quieter installation. macOS was checked by hand before the later modeling and sweep upgrades; the test suite runs on Linux ([installation tests](../tests/test_installation.py), [setup tests](../tests/test_project_setup.py), [session check](../tests/probes/project_session_results.json), [setup reference](operations/mcp.md#research-workspace))
+- [x] Applicable quality evidence recorded ([system reference](operations/system-spec.md), [protocol reference](operations/protocols.md), [run reference](operations/runs.md), [release notes](../README.md#changes-and-compatibility), and the tests linked above)
+- [x] **Done:** the references and release notes describe each upgrade, and the CPU test suite passes with all of them in place
+
+### [-] GPU Upgrade
+
+**Builds on:** Blocks 2, 5, and 7; the tensor terms and kets above.
+
+- [x] GRAPE on CUDA, and on request for solver plugins that support it, from the same generated ProblemSpec ([ADR-0005 §2.4](adr/0005-control-problems-and-solvers.md#24-solvers), [solver selection](operations/control.md#launch-and-solver-selection), [CUDA control tests](../tests/test_control_solver.py))
+- [x] JAX 0.12.2 with dynamiqs 0.3.7 ([lock](../uv.lock), [environment](environment.md#observed-workstation-and-packages), [dynamiqs tests](../tests/test_engine_dynamiqs.py))
+- [x] CUDA 13 with cuQuantum Python 26.12.0 and cuDensityMat 0.8.0; `components add gpu` refuses an unsupported driver or GPU before it downloads anything ([environment](environment.md#observed-workstation-and-packages), [installation tests](../tests/test_installation.py), [GPU environment test](../tests/test_gpu_environment.py))
+- [x] dynamiqs keeps only the final state when only that is wanted, and GRAPE computes the propagators of all steps at once on a GPU ([evolution interface](operations/system-spec.md#explicit-operators-and-evolution), [final-state test](../tests/test_schrodinger.py), [CUDA control tests](../tests/test_control_solver.py))
+- [-] cuDensityMat usage study: operator forms, storage, relaxation, drives, the call path, and expectation values; it has run, and the owner's review is open ([probe](../tests/probes/cudensitymat_usage.py), [results](../tests/probes/cudensitymat_usage_results.json), [findings](0.2.0-gpu-guide.md#3-what-the-study-found))
+- [ ] qutip-cuquantum: simplified operators that keep scaled identities, queued calls, drives without CPU callbacks, and coefficients updated without a rebuild
+- [ ] cuDensityMat adapter: operators and observables from local factors, only requested states kept, one solver across a piecewise drive, and the representation of each operator in the run record
+- [ ] Kets on CUDA, from the spec to the report; observables kept as tensor terms, with no full matrix formed from admission to the report or in the integrity check
+- [ ] Spectral runs on CUDA for single models, with recorded residuals
+- [ ] Batched dynamics sweeps on dynamiqs, each point agreeing with its separate solve
+- [ ] Batching study and batched dynamics sweeps on cuDensityMat, each point agreeing with its separate solve
+- [ ] If taken up: cuDensityMat through JAX, after its study and a decision under ADR-0001
+- [ ] Optional: fused Verner 7 stage sums in qutip-cuquantum, decided after the study's rerun on a Grace Hopper
+- [ ] ADR-0003 §2.5, the harness contract, the selection table, and the operational references updated with the steps that change them
+- [ ] A PyPI release of qutip-cuquantum carries the changes that Entanglix uses
+- [ ] Applicable quality evidence recorded
+- [ ] **Done:** a dynamics run, a ket run, a spectral run, and a batched sweep complete on CUDA through `entanglix` and agree with their references, and the study's gains are reproduced through the adapter
+
+---
+
 ## Upgrade Path (no boxes until a milestone claims them)
 
-cuDensityMat usage study (open-system usage review, CPU/GPU crossover and peak memory, member-by-member batch-versus-serial agreement), a prerequisite for automatic performance-based dispatch and advertised batching · Multi-GPU cuDensityMat · cuTensorNet engine for lattice-scale systems · multistart and continuation for control · longer scheduled unattended campaigns after bounded workflows demonstrate reliability · hardware-in-the-loop behind the same run contract.
+Multi-GPU cuDensityMat · cuTensorNet engine for lattice-scale systems · multistart and continuation for control · longer scheduled unattended campaigns after bounded workflows demonstrate reliability · hardware-in-the-loop behind the same run contract.
 
 Stronger authorization and isolation are scoped when a deployment needs bypass resistance or containment of untrusted code. Record its threat model and required identity/process/filesystem/network/device controls before adding acceptance boxes; cooperative checks do not prove those guarantees.

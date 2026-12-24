@@ -76,8 +76,8 @@ are rejected rather than silently secularized.
 
 Initial states are specified in the lab basis at the first output time. All engines
 transform rotating outputs back to that basis before returning states and expectations.
-Diagnostics record frequencies, excitation numbers, removed Hamiltonian/drive frequency
-sectors, and norms of the removed operators (Hamiltonian in GHz; drives dimensionless).
+Diagnostics record frequencies, excitation numbers, and removed Hamiltonian/drive frequency
+sectors.
 `evolve_cpu` accepts `carriers` and `frame` as keyword arguments. These conventions
 are shared across all three adapters; scalar and interval-valued carrier-envelope
 gradients are supported by dynamiqs with a fixed frame.

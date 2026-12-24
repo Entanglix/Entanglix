@@ -17,7 +17,7 @@ M2 turns the M1 library into retained research runs on the workstation that a us
 
 M2 covers standalone runs. Investigations, progress checkpoints, and limits (contract §4) arrive in Block 6a; MCP transport and agent permissions in Block 6b; scheduler execution in Block 9; control in Block 7. M2 supplies the Python backing operations and CLI commands that the MCP surface will later wrap.
 
-GPU runs in M2 demonstrate the execution path, not a performance choice. Crossover and peak-memory measurements, batching, and automatic GPU selection belong to a later cuDensityMat usage study, tracked in the checklist as a prerequisite for automatic performance-based dispatch. Costs recorded during M2 therefore describe an unstudied GPU path; investigation sizing after M2 should treat them accordingly.
+GPU runs in M2 demonstrate the execution path, not a performance choice. cuDensityMat usage and batching belong to the [0.2.0 GPU guide](0.2.0-gpu-guide.md); no crossover measurement or automatic GPU selection is planned. Costs recorded during M2 therefore describe an unstudied GPU path; investigation sizing after M2 should treat them accordingly.
 
 ## 2. Build by block
 
@@ -215,7 +215,7 @@ Recorded in [ADR-0003](adr/0003-runs-verification-and-dispatch.md), with matchin
 
    Each check reports its own outcome, with no verdict, waiver, or allowance. A check's prerequisites, such as a refinement declaration or the evidence-point bound, never restrict a run. No built-in check measures whole-window error or the rotating-wave approximation. In a sweep, segments and refinement run at a bounded, deterministically selected set of points, and reports state coverage.
 4. The harness imposes no dimension cap, on dispatch or on the corrector's refined solves, and makes no memory estimate before launch; tested sizes are acceptance evidence, not a ceiling. An observed allocation failure is reported as out of memory, and an unexplained signal death as its signal.
-5. A declared `device` need routes non-gradient requests to cuDensityMat. Engine efficiency and the corresponding Block 5 checklist items move to a cuDensityMat usage study, tracked as a prerequisite for automatic performance-based dispatch.
+5. A declared `device` need routes non-gradient requests to cuDensityMat. Engine efficiency and the corresponding Block 5 checklist items move to the [0.2.0 GPU guide](0.2.0-gpu-guide.md).
 6. Lab-frame carrier drives and rotating frames are M2 capabilities, using the pinned adaptive solvers and explicit numeric transformations.
 7. The first example is the qubit–resonator readout model in §6; 5A settled the metric and feasibility choices recorded in the readout example.
 

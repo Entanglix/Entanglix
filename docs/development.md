@@ -31,6 +31,7 @@ For maintainers and coding agents working on Entanglix. Root `AGENTS.md` and `CL
 - [m5-guide.md](m5-guide.md) — Implementation guide for M5 (Block 8): control parameters and seed variation, named transitions and Rabi-rate bounds, lineage through MCP, the uncertainty diagnostic, comparison guidance, and the co-design example.
 - [s2-guide.md](s2-guide.md) — Implementation guide for S2 (Block 10): the measurement format, flux parameters and axis binding, extraction, the calibrate protocol, the calibration checks, device-update proposals, investigations and tools, and the calibration example.
 - [s3-guide.md](s3-guide.md) — Implementation guide for S3 (Block 11): catalog records and staging, promotion with its check scope, device reuse in jobs and investigation bases, control starting pulses, tools, and the catalog example.
+- [0.2.0-gpu-guide.md](0.2.0-gpu-guide.md) — Implementation guide for the 0.2.0 GPU upgrade: the CUDA 13 and JAX stack, cuDensityMat operators and calls, kets and spectra on CUDA, and batched GPU sweeps.
 - Phase guides may be added as needed, including before code exists.
 
 ## Checks

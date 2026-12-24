@@ -1,6 +1,6 @@
 # S2 Guide — Calibration
 
-**Status:** Planned. The decisions are recorded in [ADR-0007](adr/0007-calibration-from-spectroscopy.md); completion and acceptance evidence belong to the checklist.
+**Status:** Completed implementation guide. The decisions are recorded in [ADR-0007](adr/0007-calibration-from-spectroscopy.md); completion and acceptance evidence belong to the checklist.
 **Scope:** S2, Block 10 (protocol `calibrate`).
 **Authority:** [roadmap](roadmap.md#block-10--protocol-calibrate), [ADR-0007](adr/0007-calibration-from-spectroscopy.md), [ADR-0003](adr/0003-runs-verification-and-dispatch.md), [ADR-0004](adr/0004-investigations-and-agent-sessions.md), and [harness contract](../HARNESS_CONTRACT.md#3-verification). [The checklist](checklist.md#s2--calibration-block-10) owns completion status and acceptance evidence.
 **Audience:** the owner and implementation agents. This is a planning document; operational docs and production agents must work without it.
