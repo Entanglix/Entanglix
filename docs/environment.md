@@ -6,22 +6,22 @@ Initial compatibility was demonstrated on 2026-09-29 with Python 3.13.12 and bot
 
 | Component | Observed value |
 |---|---|
-| OS / architecture / kernel | Linux / x86_64 / `7.0.0-34-generic` |
+| OS / architecture / kernel | Linux / x86_64 / `7.0.0-48-generic` |
 | GPU | NVIDIA GeForce RTX 5090, compute capability 12.0 |
 | GPU memory reported by NVIDIA-SMI | 32607 MiB |
-| NVIDIA driver | 595.91.07 |
-| Loaded CUDA runtime / driver API | 12.9 / 13.2 |
+| NVIDIA driver | 595.112.07 |
+| Loaded CUDA runtime / driver API | 13.5 / 13.2 |
 | Python | 3.13.12 |
 | QuTiP / qutip-cuquantum | 5.3.1 / 0.3.1 |
-| cuquantum-python-cu12 / cudensitymat-cu12 | 26.9.0 / 0.7.0 |
-| cupy-cuda12x | 14.2.0 |
+| cuquantum-python-cu13 / cudensitymat-cu13 | 26.12.0 / 0.8.0 |
+| cupy-cuda13x | 14.3.0 |
 | dynamiqs | 0.3.7 |
 | JAX / jaxlib / CUDA plugin / CUDA PJRT | 0.12.2 |
 | NumPy / SciPy | 2.5.3 / 1.18.1 |
 
-The driver API value and loaded runtime identify different components. The initial compatibility probe used a disposable environment with `qutip-cuquantum[cuda12]` and `jax[cuda12]`; its full package snapshot is [m1_gpu.requirements.txt](../tests/probes/m1_gpu.requirements.txt). The project extras `cuquantum`, `differentiable-cuda12`, and CPU-only `differentiable` are now resolved in `uv.lock`; an installation's base includes `differentiable`, and its GPU component adds the other two. The compatibility tests below use exact syncs, so stray installed packages cannot influence them; runner jobs keep the plugins a user installs ([plugins](operations/runs.md#plugins-in-the-runner-environment)).
+The driver API value and loaded runtime identify different components. The initial compatibility probe used a disposable environment with `qutip-cuquantum[cuda12]` and `jax[cuda12]`; its full package snapshot is [m1_gpu.requirements.txt](../tests/probes/m1_gpu.requirements.txt). The project extras `cuquantum`, `differentiable-cuda`, and CPU-only `differentiable` are now resolved in `uv.lock`; an installation's base includes `differentiable`, and its GPU component adds the other two. The compatibility tests below use exact syncs, so stray installed packages cannot influence them; runner jobs keep the plugins a user installs ([plugins](operations/runs.md#plugins-in-the-runner-environment)).
 
-JAX's changelog announces that the CUDA 12 wheels of the release after 0.12.2 support only GPUs older than Ampere. A later JAX on this workstation needs its CUDA 13 wheels.
+The GPU extras use CUDA 13 wheels, which need a Turing or newer GPU and NVIDIA driver 580 or newer.
 
 ## Compatibility result
 
@@ -45,28 +45,28 @@ cuDensityMat storage tests compare evolved states with QuTiP below `1e-7` for di
 Run the GPU adapter tests in separate processes after exact synchronization of both extras:
 
 ```sh
-uv sync --locked --exact --extra cuquantum --extra differentiable-cuda12
-XLA_PYTHON_CLIENT_PREALLOCATE=false uv run --locked --exact --extra cuquantum --extra differentiable-cuda12 pytest -q tests/test_engine_cuquantum.py tests/test_engine_acceptance.py -k 'not dynamiqs' -m gpu --require-gpu
-XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_PLATFORMS=cuda,cpu uv run --locked --exact --extra cuquantum --extra differentiable-cuda12 pytest -q tests/test_engine_dynamiqs.py tests/test_engine_acceptance.py -k dynamiqs -m gpu --require-gpu
+uv sync --locked --exact --extra cuquantum --extra differentiable-cuda
+XLA_PYTHON_CLIENT_PREALLOCATE=false uv run --locked --exact --extra cuquantum --extra differentiable-cuda pytest -q tests/test_engine_cuquantum.py tests/test_engine_acceptance.py -k 'not dynamiqs' -m gpu --require-gpu
+XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_PLATFORMS=cuda,cpu uv run --locked --exact --extra cuquantum --extra differentiable-cuda pytest -q tests/test_engine_dynamiqs.py tests/test_engine_acceptance.py -k dynamiqs -m gpu --require-gpu
 ```
 
 For CPU acceptance, use `uv run --locked --exact pytest -q`. The CPU-only optional lane uses `JAX_PLATFORMS=cpu uv run --locked --exact --extra differentiable pytest -q tests/test_engine_dynamiqs.py tests/test_engine_acceptance.py -m 'not gpu' -k 'dynamiqs or gradient'`. These exact runs keep GPU extras out of the CPU environment. `--require-gpu` turns missing devices and skipped GPU tests into failures. The GPU suites assert the engine and actual device identity; this workstation reports an RTX 5090. [Loss comparisons](../examples/dynamics_reference.py) and [differentiable evolution](../examples/differentiable_reference.py) provide runnable examples.
 
 ## Runner GPU environment check
 
-The [runner environment test](../tests/test_gpu_environment.py) passes on the RTX 5090 in a separate exact test environment with both GPU extras. It matches device UUID `GPU-f2a6e8aa-b32b-ae8e-6dc6-03612dd6b829` and observes driver `595.91.07`, loaded CUDA `12.9.0` and native cuDensityMat `0.7.0`, with no memory estimate. The [GPU report](../tests/probes/m2_simulation_gpu.xml) retains the device observations and environment hash. This records pre-dispatch environment compatibility.
+The [runner environment test](../tests/test_gpu_environment.py) passes on the RTX 5090 in a separate exact test environment with both GPU extras. It matches device UUID `GPU-f2a6e8aa-b32b-ae8e-6dc6-03612dd6b829` and observes driver `595.112.07`, loaded CUDA `13.5.0` and native cuDensityMat `0.8.0`, with no memory estimate. The [GPU report](../tests/probes/m2_simulation_gpu.xml) retains the device observations and environment hash of an earlier run on CUDA 12. This records pre-dispatch environment compatibility.
 
 Run this check alone in a separate exact environment without reshaping the development or CPU runner environment:
 
 ```sh
-UV_PROJECT_ENVIRONMENT=/var/tmp/entanglix-gpu-test uv run --locked --exact --extra cuquantum --extra differentiable-cuda12 pytest -q tests/test_gpu_environment.py -m gpu --require-gpu
+UV_PROJECT_ENVIRONMENT=/var/tmp/entanglix-gpu-test uv run --locked --exact --extra cuquantum --extra differentiable-cuda pytest -q tests/test_gpu_environment.py -m gpu --require-gpu
 ```
 
 The CPU cases in the same test file exercise missing dependencies, driver/library failures, invisible devices, and environment identity independent of memory availability. The [run reference](operations/runs.md#environment-and-code-provenance) defines the API and recorded fields.
 
 ## Installation disk use
 
-Observed on this workstation on 2026-10-28. A job environment with both GPU extras takes 7.0 GB, 4.5 GB of it NVIDIA's CUDA libraries, which JAX and cuQuantum ship as wheels instead of using a system CUDA; this is why GPU engines are a separate component. In the [clean-install run](../tests/probes/clean_install_results.json), Entanglix's uv cache, `~/.local/share/entanglix/cache`, took 0.86 GB, a first version with the Piccolo component 3.7 GB (mostly its Julia and precompiled depot), and a second, base-only version 190 MB more, its unchanged packages hardlinked from the cache, which sits beside the versions on one filesystem. Removing the last version deletes the cache.
+Observed on this workstation. A job environment with both GPU extras takes 5.6 GB, about 4.1 GB of it NVIDIA's CUDA libraries, which JAX and cuQuantum ship as wheels instead of using a system CUDA; this is why GPU engines are a separate component. In the [clean-install run](../tests/probes/clean_install_results.json), Entanglix's uv cache, `~/.local/share/entanglix/cache`, took 0.86 GB, a first version with the Piccolo component 3.7 GB (mostly its Julia and precompiled depot), and a second, base-only version 190 MB more, its unchanged packages hardlinked from the cache, which sits beside the versions on one filesystem. Removing the last version deletes the cache.
 
 ## Project session setup
 

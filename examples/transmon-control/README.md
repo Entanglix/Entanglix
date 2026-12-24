@@ -29,7 +29,7 @@ Run the gate through the CPU runner, with the `differentiable` extra in its esta
 ENTANGLIX_RUNNER_EXTRAS=differentiable uv run --locked --exact entanglix control examples/transmon-control/control.toml --runs-root research_runs
 ```
 
-A runner already set up with another profile that provides JAX, such as `cuquantum,differentiable-cuda12`, keeps it; the solve still uses CPU only. The [control reference](../../docs/operations/control.md#launch-and-solver-selection) describes the environment, solver options and neutral pulse. [Baseline evidence](../../tests/probes/m4_baseline_results.json) retains the run, convergence and first/later objective-call costs. The candidate's objective is solver-reported; the requested independent checks are recorded below.
+A runner already set up with another profile that provides JAX, such as `cuquantum,differentiable-cuda`, keeps it; the solve still uses CPU only. The [control reference](../../docs/operations/control.md#launch-and-solver-selection) describes the environment, solver options and neutral pulse. [Baseline evidence](../../tests/probes/m4_baseline_results.json) retains the run, convergence and first/later objective-call costs. The candidate's objective is solver-reported; the requested independent checks are recorded below.
 
 The retained `grape` candidate uses the matrix-exponential propagator and reports fidelity **0.9996150467**, against the declared 0.999 target, after 30 SLSQP iterations and 39 objective/gradient calls. SLSQP reported success on its `ftol` test; the job took 1.21 s on a workstation CPU, including tracing and compilation.
 

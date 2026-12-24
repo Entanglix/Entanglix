@@ -1,7 +1,7 @@
 """CPU-only device/control measurements; standalone jobs, no agent session.
 
 Run with the checkout's existing runner extras, for example:
-ENTANGLIX_RUNNER_EXTRAS=cuquantum,differentiable-cuda12 JAX_PLATFORMS=cpu \
+ENTANGLIX_RUNNER_EXTRAS=cuquantum,differentiable-cuda JAX_PLATFORMS=cpu \
   CUDA_VISIBLE_DEVICES='' OPENBLAS_NUM_THREADS=1 .venv-runner/bin/python \
   tests/probes/m5_codesign.py
 

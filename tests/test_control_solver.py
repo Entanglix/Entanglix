@@ -456,10 +456,10 @@ def test_cuda_control_refuses_piccolo_before_its_preflight(
 def test_grape_cuda_matches_cpu_replay(control_files, tmp_path, monkeypatch):
     from conftest import _runner_repository
 
-    pytest.importorskip("jax_cuda12_plugin")
+    pytest.importorskip("jax_cuda13_plugin")
     monkeypatch.delenv("ENTANGLIX_RUNNER_EXTRAS", raising=False)
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    repository = _runner_repository(tmp_path / "cuda-runner", ["differentiable-cuda12"])
+    repository = _runner_repository(tmp_path / "cuda-runner", ["differentiable-cuda"])
     path, definition = control_files
     definition["pulse"]["T"] = 10.0
     definition["solver"]["options"] = {"tol": 1e-10}

@@ -838,7 +838,7 @@ def test_mcp_disconnect_preserves_cuda_deadline_and_ownership(
             runs,
             tmp_path / "state",
             device=device,
-            extras=("cuquantum", "differentiable-cuda12"),
+            extras=("cuquantum", "differentiable-cuda"),
         ) as session:
             start = time.monotonic()
             launch = await call(

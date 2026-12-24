@@ -22,6 +22,7 @@ from entanglix.runner import _cpu_job_context, acquire_gpu, list_capabilities
 from entanglix.solvers import piccolo
 
 REPOSITORY = Path(__file__).resolve().parents[1]
+GPU = [{"uuid": "GPU-1", "name": "Test", "driver": "595.112.07", "capability": "12.0"}]
 HOSTILE = {
     "UV": "/elsewhere/uv",
     "UV_NO_SYNC": "1",
@@ -143,7 +144,7 @@ def test_an_inherited_lease_outlives_its_runner(tmp_path):
 
 def test_a_component_change_is_refused_during_a_launch(tmp_path, monkeypatch):
     root = fake_installation(tmp_path / "0.1.0")
-    monkeypatch.setattr(installation, "gpus", lambda: [{"uuid": "GPU-1", "name": "Test"}])
+    monkeypatch.setattr(installation, "gpus", lambda: GPU)
     with installation.environment_lease(root):
         for name in ("gpu", "piccolo"):
             with pytest.raises(ValueError, match="a launch or job is using"):
@@ -154,7 +155,7 @@ def test_a_component_change_is_refused_during_a_launch(tmp_path, monkeypatch):
 
 def test_a_failed_change_leaves_a_mark_that_refuses_launches(tmp_path, monkeypatch):
     root = fake_installation(tmp_path / "0.1.0")
-    monkeypatch.setattr(installation, "gpus", lambda: [{"uuid": "GPU-1", "name": "Test"}])
+    monkeypatch.setattr(installation, "gpus", lambda: GPU)
 
     def fail(*_):
         raise ValueError("synchronizing the job environment failed")
@@ -169,7 +170,7 @@ def test_a_failed_change_leaves_a_mark_that_refuses_launches(tmp_path, monkeypat
     monkeypatch.setattr(installation, "_sync_runner", lambda _, extras, *__: synced.append(extras))
     monkeypatch.setattr(installation, "_gpu_check", lambda *_: [])
     assert installation.add_component("gpu", root)["status"] == "added"
-    expected = ["cuquantum", "differentiable", "differentiable-cuda12"]
+    expected = ["cuquantum", "differentiable", "differentiable-cuda"]
     assert synced == [expected]
     assert installation.components(root) == {
         "components": ["base", "gpu"],
@@ -182,7 +183,7 @@ def test_a_failed_change_leaves_a_mark_that_refuses_launches(tmp_path, monkeypat
 
 def test_only_rerunning_a_failed_change_clears_its_mark(tmp_path, monkeypatch):
     root = fake_installation(tmp_path / "0.1.0", components=("base", "gpu"))
-    monkeypatch.setattr(installation, "gpus", lambda: [{"uuid": "GPU-1", "name": "Test"}])
+    monkeypatch.setattr(installation, "gpus", lambda: GPU)
     synced = []
     monkeypatch.setattr(installation, "_sync_runner", lambda _, extras, *__: synced.append(extras))
     monkeypatch.setattr(installation, "_gpu_check", lambda *_: [])
@@ -202,7 +203,7 @@ def test_only_rerunning_a_failed_change_clears_its_mark(tmp_path, monkeypatch):
 
 def test_a_change_reads_the_components_under_its_lock(tmp_path, monkeypatch):
     root = fake_installation(tmp_path / "0.1.0")
-    monkeypatch.setattr(installation, "gpus", lambda: [{"uuid": "GPU-1", "name": "Test"}])
+    monkeypatch.setattr(installation, "gpus", lambda: GPU)
     monkeypatch.setattr(installation, "_sync_runner", lambda *_: None)
     monkeypatch.setattr(installation, "_gpu_check", lambda *_: [])
     monkeypatch.setattr(installation, "_install_julia", lambda *_: "/julia")
@@ -220,13 +221,13 @@ def test_a_change_reads_the_components_under_its_lock(tmp_path, monkeypatch):
     assert finished == ["gpu"]
     state = installation.components(root)
     assert state["components"] == ["base", "gpu", "piccolo"] and state["julia"] == "/julia"
-    assert state["runner_extras"] == ["cuquantum", "differentiable", "differentiable-cuda12"]
+    assert state["runner_extras"] == ["cuquantum", "differentiable", "differentiable-cuda"]
 
 
 def test_the_gpu_check_holds_the_environment_and_each_free_device(tmp_path, monkeypatch):
     root = fake_installation(tmp_path / "0.1.0")
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    devices = [{"uuid": "GPU-free", "name": "A"}, {"uuid": "GPU-busy", "name": "B"}]
+    devices = [{**GPU[0], "uuid": "GPU-free"}, {**GPU[0], "uuid": "GPU-busy"}]
     monkeypatch.setattr(installation, "gpus", lambda: devices)
     monkeypatch.setattr(installation, "_sync_runner", lambda *_: None)
     checked = []
@@ -256,11 +257,24 @@ def test_the_gpu_check_holds_the_environment_and_each_free_device(tmp_path, monk
     assert unchecked["status"] == "not checked" and "still owned" in unchecked["detail"]
 
 
-def test_the_gpu_component_needs_a_driver(tmp_path, monkeypatch):
+def test_the_gpu_component_needs_a_supported_driver_and_gpu(tmp_path, monkeypatch):
     root = fake_installation(tmp_path / "0.1.0")
-    monkeypatch.setattr(installation, "gpus", lambda: [])
-    with pytest.raises(ValueError, match="needs an NVIDIA driver"):
+    query = tmp_path / "bin/nvidia-smi"
+    query.parent.mkdir()
+    monkeypatch.setenv("PATH", str(query.parent))
+    with pytest.raises(ValueError, match="needs NVIDIA driver 580 or newer .none found"):
         installation.add_component("gpu", root)
+    query.write_text("#!/bin/sh\necho 'GPU-1, 575.57.08, 12.0, Test'\n")
+    query.chmod(0o755)
+    with pytest.raises(ValueError, match="needs NVIDIA driver 580 or newer .found 575.57.08"):
+        installation.add_component("gpu", root)
+    assert "580 or newer" in installation.status(root)["can_add"]["gpu"]
+    query.write_text("#!/bin/sh\necho 'GPU-1, 580.95.05, 7.0, Volta'\n")
+    with pytest.raises(ValueError, match="needs a Turing or newer GPU .found Volta"):
+        installation.add_component("gpu", root)
+    # One supported GPU is enough.
+    assert installation.gpu_obstacle([*installation.gpus(), *GPU]) == ""
+    assert installation.components(root)["components"] == ["base"]
 
 
 def test_refusal_hints_name_the_fix(tmp_path, monkeypatch):
@@ -269,8 +283,10 @@ def test_refusal_hints_name_the_fix(tmp_path, monkeypatch):
         "; install the cuquantum runner extra"
     )
     monkeypatch.setattr(installation, "gpus", lambda: [])
-    assert "needs an NVIDIA driver (none found)" in installation.missing_hint("cudensitymat", root)
-    monkeypatch.setattr(installation, "gpus", lambda: [{"uuid": "GPU-1", "name": "Test"}])
+    assert "needs NVIDIA driver 580 or newer (none found)" in installation.missing_hint(
+        "cudensitymat", root
+    )
+    monkeypatch.setattr(installation, "gpus", lambda: GPU)
     assert "`entanglix components add gpu`" in installation.missing_hint("dynamiqs-cuda", root)
     assert "`entanglix components add piccolo`" in installation.missing_hint("piccolo", root)
     assert installation.missing_hint("dynamiqs", root) == ""
@@ -780,7 +796,7 @@ def test_a_checkout_has_no_components_to_manage(capsys):
                 "path": "/installed",
                 "components": ["base"],
                 "gpus": [{"name": "Test", "uuid": "GPU-1"}],
-                "can_add": {"gpu": "entanglix components add gpu (about 7 GB installed)"},
+                "can_add": {"gpu": "entanglix components add gpu (about 6 GB installed)"},
             },
             "Installed components: base",
         ),
@@ -1009,7 +1025,7 @@ def test_installing_finishes_once_and_a_reinstall_changes_nothing(tmp_path, monk
     assert tomllib.loads(record.decode())["uv"] == "/data/uv"
     assert installation.components(root)["components"] == ["base"]
     assert any("is not on PATH" in line for line in lines)
-    assert any("No NVIDIA driver found" in line for line in lines)
+    assert any("GPU engines need NVIDIA driver 580" in line for line in lines)
     assert (tmp_path / "bin/entanglix").stat().st_mode & 0o111
     installation.install(**arguments, root=root)
     assert synced == [["differentiable"]]

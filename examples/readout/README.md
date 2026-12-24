@@ -71,7 +71,7 @@ model, initial state, 1600 ns window, and refinement to 6 × 8 retained levels.
 Request `integrity`, `segments`, or `diagnostics` after completion; segments do not bound the RWA error.
 
 ```sh
-export ENTANGLIX_RUNNER_EXTRAS=cuquantum,differentiable-cuda12
+export ENTANGLIX_RUNNER_EXTRAS=cuquantum,differentiable-cuda
 uv run --locked --exact entanglix simulate examples/readout/purcell.toml
 uv run --locked --exact entanglix simulate examples/readout/purcell-cuda.toml
 ```
@@ -227,7 +227,7 @@ four-label dressed midpoints and stay fixed during truncation refinement.
 The sweep runs on CUDA; keep the runner's extras profile, for example:
 
 ```sh
-export ENTANGLIX_RUNNER_EXTRAS=cuquantum,differentiable-cuda12
+export ENTANGLIX_RUNNER_EXTRAS=cuquantum,differentiable-cuda
 uv run --locked --exact entanglix sweep examples/readout/dephasing.toml --dry-run
 uv run --locked --exact entanglix sweep examples/readout/dephasing.toml
 uv run --locked --exact entanglix read-run research_runs/readout/<run_id>
@@ -355,7 +355,7 @@ investigation itself. Declare the checkpoint and, optionally, a job-count limit.
 Keep the runner's extras profile, for example:
 
 ```sh
-export ENTANGLIX_RUNNER_EXTRAS=cuquantum,differentiable-cuda12
+export ENTANGLIX_RUNNER_EXTRAS=cuquantum,differentiable-cuda
 uv run --locked --exact python examples/readout/investigate.py draft research_runs/threshold-client --runs-root research_runs/threshold --case normal --checkpoint 10 --job-count 60
 INVESTIGATION=$(uv run --locked --exact python -c 'import json; print(json.load(open("research_runs/threshold-client/client.json"))["investigation"])')
 uv run --locked --exact entanglix read-investigation "$INVESTIGATION"

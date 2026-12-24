@@ -196,8 +196,8 @@ uv run --locked --exact pytest -m "not gpu"
 uv run --locked --exact --extra differentiable pytest -m "not gpu" -k "corrector"
 uv run --locked --exact ruff check .
 uv run --locked --exact ruff format --check .
-uv run --locked --exact --extra differentiable-cuda12 --extra cuquantum entanglix simulate examples/readout/purcell.toml
-uv run --locked --exact --extra differentiable-cuda12 --extra cuquantum entanglix sweep examples/readout/dephasing.toml
+uv run --locked --exact --extra differentiable-cuda --extra cuquantum entanglix simulate examples/readout/purcell.toml
+uv run --locked --exact --extra differentiable-cuda --extra cuquantum entanglix sweep examples/readout/dephasing.toml
 ```
 
 ## 8. Settled decisions and open choices

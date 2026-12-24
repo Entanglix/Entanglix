@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 STATE = ".installation"
 COMPONENT_EXTRAS = {
     "base": ("differentiable",),
-    "gpu": ("cuquantum", "differentiable-cuda12"),
+    "gpu": ("cuquantum", "differentiable-cuda"),
     "piccolo": (),
 }
 # uv settings that shape only network access pass through to an installation's calls.
@@ -55,13 +55,16 @@ JULIA = {
 # What a refused request lacks: its installation component and a checkout's own remedy.
 NEEDS = {
     "cudensitymat": ("gpu", "install the cuquantum runner extra"),
-    "dynamiqs-cuda": ("gpu", "install the differentiable-cuda12 runner extra"),
+    "dynamiqs-cuda": ("gpu", "install the differentiable-cuda runner extra"),
     "dynamiqs": ("base", "install the differentiable runner extra"),
     "piccolo": ("piccolo", "install Julia 1.13 on PATH and instantiate the pinned project"),
 }
 PLUGIN_GROUPS = {"engines": "entanglix.integrators", "solvers": "entanglix.solvers"}
 CHECKOUT_PLUGINS = "installs plugins with uv pip install --python .venv-runner/bin/python"
-GPU_SIZE = "about 7 GB installed, mostly NVIDIA libraries"
+GPU_SIZE = "about 6 GB installed, mostly NVIDIA libraries"
+# The oldest NVIDIA driver and compute capability (Turing) that run the CUDA 13 engines.
+GPU_DRIVER = 580
+GPU_CAPABILITY = 7.5
 LAUNCHER = """#!/usr/bin/env bash
 # Entanglix launcher: runs the installation a project records, else the newest one.
 set -eu
@@ -274,7 +277,11 @@ def gpus() -> list[dict[str, str]]:
     """NVIDIA devices the driver reports; none without a driver."""
     try:
         query = subprocess.run(
-            ["nvidia-smi", "--query-gpu=uuid,name", "--format=csv,noheader"],
+            [
+                "nvidia-smi",
+                "--query-gpu=uuid,driver_version,compute_cap,name",
+                "--format=csv,noheader",
+            ],
             capture_output=True,
             text=True,
             timeout=10,
@@ -284,9 +291,21 @@ def gpus() -> list[dict[str, str]]:
         return []
     devices = []
     for line in filter(str.strip, query.stdout.splitlines()):
-        uuid, _, name = (part.strip() for part in line.partition(","))
-        devices.append({"uuid": uuid, "name": name})
+        uuid, driver, capability, name = (part.strip() for part in line.split(",", 3))
+        devices.append({"uuid": uuid, "name": name, "driver": driver, "capability": capability})
     return devices
+
+
+def gpu_obstacle(devices: list[dict[str, str]]) -> str:
+    """What this machine lacks for the GPU component; empty when nothing."""
+    if not devices:
+        return f"NVIDIA driver {GPU_DRIVER} or newer (none found)"
+    driver = devices[0]["driver"]
+    if int(driver.split(".")[0]) < GPU_DRIVER:
+        return f"NVIDIA driver {GPU_DRIVER} or newer (found {driver})"
+    if all(float(device["capability"]) < GPU_CAPABILITY for device in devices):
+        return f"a Turing or newer GPU (found {', '.join(device['name'] for device in devices)})"
+    return ""
 
 
 def missing_hint(need: str, root: Path = ROOT) -> str:
@@ -298,8 +317,8 @@ def missing_hint(need: str, root: Path = ROOT) -> str:
         return f"; {remedy}"
     if component in components(root)["components"]:
         return ""
-    if component == "gpu" and not gpus():
-        return "; it comes with the GPU component, which needs an NVIDIA driver (none found)"
+    if component == "gpu" and (obstacle := gpu_obstacle(gpus())):
+        return f"; it comes with the GPU component, which needs {obstacle}"
     size = f" ({GPU_SIZE})" if component == "gpu" else ""
     return f"; add it with `entanglix components add {component}`{size}"
 
@@ -482,8 +501,8 @@ def add_component(name: str, root: Path = ROOT) -> dict:
                 )
         elif name in current["components"]:
             return {"component": name, "status": "already added"}
-        if name == "gpu" and not gpus():
-            raise ValueError("the GPU component needs an NVIDIA driver, and nvidia-smi found none")
+        if name == "gpu" and (obstacle := gpu_obstacle(gpus())):
+            raise ValueError(f"the GPU component needs {obstacle}")
         _publish(mark, {"component": name, "started_at": datetime.now(UTC)})
         updated = {**current, "components": sorted({*current["components"], name})}
         if name == "gpu":
@@ -509,10 +528,9 @@ def status(root: Path = ROOT) -> dict:
     devices = gpus()
     addable = {}
     if "gpu" not in current["components"]:
+        obstacle = gpu_obstacle(devices)
         addable["gpu"] = (
-            f"entanglix components add gpu ({GPU_SIZE})"
-            if devices
-            else "needs an NVIDIA driver (none found)"
+            f"needs {obstacle}" if obstacle else f"entanglix components add gpu ({GPU_SIZE})"
         )
     if "piccolo" not in current["components"]:
         addable["piccolo"] = f"entanglix components add piccolo (Julia {JULIA_VERSION})"
@@ -802,11 +820,12 @@ def install(*, uv: str, cache: str, bin_directory: Path, root: Path = ROOT) -> l
     current = components(root)["components"]
     devices = gpus()
     if "gpu" not in current:
+        obstacle = gpu_obstacle(devices)
         lines.append(
-            f"NVIDIA GPU found ({', '.join(device['name'] for device in devices)}); add GPU "
+            f"CPU engines and GRAPE control are installed; GPU engines need {obstacle}"
+            if obstacle
+            else f"NVIDIA GPU found ({', '.join(device['name'] for device in devices)}); add GPU "
             f"engines with: {command} components add gpu ({GPU_SIZE})"
-            if devices
-            else "No NVIDIA driver found; CPU engines and GRAPE control are installed"
         )
     if "piccolo" not in current:
         lines.append(

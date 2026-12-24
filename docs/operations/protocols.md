@@ -177,8 +177,9 @@ Requested checks have their own `--timeout SECONDS`. Cancellation and recovery u
 
 ## GPU configuration and checks
 
-The bundled CUDA engines come with an installation's GPU component. It needs an NVIDIA
-driver, and the job environment then takes about 7 GB, mostly NVIDIA libraries:
+The bundled CUDA engines come with an installation's GPU component. It needs a
+Turing or newer GPU and NVIDIA driver 580 or newer, and the job environment then takes
+about 6 GB, mostly NVIDIA libraries:
 
 ```sh
 entanglix components add gpu
@@ -201,7 +202,7 @@ entanglix setup-project DIR --refresh --device auto
 With several GPUs, name one with `--device UUID` instead.
 
 In a checkout, set one `ENTANGLIX_RUNNER_EXTRAS` list for every invocation sharing
-`.venv-runner`, such as `cuquantum,differentiable-cuda12`. It overrides
+`.venv-runner`, such as `cuquantum,differentiable-cuda`. It overrides
 `[tool.entanglix.runner].extras`; an empty value selects no extras, and CPU dynamiqs
 needs `differentiable`. CPU jobs and requested checks use the same pinned extras with
 CUDA hidden. A different extras list is rejected before synchronization; the

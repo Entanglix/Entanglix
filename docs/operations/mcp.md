@@ -25,7 +25,7 @@ The runs root and device are explicit. The other settings are optional:
 | `--state-directory` | Optional shared state directory; defaults to the runner's `XDG_STATE_HOME`, or `~/.local/state` when unset. GPU locks live under its `entanglix/gpu/` directory |
 | `--max-wait` | Longest `read_run` wait in seconds, finite and positive, 30 by default; recorded in the connection audit. Keep the runtime's per-call tool timeout above it |
 
-For CUDA jobs, name the device. The GPU component (`entanglix components add gpu`) supplies the dependencies for the bundled CUDA engines and GRAPE. For the bundled CUDA backends in a checkout, pass `--runner-extras cuquantum differentiable-cuda12` or set `ENTANGLIX_RUNNER_EXTRAS=cuquantum,differentiable-cuda12` for the server and operator. The server explicitly sets the supervisor's device, state directory and any extras override, even when the client process inherits `CUDA_VISIBLE_DEVICES=""`. Operator commands must use the same runner extras and state directory. When the operator shell uses a custom `XDG_STATE_HOME` that the runtime does not pass to the server, set `--state-directory` to that directory in the server entry. The existing runner environment refuses a different extras set, rather than removing packages underneath jobs. See [protocol dispatch](protocols.md) and [GPU ownership](runs.md#local-gpu-ownership).
+For CUDA jobs, name the device. The GPU component (`entanglix components add gpu`) supplies the dependencies for the bundled CUDA engines and GRAPE. For the bundled CUDA backends in a checkout, pass `--runner-extras cuquantum differentiable-cuda` or set `ENTANGLIX_RUNNER_EXTRAS=cuquantum,differentiable-cuda` for the server and operator. The server explicitly sets the supervisor's device, state directory and any extras override, even when the client process inherits `CUDA_VISIBLE_DEVICES=""`. Operator commands must use the same runner extras and state directory. When the operator shell uses a custom `XDG_STATE_HOME` that the runtime does not pass to the server, set `--state-directory` to that directory in the server entry. The existing runner environment refuses a different extras set, rather than removing packages underneath jobs. See [protocol dispatch](protocols.md) and [GPU ownership](runs.md#local-gpu-ownership).
 
 Engine defaults come from `ENTANGLIX_ENGINES` in the server's environment, for example `cpu=my-engine`; set it in the client's server entry, such as the `env` table of a Codex entry. `list_capabilities` reports them as `engine_defaults` and lists installed plugin engines ([engine selection](system-spec.md#engine-selection-policy)).
 
@@ -205,7 +205,7 @@ Setup writes `.codex/config.toml` and the rule below for an installation, with t
 ```toml
 [mcp_servers.entanglix]
 command = "<absolute-checkout-path>/.venv-mcp/bin/python"
-args = ["-m", "entanglix.mcp", "--runs-root", "<absolute-workspace-path>/research_runs", "--device", "<GPU-UUID>", "--runner-extras", "cuquantum", "differentiable-cuda12", "--max-wait", "3600"]
+args = ["-m", "entanglix.mcp", "--runs-root", "<absolute-workspace-path>/research_runs", "--device", "<GPU-UUID>", "--runner-extras", "cuquantum", "differentiable-cuda", "--max-wait", "3600"]
 startup_timeout_sec = 60
 tool_timeout_sec = 3660
 default_tools_approval_mode = "approve"
@@ -247,7 +247,7 @@ Setup writes `CLAUDE.md`, `.mcp.json` and `.claude/settings.json` for an install
   "mcpServers": {
     "entanglix": {
       "command": "<absolute-checkout-path>/.venv-mcp/bin/python",
-      "args": ["-m", "entanglix.mcp", "--runs-root", "<absolute-workspace-path>/research_runs", "--device", "", "--runner-extras", "cuquantum", "differentiable-cuda12", "--max-wait", "3600"],
+      "args": ["-m", "entanglix.mcp", "--runs-root", "<absolute-workspace-path>/research_runs", "--device", "", "--runner-extras", "cuquantum", "differentiable-cuda", "--max-wait", "3600"],
       "timeout": 3660000
     }
   }

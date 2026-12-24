@@ -1333,7 +1333,7 @@ def list_capabilities(repository: Path | None = None) -> dict:
                 (
                     "dynamiqs",
                     "dynamiqs",
-                    ["cpu", "cuda"] if "jax-cuda12-plugin" in found else ["cpu"],
+                    ["cpu", "cuda"] if "jax-cuda13-plugin" in found else ["cpu"],
                 ),
             )
             if package in found

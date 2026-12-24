@@ -238,7 +238,7 @@ def compile_base(
         )
         if selection.engine == "dynamiqs" and spec.needs.device == "cuda":
             try:
-                version("jax-cuda12-plugin")
+                version("jax-cuda13-plugin")
             except PackageNotFoundError as exc:
                 raise EngineSelectionError(
                     f"engine dynamiqs ({selection.source}) needs JAX's CUDA plugin for device cuda"

@@ -203,13 +203,13 @@ def test_invalid_protocol_rejects_before_admission(tmp_path, bad, runner_reposit
 
 
 def test_runner_local_extras_apply_to_every_job(tmp_path, monkeypatch, runner_repository):
-    monkeypatch.setenv("ENTANGLIX_RUNNER_EXTRAS", "differentiable-cuda12,cuquantum,cuquantum")
+    monkeypatch.setenv("ENTANGLIX_RUNNER_EXTRAS", "differentiable-cuda,cuquantum,cuquantum")
     command, environment, extras = _cpu_job_context(runner_repository, "entanglix._script_job")
-    assert set(extras) == {"differentiable-cuda12", "cuquantum"}
+    assert set(extras) == {"differentiable-cuda", "cuquantum"}
     assert command.count("--extra") == 2
     assert environment["UV_PROJECT_ENVIRONMENT"] == str(runner_repository / ".venv-runner")
     assert environment["CUDA_VISIBLE_DEVICES"] == ""
-    monkeypatch.setenv("ENTANGLIX_RUNNER_EXTRAS", "cuquantum,differentiable-cuda12")
+    monkeypatch.setenv("ENTANGLIX_RUNNER_EXTRAS", "cuquantum,differentiable-cuda")
     assert _cpu_job_context(runner_repository, "entanglix._script_job")[2] == extras
 
 
@@ -311,7 +311,7 @@ def gpu_repository(tmp_path, monkeypatch):
 
     monkeypatch.delenv("ENTANGLIX_RUNNER_EXTRAS", raising=False)
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    return _runner_repository(tmp_path, ["cuquantum", "differentiable-cuda12"])
+    return _runner_repository(tmp_path, ["cuquantum", "differentiable-cuda"])
 
 
 @pytest.mark.gpu

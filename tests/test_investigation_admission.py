@@ -658,7 +658,7 @@ def test_workstation_gpu_usage_refuses_next_job(study, tmp_path, monkeypatch, re
     from conftest import _runner_repository
 
     monkeypatch.delenv("ENTANGLIX_RUNNER_EXTRAS", raising=False)
-    repository = _runner_repository(tmp_path / "gpu-runner", ["cuquantum", "differentiable-cuda12"])
+    repository = _runner_repository(tmp_path / "gpu-runner", ["cuquantum", "differentiable-cuda"])
     protocol, spec, terms, root, path = study
     spec["needs"] = {"device": "cuda"}
     spec["timeout_seconds"] = 20.0

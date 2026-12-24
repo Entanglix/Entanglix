@@ -33,7 +33,7 @@ The sweep and warm-start manifests name the entry and its source run; the new ch
 Use the checkout's existing runner extras profile, for example:
 
 ```sh
-export ENTANGLIX_RUNNER_EXTRAS=cuquantum,differentiable-cuda12
+export ENTANGLIX_RUNNER_EXTRAS=cuquantum,differentiable-cuda
 export OPENBLAS_NUM_THREADS=1
 . .venv/bin/activate
 ```

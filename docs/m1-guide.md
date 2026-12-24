@@ -160,7 +160,7 @@ CPU/GPU agreement does not establish physical-device accuracy. State assumptions
 
 ## 7. Dependencies, layout, and validation execution
 
-Keep the single installable project. CPU modeling dependencies live in the default install. The locked optional extras are `differentiable` for CPU JAX, `differentiable-cuda12` for GPU JAX, and `cuquantum` for qutip-cuquantum's CUDA 12 stack. [Upstream dependency metadata](https://github.com/qutip/qutip-cuquantum/blob/main/pyproject.toml)
+Keep the single installable project. CPU modeling dependencies live in the default install. The locked optional extras are `differentiable` for CPU JAX, `differentiable-cuda` for GPU JAX, and `cuquantum` for qutip-cuquantum's CUDA stack. [Upstream dependency metadata](https://github.com/qutip/qutip-cuquantum/blob/main/pyproject.toml)
 
 Preserve `import entanglix` and CPU tests without importing JAX, CuPy, scqubits, or QuTiP at the package root.
 
@@ -190,8 +190,8 @@ uv run --locked --exact pytest -m "not gpu"
 uv run --locked --exact ruff check .
 uv run --locked --exact ruff format --check .
 uv run --locked --exact entanglix validate examples/qubit-resonator/system.toml
-XLA_PYTHON_CLIENT_PREALLOCATE=false uv run --locked --exact --extra differentiable-cuda12 --extra cuquantum pytest -q tests/test_engine_cuquantum.py --require-gpu
-XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_PLATFORMS=cuda,cpu uv run --locked --exact --extra differentiable-cuda12 --extra cuquantum pytest -q tests/test_engine_dynamiqs.py -m gpu --require-gpu
+XLA_PYTHON_CLIENT_PREALLOCATE=false uv run --locked --exact --extra differentiable-cuda --extra cuquantum pytest -q tests/test_engine_cuquantum.py --require-gpu
+XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_PLATFORMS=cuda,cpu uv run --locked --exact --extra differentiable-cuda --extra cuquantum pytest -q tests/test_engine_dynamiqs.py -m gpu --require-gpu
 ```
 
 The GPU suite must assert the actual backend/device used. Missing required engines or initialization failures must fail required-GPU acceptance rather than become `importorskip` successes. Record executed cases and skips; the existing GPU marker alone does not prove all three engines ran. If JAX and cuQuantum initialization compete for memory or alter global settings, run the relevant test groups in separate processes and compare retained small references.

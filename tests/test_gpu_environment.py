@@ -124,7 +124,7 @@ def test_workstation_gpu_environment(record_property):
     )
     observed = check_gpu_environment(device, engine=selection.engine)
     environment = capture_environment(
-        ROOT / "uv.lock", extras=("cuquantum", "differentiable-cuda12"), gpu=observed["gpu"]
+        ROOT / "uv.lock", extras=("cuquantum", "differentiable-cuda"), gpu=observed["gpu"]
     )
     assert selection.engine == "cudensitymat"
     record_property("gpu_environment", json.dumps(observed, sort_keys=True))

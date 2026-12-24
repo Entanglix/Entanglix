@@ -169,12 +169,12 @@ def test_environment_fingerprint_and_cpu_only_metadata(tmp_path, monkeypatch):
     monkeypatch.setattr("entanglix.runner.platform.libc_ver", lambda: ("glibc", "2.41"))
     lock = tmp_path / "uv.lock"
     lock.write_text("version = 1\n")
-    a = capture_environment(lock, extras=("cuquantum", "differentiable-cuda12"))
-    assert a == capture_environment(lock, extras=("differentiable-cuda12", "cuquantum"))
+    a = capture_environment(lock, extras=("cuquantum", "differentiable-cuda"))
+    assert a == capture_environment(lock, extras=("differentiable-cuda", "cuquantum"))
     assert a["gpu"]["driver"] == "unobserved"
     assert a["platform"] == {"system": "Linux", "machine": "x86_64", "libc": ["glibc", "2.41"]}
     monkeypatch.setattr("entanglix.runner.platform.release", lambda: "different-kernel")
-    assert a == capture_environment(lock, extras=("cuquantum", "differentiable-cuda12"))
+    assert a == capture_environment(lock, extras=("cuquantum", "differentiable-cuda"))
     with pytest.raises(ValueError, match="unknown GPU"):
         capture_environment(lock, gpu={"drvier": "595"})
     assert a["env_hash"] != capture_environment(lock)["env_hash"]
