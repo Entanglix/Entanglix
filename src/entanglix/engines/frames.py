@@ -30,13 +30,17 @@ class PreparedDynamics:
         return phase[:, None] * state * phase.conj()[None, :]
 
     def lab_states(self, states, times, *, xp=np):
-        if self.frame_levels_ghz is None:
-            return states
-        phase = xp.exp(-2j * xp.pi * xp.asarray(times)[:, None] * xp.asarray(self.frame_levels_ghz))
-        states = xp.asarray(states)
-        if states.ndim == 2:
-            return phase * states
-        return phase[:, :, None] * states * phase.conj()[:, None, :]
+        return lab_states(self.frame_levels_ghz, states, times, xp=xp)
+
+
+def lab_states(frame_levels_ghz, states, times, *, xp=np):
+    if frame_levels_ghz is None:
+        return states
+    phase = xp.exp(-2j * xp.pi * xp.asarray(times)[:, None] * xp.asarray(frame_levels_ghz))
+    states = xp.asarray(states)
+    if states.ndim == 2:
+        return phase * states
+    return phase[:, :, None] * states * phase.conj()[:, None, :]
 
 
 def _sectors(factor, frequency, numbers):

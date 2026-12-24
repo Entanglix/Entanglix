@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 import numpy as np
 
-from entanglix.engines.frames import prepare_dynamics
+from entanglix.engines.frames import lab_states, prepare_dynamics
 from entanglix.evolution import (
     EngineCapabilities,
     EvolutionInput,
@@ -35,10 +35,25 @@ class JaxEvolutionResult:
 def _compiled_evolution():
     import jax
 
-    return jax.jit(_evolve, static_argnames=("carrier_mask", "kets"))
+    return jax.jit(_evolve, static_argnames=("carrier_mask", "kets", "final_only"))
 
 
-def _evolve(state, base, drives, collapse, controls, times, carriers, method, carrier_mask, kets):
+def _evolve(
+    state,
+    base,
+    drives,
+    collapse,
+    controls,
+    times,
+    carriers,
+    frame_levels,
+    observables,
+    method,
+    carrier_mask,
+    kets,
+    final_only,
+):
+    """The lab-frame states, or only the last one, and the expectation values at every time."""
     import dynamiqs as dq
     import jax
     import jax.numpy as jnp
@@ -57,11 +72,21 @@ def _evolve(state, base, drives, collapse, controls, times, carriers, method, ca
                 total = total + value * operator
         return total
 
-    def solve(values, state, times):
-        options = {"method": method, "progress_meter": False}
+    def solve(values, state, times, **options):
+        options |= {"method": method, "progress_meter": False}
         if kets:
-            return dq.sesolve(hamiltonian(values), state, times, **options).states
-        return dq.mesolve(hamiltonian(values), collapse, state, times, **options).states
+            return dq.sesolve(hamiltonian(values), state, times, **options)
+        return dq.mesolve(hamiltonian(values), collapse, state, times, **options)
+
+    def observe(raw, times):
+        states = lab_states(frame_levels, raw[..., 0] if kets else raw, times, xp=jnp)
+        formula = ("ti,ij,tj->t", states.conj()) if kets else ("ij,tji->t",)
+        return states, {
+            name: jnp.einsum(*formula, operator, states) for name, operator in observables.items()
+        }
+
+    def expectations_at(t, raw):
+        return {name: value[0] for name, value in observe(raw[None], t[None])[1].items()}
 
     if any(value.ndim for value in controls):
 
@@ -70,17 +95,34 @@ def _evolve(state, base, drives, collapse, controls, times, carriers, method, ca
             selected = iter(interval_values)
             values = tuple(next(selected) if value.ndim else value for value in controls)
             solved = solve(values, dq.asqarray(raw, dims=state.dims), jnp.stack([start, end]))
-            raw = solved[-1].to_jax()
-            return raw, raw
+            raw = solved.final_state.to_jax()
+            return raw, expectations_at(end, raw) if final_only else raw
 
         initial = state.to_jax()
-        _, states = jax.lax.scan(
+        last, later = jax.lax.scan(
             step,
             initial,
             (times[:-1], times[1:], tuple(value for value in controls if value.ndim)),
         )
-        return jnp.concatenate([initial[None], states])
-    return solve(controls, state, times).to_jax()
+        saved = jax.tree.map(
+            lambda first, rest: jnp.concatenate([first[None], rest]),
+            expectations_at(times[0], initial) if final_only else initial,
+            later,
+        )
+    elif final_only:
+        solved = solve(
+            controls,
+            state,
+            times,
+            save_states=False,
+            save_extra=lambda t, raw: expectations_at(t, raw.to_jax()),
+        )
+        last, saved = solved.final_state.to_jax(), solved.extra
+    else:
+        saved = solve(controls, state, times).states.to_jax()
+    if final_only:
+        return observe(last[None], times[-1:])[0], saved
+    return observe(saved, times)
 
 
 def _qarrays(operators, dimensions):
@@ -210,7 +252,7 @@ class DynamiqsIntegrator:
                 normalized.carriers.get(name) if normalized.frame is None else None
                 for name in names
             ]
-            raw = _compiled_evolution()(
+            states, expectations = _compiled_evolution()(
                 state,
                 base_hamiltonian,
                 tuple(operators[: len(names)]),
@@ -223,27 +265,22 @@ class DynamiqsIntegrator:
                         for carrier in carriers
                     ]
                 ).reshape(len(names), 2),
+                prepared.frame_levels_ghz,
+                normalized.observables,
                 method,
                 carrier_mask=tuple(carrier is not None for carrier in carriers),
                 kets=request.kets,
+                final_only=request.final_only,
             )
-            if request.kets:
-                raw = raw[..., 0]
-            if str(raw.dtype) != "complex128":
+            if str(states.dtype) != "complex128":
                 raise RuntimeError("dynamiqs returned states with the wrong dtype")
-            if not isinstance(raw, jax.core.Tracer):
-                raw.block_until_ready()
-                if any(item != device for item in raw.devices()):
+            if not isinstance(states, jax.core.Tracer):
+                states.block_until_ready()
+                if any(item != device for item in states.devices()):
                     raise RuntimeError("dynamiqs returned states on the wrong device")
-            raw = prepared.lab_states(raw, normalized.times_ns, xp=jnp)
-            formula = ("ti,ij,tj->t", raw.conj()) if request.kets else ("ij,tji->t",)
-            expectations = {
-                name: jnp.einsum(*formula, jnp.asarray(operator), raw)
-                for name, operator in normalized.observables.items()
-            }
         return JaxEvolutionResult(
             times_ns=normalized.times_ns,
-            states=raw,
+            states=states,
             expectations=expectations,
             dimensions=system.dimensions,
             device=str(device),

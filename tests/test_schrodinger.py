@@ -64,27 +64,32 @@ def test_kets_agree_with_the_density_matrix_of_the_lossless_model(name, drive, f
         np.testing.assert_allclose(kets.expectations[key], values, atol=5e-8)
 
 
+@pytest.mark.parametrize("name", ["qutip-cpu", "dynamiqs"])
 @pytest.mark.parametrize("kets", [False, True])
 @pytest.mark.parametrize(
     "drive", [0.01, np.linspace(0.005, 0.02, 8)], ids=["constant", "intervals"]
 )
-def test_only_the_last_state_is_kept_when_only_it_is_wanted(kets, drive):
+def test_only_the_last_state_is_kept_when_only_it_is_wanted(name, kets, drive):
     system = replace(load_system(ROOT / "examples/readout/system.toml"), dissipator_terms={})
     psi = np.eye(30, dtype=complex)[6]
     request = EvolutionInput(
         psi,
         np.linspace(0, 4, 9),
-        {"n": system.operators["r.number"].full()},
+        # The rotating frame changes the second one with time.
+        {"n": system.operators["r.number"].full(), "a": system.operators["r.annihilation"].full()},
         {"readout": drive},
         carriers={"readout": Carrier(7.0)},
         frame=RotatingFrame({"q": 7.0, "r": 7.0}, rwa=True),
         kets=kets,
     )
-    every = QuTiPIntegrator().evolve(system, request)
-    final = QuTiPIntegrator().evolve(system, replace(request, final_only=True))
+    every = engine(name).evolve(system, request)
+    final = engine(name).evolve(system, replace(request, final_only=True))
     assert len(every.states) == 9 and len(final.states) == 1
-    np.testing.assert_array_equal(final.states[0], every.states[-1])
-    np.testing.assert_array_equal(final.expectations["n"], every.expectations["n"])
+    tolerance = 0 if name == "qutip-cpu" else 1e-13
+    np.testing.assert_allclose(final.states[0], every.states[-1], rtol=0, atol=tolerance)
+    for key, values in every.expectations.items():
+        assert np.ptp(np.abs(values)) > 1e-3
+        np.testing.assert_allclose(final.expectations[key], values, rtol=0, atol=tolerance)
 
 
 @pytest.mark.parametrize("name", ["qutip-cpu", "dynamiqs"])

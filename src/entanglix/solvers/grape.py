@@ -95,11 +95,22 @@ def objective(problem_spec):
     dt = problem_spec["pulse"]["T"] / (len(times) - 1)
 
     def loss(amplitudes):
-        def step(columns, values):
+        def propagator(values):
             hamiltonian = drift + jnp.einsum("c,cij->ij", values.astype(drives.dtype), drives)
-            return expm(-1j * dt * hamiltonian) @ columns, None
+            return expm(-1j * dt * hamiltonian)
 
-        columns, _ = jax.lax.scan(step, initial, amplitudes[:, :-1].T)
+        steps = amplitudes[:, :-1].T
+        if device.platform == "gpu":
+            # A GPU computes every step's exponential at once; one by one is faster on the CPU.
+            columns, _ = jax.lax.scan(
+                lambda columns, unitary: (unitary @ columns, None),
+                initial,
+                jax.vmap(propagator)(steps),
+            )
+        else:
+            columns, _ = jax.lax.scan(
+                lambda columns, values: (propagator(values) @ columns, None), initial, steps
+            )
         block = columns[indices]
         survival = jnp.sum(jnp.abs(block) ** 2)
         overlap = jnp.abs(jnp.trace(target.conj().T @ block)) ** 2
