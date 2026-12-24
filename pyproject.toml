@@ -17,8 +17,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-differentiable = ["dynamiqs==0.3.6", "jax==0.6.2"]
-differentiable-cuda12 = ["dynamiqs==0.3.6", "jax[cuda12]==0.6.2; sys_platform == 'linux'"]
+differentiable = ["dynamiqs==0.3.7", "jax==0.12.2"]
+differentiable-cuda12 = ["dynamiqs==0.3.7", "jax[cuda12]==0.12.2; sys_platform == 'linux'"]
 cuquantum = ["qutip-cuquantum[cuda12]==0.3.1; sys_platform == 'linux'"]
 mcp = ["mcp>=2.3,<3"]
 

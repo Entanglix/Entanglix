@@ -15,13 +15,13 @@ Initial compatibility was demonstrated on 2026-09-29 with Python 3.13.12 and bot
 | QuTiP / qutip-cuquantum | 5.3.1 / 0.3.1 |
 | cuquantum-python-cu12 / cudensitymat-cu12 | 26.9.0 / 0.7.0 |
 | cupy-cuda12x | 14.2.0 |
-| dynamiqs | 0.3.6 |
-| JAX / jaxlib / CUDA plugin / CUDA PJRT | 0.6.2 |
+| dynamiqs | 0.3.7 |
+| JAX / jaxlib / CUDA plugin / CUDA PJRT | 0.12.2 |
 | NumPy / SciPy | 2.5.3 / 1.18.1 |
 
 The driver API value and loaded runtime identify different components. The initial compatibility probe used a disposable environment with `qutip-cuquantum[cuda12]` and `jax[cuda12]`; its full package snapshot is [m1_gpu.requirements.txt](../tests/probes/m1_gpu.requirements.txt). The project extras `cuquantum`, `differentiable-cuda12`, and CPU-only `differentiable` are now resolved in `uv.lock`; an installation's base includes `differentiable`, and its GPU component adds the other two. The compatibility tests below use exact syncs, so stray installed packages cannot influence them; runner jobs keep the plugins a user installs ([plugins](operations/runs.md#plugins-in-the-runner-environment)).
 
-Dynamiqs 0.3.6 with JAX 0.11.2 and jaxtyping 0.3.11 failed at import with `TypeError: unsupported operand type(s) for |: 'types.UnionType' and 'str'` in its nested `QArrayLike` definition. JAX 0.6.2 resolved that failure and passed the GPU solve on the same Python version. This tested combination supports retaining Python 3.13.
+JAX's changelog announces that the CUDA 12 wheels of the release after 0.12.2 support only GPUs older than Ampere. A later JAX on this workstation needs its CUDA 13 wheels.
 
 ## Compatibility result
 

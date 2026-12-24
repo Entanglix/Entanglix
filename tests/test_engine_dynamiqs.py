@@ -223,7 +223,7 @@ def test_dynamiqs_cpu_matches_reference():
     request = EvolutionInput(np.array([0, 1]), np.linspace(0, 10, 5), {"excited": np.diag([0, 1])})
     reference = QuTiPIntegrator().evolve(system, request)
     result = DynamiqsIntegrator(device_kind="cpu").evolve(system, request)
-    assert result.device.startswith("TFRT_CPU")
+    assert result.device.startswith("cpu:")
     assert result.dtype == "complex128"
     assert result.diagnostics["max_steps"] == request.max_steps
     assert result.diagnostics["step_limit_scope"] == "per_solve"

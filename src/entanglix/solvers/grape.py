@@ -74,13 +74,13 @@ def objective(problem_spec):
     import jax
     import jax.numpy as jnp
     from jax.scipy.linalg import expm
-    from jax.sharding import SingleDeviceSharding
+    from jax.sharding import make_single_device_sharding
 
     jax.config.update("jax_enable_x64", True)
     device = _cuda_device()
     if device is None:
         device = jax.devices("cpu")[0]
-    placement = SingleDeviceSharding(device)
+    placement = make_single_device_sharding(device)
     goal = Goal.model_validate(problem_spec["goal"])
     indices = np.asarray(goal.subspace[0]) - 1
     dimension = len(indices)
