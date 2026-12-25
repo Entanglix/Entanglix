@@ -406,15 +406,14 @@ The [GPU guide](0.2.0-gpu-guide.md) records the implementation approach for the 
 - [x] JAX 0.12.2 with dynamiqs 0.3.7 ([lock](../uv.lock), [environment](environment.md#observed-workstation-and-packages), [dynamiqs tests](../tests/test_engine_dynamiqs.py))
 - [x] CUDA 13 with cuQuantum Python 26.12.0 and cuDensityMat 0.8.0; `components add gpu` refuses an unsupported driver or GPU before it downloads anything ([environment](environment.md#observed-workstation-and-packages), [installation tests](../tests/test_installation.py), [GPU environment test](../tests/test_gpu_environment.py))
 - [x] dynamiqs keeps only the final state when only that is wanted, and GRAPE computes the propagators of all steps at once on a GPU ([evolution interface](operations/system-spec.md#explicit-operators-and-evolution), [final-state test](../tests/test_schrodinger.py), [CUDA control tests](../tests/test_control_solver.py))
-- [-] cuDensityMat usage study: operator forms, storage, relaxation, drives, the call path, and expectation values; it has run, and the owner's review is open ([probe](../tests/probes/cudensitymat_usage.py), [results](../tests/probes/cudensitymat_usage_results.json), [findings](0.2.0-gpu-guide.md#3-what-the-study-found))
-- [ ] qutip-cuquantum: simplified operators that keep scaled identities, queued calls, drives without CPU callbacks, and coefficients updated without a rebuild
+- [x] cuDensityMat usage study on an RTX 5090 and a Grace Hopper: operator forms, storage, relaxation, how a step is run, and expectation values ([probe](../tests/probes/cudensitymat_usage.py), [RTX 5090 results](../tests/probes/cudensitymat_usage_results.json), [Grace Hopper results](../tests/probes/cudensitymat_usage_gh200.json), [findings](0.2.0-gpu-guide.md#3-what-the-study-found))
+- [ ] qutip-cuquantum: simplified operators that keep scaled identities, a Verner 7 loop that records a step and replays it, drives computed by a GPU callback, and coefficients updated without a rebuild
 - [ ] cuDensityMat adapter: operators and observables from local factors, only requested states kept, one solver across a piecewise drive, and the representation of each operator in the run record
 - [ ] Kets on CUDA, from the spec to the report; observables kept as tensor terms, with no full matrix formed from admission to the report or in the integrity check
 - [ ] Spectral runs on CUDA for single models, with recorded residuals
 - [ ] Batched dynamics sweeps on dynamiqs, each point agreeing with its separate solve
 - [ ] Batching study and batched dynamics sweeps on cuDensityMat, each point agreeing with its separate solve
 - [ ] If taken up: cuDensityMat through JAX, after its study and a decision under ADR-0001
-- [ ] Optional: fused Verner 7 stage sums in qutip-cuquantum, decided after the study's rerun on a Grace Hopper
 - [ ] ADR-0003 §2.5, the harness contract, the selection table, and the operational references updated with the steps that change them
 - [ ] A PyPI release of qutip-cuquantum carries the changes that Entanglix uses
 - [ ] Applicable quality evidence recorded
