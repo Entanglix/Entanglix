@@ -407,7 +407,7 @@ The [GPU guide](0.2.0-gpu-guide.md) records the implementation approach for the 
 - [x] CUDA 13 with cuQuantum Python 26.12.0 and cuDensityMat 0.8.0; `components add gpu` refuses an unsupported driver or GPU before it downloads anything ([environment](environment.md#observed-workstation-and-packages), [installation tests](../tests/test_installation.py), [GPU environment test](../tests/test_gpu_environment.py))
 - [x] dynamiqs keeps only the final state when only that is wanted, and GRAPE computes the propagators of all steps at once on a GPU ([evolution interface](operations/system-spec.md#explicit-operators-and-evolution), [final-state test](../tests/test_schrodinger.py), [CUDA control tests](../tests/test_control_solver.py))
 - [x] cuDensityMat usage study on an RTX 5090 and a Grace Hopper: operator forms, storage, relaxation, how a step is run, and expectation values ([probe](../tests/probes/cudensitymat_usage.py), [RTX 5090 results](../tests/probes/cudensitymat_usage_results.json), [Grace Hopper results](../tests/probes/cudensitymat_usage_gh200.json), [findings](0.2.0-gpu-guide.md#3-what-the-study-found))
-- [ ] qutip-cuquantum: simplified operators that keep scaled identities, a Verner 7 loop that records a step and replays it, drives computed by a GPU callback, and coefficients updated without a rebuild
+- [ ] qutip-cuquantum: simplified operators that keep scaled identities, one loop that records a step and replays it for its three integrators, half the operator when the initial state is Hermitian and every product has its mirror, drives computed by a GPU callback, coefficients updated without a rebuild, and compiled kernels kept on disk for later processes
 - [ ] cuDensityMat adapter: operators and observables from local factors, only requested states kept, one solver across a piecewise drive, and the representation of each operator in the run record
 - [ ] Kets on CUDA, from the spec to the report; observables kept as tensor terms, with no full matrix formed from admission to the report or in the integrity check
 - [ ] Spectral runs on CUDA for single models, with recorded residuals
@@ -415,9 +415,9 @@ The [GPU guide](0.2.0-gpu-guide.md) records the implementation approach for the 
 - [ ] Batching study and batched dynamics sweeps on cuDensityMat, each point agreeing with its separate solve
 - [ ] If taken up: cuDensityMat through JAX, after its study and a decision under ADR-0001
 - [ ] ADR-0003 §2.5, the harness contract, the selection table, and the operational references updated with the steps that change them
-- [ ] A PyPI release of qutip-cuquantum carries the changes that Entanglix uses
+- [ ] A PyPI release of qutip-cuquantum, or a fixed commit if the release would delay 0.2.0, carries the changes that Entanglix uses
 - [ ] Applicable quality evidence recorded
-- [ ] **Done:** a dynamics run, a ket run, a spectral run, and a batched sweep complete on CUDA through `entanglix` and agree with their references, and the study's gains are reproduced through the adapter
+- [ ] **Done:** a dynamics run, a ket run, a spectral run, and a batched sweep complete on CUDA through `entanglix` and agree with their references, and the adapter's own gains are measured with the input it uses, separately from the study's
 
 ---
 
