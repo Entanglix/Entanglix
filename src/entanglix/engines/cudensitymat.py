@@ -43,11 +43,9 @@ def _hamiltonian(prepared, normalized, dimensions):
     """In rad/ns, with the drives in use. Those that change in time read their interval."""
     import qutip as qt
 
-    # A rotating frame has already absorbed the carriers.
-    carriers = normalized.carriers if normalized.frame is None else {}
     base, timed = list(prepared.hamiltonian), []
     for name, amplitude in normalized.drive_amplitudes_ghz.items():
-        terms, carrier = prepared.drives[name], carriers.get(name)
+        terms, carrier = prepared.drives[name], prepared.carriers.get(name)
         if not np.any(amplitude):
             continue
         if carrier is None and np.ndim(amplitude) == 0:

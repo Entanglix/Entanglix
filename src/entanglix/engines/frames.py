@@ -6,7 +6,7 @@ from itertools import product
 
 import numpy as np
 
-from entanglix.evolution import EvolutionInputError, NormalizedInput
+from entanglix.evolution import Carrier, EvolutionInputError, NormalizedInput
 from entanglix.models import ConstructedSystem, TensorTerm
 
 FREQUENCY_ATOL_GHZ = 1e-10
@@ -17,6 +17,8 @@ class PreparedDynamics:
     hamiltonian: tuple[TensorTerm, ...]
     drives: dict[str, tuple[TensorTerm, ...]]
     collapse: tuple[tuple[TensorTerm, ...], ...]
+    # Those an engine still has to apply: a rotating frame's drives have absorbed theirs.
+    carriers: dict[str, Carrier]
     frame_levels_ghz: np.ndarray | None
     diagnostics: dict[str, object]
 
@@ -73,7 +75,7 @@ def prepare_dynamics(system: ConstructedSystem, request: NormalizedInput) -> Pre
         for terms, rate in system.dissipator_terms.values()
         if rate > 0
     )
-    carriers = {
+    recorded = {
         name: {"frequency_ghz": value.frequency_ghz, "phase_rad": value.phase_rad}
         for name, value in request.carriers.items()
     }
@@ -82,8 +84,9 @@ def prepare_dynamics(system: ConstructedSystem, request: NormalizedInput) -> Pre
             hamiltonian,
             drives,
             collapse,
+            request.carriers,
             None,
-            {"frame": {"kind": "lab"}, "carriers": carriers},
+            {"frame": {"kind": "lab"}, "carriers": recorded},
         )
 
     frame = request.frame
@@ -179,6 +182,7 @@ def prepare_dynamics(system: ConstructedSystem, request: NormalizedInput) -> Pre
         tuple(static),
         projected_drives,
         collapse,
+        {},
         total_levels.ravel(),
-        {"frame": rotating, "carriers": carriers},
+        {"frame": rotating, "carriers": recorded},
     )

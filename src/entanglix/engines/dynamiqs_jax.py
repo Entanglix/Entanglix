@@ -249,10 +249,7 @@ class DynamiqsIntegrator:
             method = dq.method.Tsit5(
                 atol=normalized.atol, rtol=normalized.rtol, max_steps=normalized.max_steps
             )
-            carriers = [
-                normalized.carriers.get(name) if normalized.frame is None else None
-                for name in names
-            ]
+            carriers = [prepared.carriers.get(name) for name in names]
             states, values = _compiled_evolution()(
                 state,
                 base_hamiltonian,

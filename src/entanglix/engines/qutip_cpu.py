@@ -57,11 +57,9 @@ class QuTiPIntegrator:
             name: 2 * np.pi * drives[name].to("CSR") for name in normalized.drive_amplitudes_ghz
         }
         collapse = [formed(terms).to("CSR") for terms in prepared.collapse]
-        # A rotating frame has already absorbed the carriers.
-        carriers = normalized.carriers if normalized.frame is None else {}
 
         def hamiltonian(amplitudes: dict[str, float]):
-            return timed_hamiltonian(base_hamiltonian, drives, amplitudes, carriers)
+            return timed_hamiltonian(base_hamiltonian, drives, amplitudes, prepared.carriers)
 
         options = {
             "method": "vern9",
