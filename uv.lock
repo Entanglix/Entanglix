@@ -1398,8 +1398,8 @@ wheels = [
 
 [[package]]
 name = "scqubits"
-version = "4.3.1+g386428c54"
-source = { git = "https://github.com/scqubits/scqubits?rev=nvidia-test#386428c54e3685c427b7c15ef5017ec45b75ee80" }
+version = "4.3.1+ga5e44b4dd"
+source = { git = "https://github.com/scqubits/scqubits?rev=nvidia-test#a5e44b4dd717868624f8cc524e5b28202ec29d31" }
 dependencies = [
     { name = "cycler" },
     { name = "dill" },
