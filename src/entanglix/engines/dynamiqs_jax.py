@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 import numpy as np
 
+from entanglix._jax import configured_jax
 from entanglix.engines.frames import lab_states, prepare_dynamics
 from entanglix.evolution import (
     EngineCapabilities,
@@ -188,11 +189,9 @@ class DynamiqsIntegrator:
         normalized = normalize_input(system, request)
         prepared = prepare_dynamics(system, normalized)
         try:
-            import jax
-            import jax.numpy as jnp
-
-            jax.config.update("jax_enable_x64", True)
+            jax = configured_jax()
             import dynamiqs as dq
+            import jax.numpy as jnp
         except ImportError as exc:
             raise RuntimeError("install the differentiable extra to use dynamiqs") from exc
 

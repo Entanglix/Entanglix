@@ -96,6 +96,8 @@ The result (`record_version = 2`) records the actual engine, method, dimensions,
 
 CPU dynamiqs jobs need the `differentiable` extra in the runner extras set; an extra installed only in the development environment does not reach jobs, and CPU jobs need no CUDA extra.
 
+JAX, which dynamiqs and GRAPE use, keeps the code it compiles in `~/.cache/entanglix/jax`, or under `XDG_CACHE_HOME` when that is set, so a later job with the same model shape starts sooner. The folder can be deleted at any time. A folder named in `JAX_COMPILATION_CACHE_DIR` is used instead.
+
 Sweeps appear as `protocol = "sweep"`. Their frozen inputs include the base protocol,
 `sweep.toml`, an internal sweep manifest, and each point's effective model/plan
 under `spec/points/<index>/`. Point indices follow grid order with the last axis

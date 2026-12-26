@@ -1,7 +1,11 @@
 """dynamiqs adapter evidence on a visible CUDA device."""
 
 import importlib.util
+import json
 import logging
+import os
+import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -13,6 +17,7 @@ from entanglix.engines.dynamiqs_jax import DynamiqsIntegrator, _qarrays
 from entanglix.models import TensorTerm, load_system
 
 ROOT = Path(__file__).resolve().parents[1] / "examples"
+CACHE_SETTING = "JAX_COMPILATION_CACHE_DIR"
 
 
 @pytest.mark.parametrize("opened", [False, True])
@@ -219,6 +224,45 @@ def test_differentiable_controls_validate_names_shapes_and_values():
     ):
         with pytest.raises(EvolutionInputError, match=message):
             engine.evolve_jax(system, request, drive_amplitudes_ghz=controls)
+
+
+def test_compiled_code_is_kept_for_later_processes(tmp_path):
+    pytest.importorskip("dynamiqs")
+    script = f"""
+import jax, json, numpy as np
+from collections import Counter
+from entanglix.engines import EvolutionInput
+from entanglix.engines.dynamiqs_jax import DynamiqsIntegrator
+from entanglix.models import load_system
+
+seen = Counter()
+jax.monitoring.register_event_listener(lambda name, **_: seen.update([name.rsplit("/", 1)[-1]]))
+system = load_system({str(ROOT / "two-level/system.toml")!r})
+request = EvolutionInput(np.array([0, 1]), np.linspace(0, 1, 3))
+result = DynamiqsIntegrator(device_kind="cpu").evolve(system, request)
+state = np.asarray(result.states[-1])
+print(json.dumps([seen["cache_hits"], seen["cache_misses"], state.real.tolist()]))
+"""
+    kept, chosen, blocked = tmp_path / "kept", tmp_path / "chosen", tmp_path / "blocked"
+    blocked.write_text("a file where the folder would go")
+
+    def solve(**settings):
+        environment = {key: value for key, value in os.environ.items() if key != CACHE_SETTING}
+        done = subprocess.run(
+            [sys.executable, "-c", script],
+            env=environment | {"JAX_PLATFORMS": "cpu"} | settings,
+            capture_output=True,
+            text=True,
+        )
+        assert done.returncode == 0, done.stderr
+        return json.loads(done.stdout.splitlines()[-1])
+
+    hits, misses, state = solve(XDG_CACHE_HOME=str(kept))
+    assert hits == 0 and misses > 0 and any((kept / "entanglix/jax").iterdir())
+    assert solve(XDG_CACHE_HOME=str(kept)) == [misses, 0, state]
+    # The user's own folder comes first, and a folder that cannot be made stops nothing.
+    assert solve(XDG_CACHE_HOME=str(blocked), **{CACHE_SETTING: str(chosen)})[2] == state
+    assert solve(XDG_CACHE_HOME=str(blocked))[2] == state
 
 
 def test_dynamiqs_cpu_matches_reference():

@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, minimize
 
+from entanglix._jax import configured_jax
 from entanglix.protocols.control import Goal
 from entanglix.solvers import Pulse, Solution, validate_problem
 
@@ -71,12 +72,11 @@ def _cuda_device():
 
 def objective(problem_spec):
     """Propagate subspace columns for the leakage-aware average fidelity."""
-    import jax
+    jax = configured_jax()
     import jax.numpy as jnp
     from jax.scipy.linalg import expm
     from jax.sharding import make_single_device_sharding
 
-    jax.config.update("jax_enable_x64", True)
     device = _cuda_device()
     if device is None:
         device = jax.devices("cpu")[0]
