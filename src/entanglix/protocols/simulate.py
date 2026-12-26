@@ -30,6 +30,7 @@ from entanglix.protocols import (
     write_frozen,
 )
 from entanglix.protocols.plans import (
+    SPECTRUM_ENGINES,
     EvolutionSpec,
     QuantityName,
     Refinement,
@@ -163,12 +164,15 @@ def compile_base(
     definition = {
         "format_version": FORMAT_VERSION,
         "kind": spec.kind,
-        "engine": "scipy" if spec.kind == "spectrum" else "qutip-cpu",
+        "engine": "qutip-cpu",
         "refinement": {name: step.model_dump() for name, step in spec.refinement.items()},
         "quantities": {name: item.model_dump() for name, item in spec.quantities.items()},
     }
     if spec.segment_tolerance is not None:
         definition["segment_tolerance"] = spec.segment_tolerance
+    if spec.kind == "spectrum":
+        device = spec.needs.device
+        definition.update(engine=SPECTRUM_ENGINES[device], device=device)
     if spec.levels is not None:
         definition["levels"] = spec.levels
     if spec.labels is not None:
@@ -206,10 +210,17 @@ def compile_base(
     plan.write_text(tomli_w.dumps(definition))
     loaded = load_plan(directory / "system.toml", plan, system=system)
     if spec.kind == "spectrum":
-        if spec.needs.device != "cpu" or spec.needs.gradients:
-            raise ValueError("spectrum requires device cpu without gradients")
+        if spec.needs.gradients:
+            raise ValueError("a spectrum has no gradients")
         if spec.engine is not None:
             raise ValueError("engine applies to dynamics; a spectrum's device chooses its solver")
+        if spec.needs.device == "cuda":
+            try:
+                version("qutip-cuquantum")
+            except PackageNotFoundError as exc:
+                raise EngineSelectionError(
+                    "a spectrum on device cuda needs cuDensityMat" + missing_hint("cudensitymat")
+                ) from exc
         selection = None
     else:
         # A replay keeps its source run's engine, whatever the current default.

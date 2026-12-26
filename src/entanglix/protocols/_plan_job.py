@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from entanglix.models import SystemLoader, eigensystem
+from entanglix.models import SystemLoader, choose_solver, eigensystem
 from entanglix.protocols import handed_over
 from entanglix.protocols.plans import load_plan
 from entanglix.quantities import (
@@ -55,6 +55,7 @@ def compute(loaded, store=None, solver=None, engine=None):
     definition, system = loaded.definition, loaded.system
     if loaded.definition.kind == "spectrum":
         arrays, data = {}, None
+        solver = solver or choose_solver(system, definition.levels, definition.device)
         if definition.quantities:
             data = solve_spectrum(system, definition.levels, definition.labels, solver)
             energies, vectors, method = data.energies_ghz, data.vectors, data.method

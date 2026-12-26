@@ -202,7 +202,7 @@ def execute(path):
     definition = loaded.base.definition
     solver = None
     if definition.kind == "spectrum":
-        solver = choose_solver(loaded.system, definition.levels)
+        solver = choose_solver(loaded.system, definition.levels, definition.device)
     tasks = [
         (run, loaded.store, solver, entry, frozen[f"points/{index:06d}"])
         for index, entry in enumerate(entries)

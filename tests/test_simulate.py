@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import time
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +14,8 @@ import pytest
 import tomli_w
 
 from entanglix.corrector.verification import check_run
+from entanglix.engines.selection import EngineSelectionError
+from entanglix.models import eigensystem, load_system
 from entanglix.protocols import plans
 from entanglix.protocols.plans import load_plan
 from entanglix.protocols.simulate import compile_simulation, simulate
@@ -290,6 +293,25 @@ def test_a_spectrum_ignores_default_engines_and_takes_none(tmp_path, monkeypatch
         compile_simulation(lindblad, tmp_path / "lindblad", [], ROOT)
 
 
+def test_a_gpu_spectrum_needs_cudensitymat(tmp_path, monkeypatch):
+    path, spec = protocol_files(tmp_path, kind="spectrum", device="cuda")
+    document = _load_record(tmp_path / "system.toml")
+    document["model"]["subsystems"][0]["retained_levels"] = 12
+    (tmp_path / "system.toml").write_text(tomli_w.dumps(document))
+    for name in ("cuda", "gradients"):
+        (tmp_path / name).mkdir()
+
+    def missing(package):
+        raise PackageNotFoundError(package)
+
+    monkeypatch.setattr("entanglix.protocols.simulate.version", missing)
+    with pytest.raises(EngineSelectionError, match="needs cuDensityMat; install the cuquantum"):
+        compile_simulation(path, tmp_path / "cuda", [], ROOT)
+    path.write_text(tomli_w.dumps({**spec, "needs": {"gradients": True}}))
+    with pytest.raises(ValueError, match="a spectrum has no gradients"):
+        compile_simulation(path, tmp_path / "gradients", [], ROOT)
+
+
 def test_gpu_autoselection_reports_missing_cupy_extra(tmp_path, monkeypatch):
     path, _ = protocol_files(tmp_path, device="cuda")
     target = tmp_path / "compiled"
@@ -334,6 +356,44 @@ def test_gpu_simulation_verifies_after_execution_and_replays(tmp_path, gpu_repos
     assert record["manifest"]["environment"]["gpu"]["cuda"] != "unobserved"
     replay = rerun(run, repository=gpu_repository)
     assert read_run(Path(replay["path"]))["verification"] == []
+
+
+@pytest.mark.gpu
+def test_gpu_spectrum_is_checked_on_cpu_and_replayed(tmp_path, gpu_repository):
+    document = _load_record(ROOT / "examples/readout/system.toml")
+    (tmp_path / "system.toml").write_text(tomli_w.dumps(document))
+    spec = {
+        "format_version": "0.2.0",
+        "system": "system.toml",
+        "kind": "spectrum",
+        "needs": {"device": "cuda"},
+        "levels": 2,
+        "quantities": {"labels": {"kind": "dressed_labels"}},
+        "refinement": {
+            "q": {"retained_levels_step": 1, "cutoff_steps": {"cutoff": 2}},
+            "r": {"retained_levels_step": 2},
+        },
+    }
+    path = tmp_path / "simulate.toml"
+    path.write_text(tomli_w.dumps(spec))
+    job = simulate(path, runs_root=tmp_path / "runs", repository=gpu_repository)
+    run = Path(job["path"])
+    record = read_run(run)
+    assert job["exit_code"] == 0, record["log_tail"]
+    result = record["result"]
+    assert (result["engine"], result["method"]) == ("cudensitymat", "cudensitymat-krylov")
+    assert record["finished"]["usage"]["gpu_seconds"] > 0
+    system = load_system(tmp_path / "system.toml")
+    with np.load(run / "artifacts/output.npz") as arrays:
+        np.testing.assert_allclose(
+            arrays["energies_ghz"], eigensystem(system, 2)[0], rtol=0, atol=1e-9
+        )
+        assert arrays["quantity.labels"].tolist() == [[0, 0], [1, 0]]
+    checking = check_run(run, ("spectral_refinement",), repository=gpu_repository)
+    [item] = read_run(Path(checking["path"]))["result"]["report"]["checks"]
+    assert item["outcome"] == "pass" and item["engine"] == "scipy"
+    replay = read_run(Path(rerun(run, repository=gpu_repository)["path"]))
+    assert replay["result"]["method"] == "cudensitymat-krylov"
 
 
 def wait_for(predicate, timeout=45):

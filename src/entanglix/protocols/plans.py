@@ -65,6 +65,10 @@ class EvolutionSpec(StrictModel):
 QuantityName = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_]*$")]
 
 
+# The engine that solves a spectrum on each device.
+SPECTRUM_ENGINES = {"cpu": "scipy", "cuda": "cudensitymat"}
+
+
 class ExecutionPlan(StrictModel):
     format_version: FormatVersion
     kind: Literal["lindblad", "schrodinger", "spectrum"]
@@ -90,8 +94,8 @@ class ExecutionPlan(StrictModel):
             raise ValueError("spectrum requires levels")
         if self.kind != "spectrum" and self.levels is not None:
             raise ValueError(f"{self.kind} must not contain levels")
-        if self.kind == "spectrum" and self.engine != "scipy":
-            raise ValueError("spectrum requires engine scipy")
+        if self.kind == "spectrum" and self.engine != SPECTRUM_ENGINES[self.device]:
+            raise ValueError(f"spectrum requires engine {SPECTRUM_ENGINES[self.device]}")
         if self.engine == "cudensitymat" and self.device != "cuda":
             raise ValueError("cudensitymat requires device cuda")
         if self.engine == "qutip-cpu" and self.device != "cpu":
@@ -183,8 +187,17 @@ def load_plan(
     system = load_system(system_path) if system is None else system
     frozen = read_plan(system_path, plan_path, system)
     plan = frozen.definition
-    if plan.levels is not None and plan.levels > math.prod(system.dimensions):
-        raise ValueError("spectrum levels exceed the model dimension")
+    if plan.levels is not None:
+        dimension = math.prod(system.dimensions)
+        if plan.levels > dimension:
+            raise ValueError("spectrum levels exceed the model dimension")
+        # cuDensityMat's eigensolver needs room for twice the vectors, at least 5 for every level.
+        most = (dimension - 1) // 10
+        if plan.device == "cuda" and plan.levels > most and not system.solved:
+            raise ValueError(
+                f"device cuda gives at most {most} levels of a model of dimension {dimension}; "
+                "reduce levels or use device cpu"
+            )
     check_quantities(system, plan.quantities)
     check_labels(system, plan.labels, plan.levels)
     request = None

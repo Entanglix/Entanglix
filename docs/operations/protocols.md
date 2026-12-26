@@ -40,13 +40,21 @@ missing or cannot meet the needs refuses the run; no other engine replaces it
 not performance. There is no harness-imposed dimension cap or pre-launch memory
 estimate. CUDA requests require exactly one visible GPU, selected automatically;
 `CUDA_VISIBLE_DEVICES` can restrict visibility. Its UUID is recorded in the attempt,
-not the portable protocol. Spectra require CPU without gradients. A spectrum
-takes no `engine`, defaults do not apply to it, and its record names the engine `scipy`.
-SciPy finds the `levels` lowest states: `eigsh` where the Hamiltonian is stored sparse,
-its dimension is at least 1000 and `levels` is below 5% of it, and `eigh` otherwise. A
-sweep uses the solver chosen for its base model at every point. A circuit with one
-coordinate is not solved again after its construction. The result's `method` names the
-solver.
+not the portable protocol.
+
+A spectrum takes no `engine` and no gradients, and default engines do not apply to it.
+Its device chooses what finds the `levels` lowest states:
+
+- **CPU:** SciPy, recorded as the engine `scipy`: `eigsh` where the Hamiltonian is stored
+  sparse, its dimension is at least 1000 and `levels` is below 5% of it, and `eigh`
+  otherwise. A sweep uses the solver chosen for its base model at every point.
+- **CUDA:** cuDensityMat's Krylov eigensolver, recorded as `cudensitymat`. It works on the
+  model's tensor terms, without its full matrix. It finds at most about a tenth of the
+  states: the launch refuses more `levels`, and so `LX` labels, which need every state. A
+  run, or a point of a sweep, fails when the solver does not converge.
+
+A circuit with one coordinate is not solved again after its construction, on either
+device. The result's `method` names the solver.
 
 For `"lindblad"` and `"schrodinger"`, `[evolution]` supplies:
 

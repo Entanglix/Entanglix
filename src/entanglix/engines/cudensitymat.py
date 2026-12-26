@@ -1,4 +1,4 @@
-"""cuDensityMat evolution through qutip-cuquantum; imported only when requested."""
+"""cuDensityMat evolution and spectra through qutip-cuquantum; imported only when requested."""
 
 from __future__ import annotations
 
@@ -70,6 +70,26 @@ def _hamiltonian(prepared, normalized, dimensions):
         )
     # Compressing would compare the operators as full matrices.
     return qt.QobjEvo([_operator(base, dimensions, 2 * np.pi), *timed], compress=False)
+
+
+def lowest_states(system: ConstructedSystem, levels: int, states: bool = True):
+    """A model's lowest ``levels`` energies, and their states in columns or None.
+
+    Raises where the solver does not converge.
+    """
+    import scqubits as scq
+    from scqubits.core.diag import esys_cuquantum, evals_cuquantum
+
+    # With scqubits' defaults, many solves for few levels of a large model do not converge. The
+    # ratio gives 80 vectors where they fit, and at least 5 for every level.
+    fit = (math.prod(system.dimensions) - 1) // (2 * levels)
+    scq.settings.CUQUANTUM_MAX_BUFFER_RATIO = max(5, min(math.ceil(80 / levels), fit))
+    scq.settings.CUQUANTUM_MAX_RESTARTS = 1000
+    hamiltonian = _operator(system.hamiltonian_terms, system.dimensions)
+    if not states:
+        return evals_cuquantum(hamiltonian, levels), None
+    energies, vectors = esys_cuquantum(hamiltonian, levels)
+    return energies, np.column_stack([vector.full() for vector in vectors])
 
 
 @contextmanager

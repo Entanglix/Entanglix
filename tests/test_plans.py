@@ -11,6 +11,7 @@ import pytest
 import tomli_w
 
 from entanglix.corrector import create_verification_run, load_policy, load_verification
+from entanglix.models import load_system
 from entanglix.protocols.plans import load_plan
 from entanglix.protocols.simulate import simulate
 from entanglix.runner import (
@@ -24,6 +25,25 @@ from entanglix.runner import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def spectral_plan(root, example, **fields):
+    """The loaded plan of an example's spectrum on a GPU."""
+    plan = {"format_version": "0.2.0", "kind": "spectrum", "engine": "cudensitymat"}
+    (root / "plan.toml").write_text(tomli_w.dumps({**plan, "device": "cuda", **fields}))
+    return load_plan(ROOT / "examples" / example / "system.toml", root / "plan.toml")
+
+
+def test_a_gpu_spectrum_is_limited_in_its_levels(tmp_path):
+    assert spectral_plan(tmp_path, "readout", levels=2).definition.levels == 2
+    for fields in ({"levels": 3}, {"levels": 30, "labels": {"method": "LX"}}):
+        with pytest.raises(ValueError, match="at most 2 levels of a model of dimension 30"):
+            spectral_plan(tmp_path, "readout", **fields)
+    # Construction has every state of a circuit with one coordinate.
+    [dimension] = load_system(ROOT / "examples/fluxonium/system.toml").dimensions
+    spectral_plan(tmp_path, "fluxonium", levels=dimension)
+    with pytest.raises(ValueError, match="spectrum requires engine cudensitymat"):
+        spectral_plan(tmp_path, "readout", levels=2, engine="scipy")
 
 
 def simulation_file(root):

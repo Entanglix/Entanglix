@@ -16,6 +16,7 @@ from entanglix import models
 from entanglix.models import (
     SpecError,
     SystemLoader,
+    choose_solver,
     eigensystem,
     full_matrix,
     load_circuit,
@@ -1065,6 +1066,36 @@ def test_sparse_states_of_a_degenerate_level_are_orthogonal(tmp_path):
     )
 
 
+@pytest.mark.gpu
+@pytest.mark.parametrize("levels", [1, 2, 5])
+def test_a_gpu_finds_the_states_of_a_dense_diagonalization(tmp_path, monkeypatch, levels):
+    lower = np.diag(np.sqrt(np.arange(1.0, 20)), 1)
+    number, momentum = lower.T @ lower, 1j * (lower - lower.T)
+    terms = (
+        models.TensorTerm(5.0, (number, None)),
+        models.TensorTerm(6.1, (None, number)),
+        models.TensorTerm(0.05, (momentum, lower + lower.T)),
+        models.TensorTerm(-20.0, (None, None)),
+    )
+    for system in (
+        models.ConstructedSystem("m", (20, 20), "declared", {}, terms, {}),
+        oscillators(tmp_path, (10, 10, 10), (5.0, 6.1, 7.3)),
+        load_system(EXAMPLES / "three-subsystem/system.toml"),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(models, "full_matrix", None)  # The solver keeps the tensor terms.
+            solver = choose_solver(system, levels, "cuda")
+            energies, vectors, method = eigensystem(system, levels, solver=solver)
+            alone, states, _ = eigensystem(system, levels, states=False, solver=solver)
+        assert method == "cudensitymat-krylov" and states is None
+        full = system.hamiltonian_ghz.full()
+        expected = np.linalg.eigvalsh(full)[:levels]
+        np.testing.assert_allclose(energies, expected, rtol=0, atol=1e-10)
+        np.testing.assert_allclose(alone, expected, rtol=0, atol=1e-10)
+        assert np.linalg.norm(full @ vectors - vectors * energies, axis=0).max() < 2e-8
+        np.testing.assert_allclose(vectors.conj().T @ vectors, np.eye(levels), atol=1e-8)
+
+
 def test_a_solved_circuit_is_not_solved_again(monkeypatch):
     from entanglix.calibration import Member, Spectrum
 
@@ -1078,6 +1109,7 @@ def test_a_solved_circuit_is_not_solved_again(monkeypatch):
     lines = Spectrum(path, {"parameters": {}}, [Member("0-2", 0, 2, 1)], [], [0.0])
     np.testing.assert_allclose(lines._lines(system), [expected[2] - expected[0]], atol=1e-12)
     assert calls == [] and spectrum.method == "scqubits-circuit"
+    assert eigensystem(system, 3, solver=choose_solver(system, 3, "cuda"))[2] == spectrum.method
 
 
 def test_a_built_in_quantity_uses_only_the_runs_levels():

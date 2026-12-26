@@ -326,6 +326,11 @@ class ConstructedSystem:
     # Each subsystem's own energies in its state order, empty once the Hamiltonian is replaced.
     bare_energies_ghz: tuple[np.ndarray, ...] = field(default=(), repr=False, compare=False)
 
+    @property
+    def solved(self) -> bool:
+        """Whether construction solved this circuit, whose model is then in its own eigenstates."""
+        return "scqubits_version" in self.provenance and len(self.bare_energies_ghz) == 1
+
     def _full(self, terms):
         return full_matrix(terms, self.dimensions)
 
@@ -347,10 +352,15 @@ class ConstructedSystem:
         return Formed(lambda item: (self._full(item[0]), item[1]), self.dissipator_terms)
 
 
-def choose_solver(system: ConstructedSystem, levels: int) -> str:
-    """SciPy's solver for the lowest ``levels``: sparse for few levels of a large sparse model."""
+def choose_solver(system: ConstructedSystem, levels: int, device: str = "cpu") -> str:
+    """The solver for the lowest ``levels``: cuDensityMat's on a GPU, or SciPy's.
+
+    SciPy's is the sparse one for few levels of a large sparse model.
+    """
     from qutip.core.data import Dense
 
+    if device == "cuda":
+        return "cudensitymat-krylov"
     dimension = math.prod(system.dimensions)
     few = dimension >= 1000 and levels < 0.05 * dimension
     if few and not isinstance(system.hamiltonian_ghz.data, Dense):
@@ -371,12 +381,16 @@ def eigensystem(
     """
     dimension = math.prod(system.dimensions)
     count = levels or dimension
-    if "scqubits_version" in system.provenance and len(system.bare_energies_ghz) == 1:
-        # Construction solved this circuit, and its model is in its own eigenstates.
+    if system.solved:
         vectors = np.eye(dimension, count, dtype=complex) if states else None
         return system.bare_energies_ghz[0][:count], vectors, "scqubits-circuit"
+    solver = solver or choose_solver(system, count)
+    if solver == "cudensitymat-krylov":
+        from entanglix.engines.cudensitymat import lowest_states
+
+        return *lowest_states(system, count, states), solver
     matrix = system.hamiltonian_ghz
-    if (solver or choose_solver(system, count)) == "scipy-eigh":
+    if solver == "scipy-eigh":
         full, lowest = matrix.full(), [0, count - 1]
         if _is_real(full):
             full = full.real

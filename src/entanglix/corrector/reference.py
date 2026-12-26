@@ -129,7 +129,9 @@ def prepare_refinement(loaded, directory: Path, policy):
         write_refined_system(loaded.inputs, loaded.definition.refinement, directory)
     )
     plan = loaded.definition.model_dump(exclude_none=True, exclude={"quantities", "labels"})
-    if loaded.request is not None:
+    if loaded.request is None:
+        plan.update(engine="scipy", device="cpu")
+    else:
         # Checks compare the refined model's states, so it needs no observable or quantity.
         plan["evolution"]["observables"] = {}
         # Only a built-in CPU engine refines its own run, so no check needs a plugin.

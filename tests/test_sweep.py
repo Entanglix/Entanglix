@@ -246,6 +246,73 @@ def test_gpu_sweep_checks_and_replay(tmp_path, gpu_repository):
     assert rerun(run, repository=gpu_repository)["exit_code"] == 0
 
 
+def spectral_points(root, device="cpu"):
+    """A sweep of a spectrum with room for its levels on a GPU, over three frequencies."""
+    path, grid = sweep_files(root, kind="spectrum", axes=1, device=device)
+    document = _load_record(root / "system.toml")
+    for subsystem, size in zip(document["model"]["subsystems"], (12, 10)):
+        subsystem["retained_levels"] = size
+    (root / "system.toml").write_text(tomli_w.dumps(document))
+    grid["axes"][0]["values"] = [0.3, 0.32, 0.35]
+    path.write_text(tomli_w.dumps(grid))
+    return path
+
+
+@pytest.mark.gpu
+def test_gpu_spectral_sweep_agrees_with_cpu(tmp_path, gpu_repository):
+    results = {}
+    for device in ("cpu", "cuda"):
+        path = spectral_points(tmp_path / device, device)
+        job = sweep(path, runs_root=tmp_path / "runs", repository=gpu_repository)
+        record = read_run(Path(job["path"]))
+        assert job["exit_code"] == 0, record["log_tail"]
+        assert record["result"]["engine"] == {"cpu": "scipy", "cuda": "cudensitymat"}[device]
+        results[device] = [
+            dict(np.load(Path(job["path"]) / f"artifacts/points/{index:06d}/output.npz"))
+            for index in range(3)
+        ]
+    for expected, found in zip(results["cpu"], results["cuda"], strict=True):
+        for name in expected:
+            np.testing.assert_allclose(found[name], expected[name], rtol=0, atol=1e-9)
+    checks = check_report(Path(job["path"]), ("spectral_refinement",), gpu_repository)
+    assert all(item["outcome"] == "pass" for item in checks)
+
+
+@pytest.mark.gpu
+def test_an_unconverged_point_fails_and_leaves_the_others(tmp_path, monkeypatch):
+    from scqubits import settings
+    from scqubits.core import diag
+
+    from entanglix.models import choose_solver
+    from entanglix.protocols import _sweep_job
+
+    target = tmp_path / "compiled"
+    target.mkdir()
+    compile_sweep(spectral_points(tmp_path), target, [], ROOT)
+    loaded, solves, solve = load_sweep(target), [], diag.esys_cuquantum
+
+    def starved(hamiltonian, levels):
+        solves.append(settings.CUQUANTUM_MAX_RESTARTS)
+        if len(solves) == 2:
+            settings.CUQUANTUM_MAX_BUFFER_RATIO, settings.CUQUANTUM_MAX_RESTARTS = 2, 1
+        return solve(hamiltonian, levels)
+
+    monkeypatch.setattr(diag, "esys_cuquantum", starved)
+    monkeypatch.setattr(_sweep_job, "check_frozen", lambda *args: None)
+    solver = choose_solver(loaded.system, 5, "cuda")
+    tasks = [
+        (tmp_path / "run", "energies", solver, entry, {}) for entry in loaded.manifest["points"]
+    ]
+    errors = [error for *_, error, _ in _sweep_job.computed(loaded, tasks)]
+    assert solves == [1000, 1000, 1000]
+    assert [bool(error) for error in errors] == [False, True, False]
+    assert "ran out of restarts" in errors[1]
+    for index, frequency in ((0, 0.3), (2, 0.35)):
+        with np.load(tmp_path / f"run/artifacts/points/{index:06d}/output.npz") as arrays:
+            expected = np.sort(np.add.outer(frequency * np.arange(12), 0.5 * np.arange(10)).ravel())
+            np.testing.assert_allclose(arrays["energies_ghz"], expected[:5], rtol=0, atol=1e-10)
+
+
 def test_readout_coherence_and_dressed_frequency_conventions():
     from entanglix.evolution import expectations
     from entanglix.models import load_system
