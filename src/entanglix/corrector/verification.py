@@ -158,7 +158,7 @@ def spectral_refinement(loaded, arrays, policy):
         residual,
         policy.thresholds["refinement"]["excitation_convergence_atol_ghz"],
         scope="reported lowest excitation energies at the refined cutoff",
-        engine="scipy",
+        engine=refined.definition.engine,
         dimensions=list(refined.system.dimensions),
     )
 

@@ -391,7 +391,8 @@ def test_gpu_spectrum_is_checked_on_cpu_and_replayed(tmp_path, gpu_repository):
         assert arrays["quantity.labels"].tolist() == [[0, 0], [1, 0]]
     checking = check_run(run, ("spectral_refinement",), repository=gpu_repository)
     [item] = read_run(Path(checking["path"]))["result"]["report"]["checks"]
-    assert item["outcome"] == "pass" and item["engine"] == "scipy"
+    [listed] = record["check_listing"]["checks"]
+    assert item["outcome"] == "pass" and item["engine"] == listed["engine"] == "scipy"
     replay = read_run(Path(rerun(run, repository=gpu_repository)["path"]))
     assert replay["result"]["method"] == "cudensitymat-krylov"
 

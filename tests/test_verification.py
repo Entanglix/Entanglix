@@ -497,7 +497,9 @@ def test_spectral_refinement_steps_each_hierarchy_group(tmp_path):
     assert refined.provenance["cutoffs"] == {"theta1": 12, "theta2": 12}
     assert refined.dimensions == (12, 12) == tuple(refined_dimensions(loaded))
     arrays, _ = compute(loaded)
-    assert spectral_refinement(loaded, arrays, policy)["outcome"] == "pass"
+    item = spectral_refinement(loaded, arrays, policy)
+    [listed] = check_listing(loaded)["checks"]
+    assert item["outcome"] == "pass" and item["engine"] == listed["engine"] == "scipy"
     for steps, reason in (
         ([], "one step per group"),
         ([2], "one step per group"),

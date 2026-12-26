@@ -180,7 +180,7 @@ def check_labels(system: ConstructedSystem, labels: Labels | None, levels: int) 
         raise ValueError("labels: only a composite or a hierarchical circuit has product states")
     dimension = math.prod(system.dimensions)
     if labels.method == "LX" and levels != dimension:
-        raise ValueError(f"labels: LX needs every state; set levels = {dimension}")
+        raise ValueError(f"labels: LX needs every state; set levels = {dimension} on device cpu")
     if labels.order is not None and sorted(labels.order) != sorted(system.subsystem_ids):
         raise ValueError(f"labels.order must name each of {list(system.subsystem_ids)} once")
 

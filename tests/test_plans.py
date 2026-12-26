@@ -39,6 +39,8 @@ def test_a_gpu_spectrum_is_limited_in_its_levels(tmp_path):
     for fields in ({"levels": 3}, {"levels": 30, "labels": {"method": "LX"}}):
         with pytest.raises(ValueError, match="at most 2 levels of a model of dimension 30"):
             spectral_plan(tmp_path, "readout", **fields)
+    with pytest.raises(ValueError, match="set levels = 30 on device cpu"):
+        spectral_plan(tmp_path, "readout", levels=2, labels={"method": "LX"})
     # Construction has every state of a circuit with one coordinate.
     [dimension] = load_system(ROOT / "examples/fluxonium/system.toml").dimensions
     spectral_plan(tmp_path, "fluxonium", levels=dimension)

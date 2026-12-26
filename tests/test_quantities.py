@@ -1109,7 +1109,8 @@ def test_a_solved_circuit_is_not_solved_again(monkeypatch):
     lines = Spectrum(path, {"parameters": {}}, [Member("0-2", 0, 2, 1)], [], [0.0])
     np.testing.assert_allclose(lines._lines(system), [expected[2] - expected[0]], atol=1e-12)
     assert calls == [] and spectrum.method == "scqubits-circuit"
-    assert eigensystem(system, 3, solver=choose_solver(system, 3, "cuda"))[2] == spectrum.method
+    for device in ("cpu", "cuda"):
+        assert choose_solver(system, 3, device) == spectrum.method
 
 
 def test_a_built_in_quantity_uses_only_the_runs_levels():

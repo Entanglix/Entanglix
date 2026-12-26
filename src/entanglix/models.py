@@ -355,10 +355,13 @@ class ConstructedSystem:
 def choose_solver(system: ConstructedSystem, levels: int, device: str = "cpu") -> str:
     """The solver for the lowest ``levels``: cuDensityMat's on a GPU, or SciPy's.
 
-    SciPy's is the sparse one for few levels of a large sparse model.
+    SciPy's is the sparse one for few levels of a large sparse model. A circuit that construction
+    solved needs none.
     """
     from qutip.core.data import Dense
 
+    if system.solved:
+        return "scqubits-circuit"
     if device == "cuda":
         return "cudensitymat-krylov"
     dimension = math.prod(system.dimensions)
@@ -381,10 +384,10 @@ def eigensystem(
     """
     dimension = math.prod(system.dimensions)
     count = levels or dimension
-    if system.solved:
-        vectors = np.eye(dimension, count, dtype=complex) if states else None
-        return system.bare_energies_ghz[0][:count], vectors, "scqubits-circuit"
     solver = solver or choose_solver(system, count)
+    if solver == "scqubits-circuit":
+        vectors = np.eye(dimension, count, dtype=complex) if states else None
+        return system.bare_energies_ghz[0][:count], vectors, solver
     if solver == "cudensitymat-krylov":
         from entanglix.engines.cudensitymat import lowest_states
 

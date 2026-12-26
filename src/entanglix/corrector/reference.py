@@ -9,7 +9,7 @@ import tomli_w
 
 from entanglix.engines.selection import BUILT_IN
 from entanglix.models import load_system
-from entanglix.protocols.plans import load_plan
+from entanglix.protocols.plans import SPECTRUM_ENGINES, load_plan
 
 
 def _phases(pairs, count):
@@ -123,21 +123,25 @@ def write_refined_system(inputs, refinement, directory: Path) -> Path:
     return directory / "system.toml"
 
 
+def refinement_engine(definition) -> str:
+    """The CPU engine that solves the refined model of a computation."""
+    if definition.kind == "spectrum":
+        return SPECTRUM_ENGINES["cpu"]
+    # Only a built-in CPU engine refines its own run, so no check needs a plugin.
+    kept = definition.device == "cpu" and definition.engine in BUILT_IN
+    return definition.engine if kept else "qutip-cpu"
+
+
 def prepare_refinement(loaded, directory: Path, policy):
     """Write a combined refinement; returned plan is validated before any solve."""
     refined = load_system(
         write_refined_system(loaded.inputs, loaded.definition.refinement, directory)
     )
     plan = loaded.definition.model_dump(exclude_none=True, exclude={"quantities", "labels"})
-    if loaded.request is None:
-        plan.update(engine="scipy", device="cpu")
-    else:
+    plan.update(engine=refinement_engine(loaded.definition), device="cpu")
+    if loaded.request is not None:
         # Checks compare the refined model's states, so it needs no observable or quantity.
         plan["evolution"]["observables"] = {}
-        # Only a built-in CPU engine refines its own run, so no check needs a plugin.
-        if plan["device"] != "cpu" or plan["engine"] not in BUILT_IN:
-            plan["engine"] = "qutip-cpu"
-        plan["device"] = "cpu"
         evolution = plan["evolution"]
         if "frame" in evolution:
             # Canonical excitation numbers extend with the added retained levels.

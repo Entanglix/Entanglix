@@ -23,7 +23,7 @@ from entanglix.corrector.checks import (
     top_level_populations,
     trace_distance,
 )
-from entanglix.corrector.reference import embedding_matrix, prepare_refinement
+from entanglix.corrector.reference import embedding_matrix, prepare_refinement, refinement_engine
 from entanglix.engines.frames import prepare_dynamics
 from entanglix.engines.selection import BUILT_IN
 from entanglix.evolution import EvolutionInputError, normalize_input
@@ -116,11 +116,6 @@ def check_listing(loaded, *, policy=None, timeout_seconds=None, selection=None):
     definition = loaded.definition
     reason = refinement_reason(loaded, policy)
     dimensions = refined_dimensions(loaded)
-    engine = (
-        definition.engine
-        if definition.device == "cpu" and definition.engine in BUILT_IN
-        else "qutip-cpu"
-    )
     entries = []
     for name in relevant_checks(definition.kind):
         item = {"name": name, "error_mode": CHECK_DEFINITIONS[name], "available": True}
@@ -131,7 +126,7 @@ def check_listing(loaded, *, policy=None, timeout_seconds=None, selection=None):
                 else ""
             )
             item.update(
-                engine=engine,
+                engine=refinement_engine(definition),
                 source_dimensions=list(loaded.system.dimensions),
                 refined_dimensions=dimensions,
                 refined_dimension=math.prod(dimensions),
