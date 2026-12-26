@@ -508,6 +508,16 @@ def _array(value: np.ndarray, dimension: int, label: str) -> np.ndarray:
     return np.asarray(value, dtype=np.complex128)
 
 
+def _elements(vectors: np.ndarray, acted: np.ndarray) -> np.ndarray:
+    """An operator between retained states, given what it makes of them.
+
+    Rounding leaves entries where symmetry has none, which would couple distant levels.
+    """
+    matrix = vectors.conj().T @ acted
+    matrix[abs(matrix) <= 1e-12 * abs(matrix).max()] = 0
+    return matrix
+
+
 def _single(name, hamiltonian, operators, basis, provenance, **fields) -> ConstructedSystem:
     """A model of one subsystem, from its matrices."""
     return ConstructedSystem(
@@ -989,7 +999,7 @@ class _Circuit:
 
     def _projected(self, name: str, index: int) -> np.ndarray:
         vectors = self.vectors[self._part(index)]
-        return vectors.conj().T @ (self._native(name, index) @ vectors)
+        return _elements(vectors, self._native(name, index) @ vectors)
 
     def _term(self, factors: dict[int, np.ndarray], coefficient: complex = 1) -> TensorTerm:
         return TensorTerm(coefficient, tuple(factors.get(part) for part in range(len(self.parts))))
@@ -1049,7 +1059,7 @@ class _Circuit:
                         index, float(phase.coeff(symbol)), states.get(part, self.vectors[part])
                     )
                 factors = {
-                    part: self.vectors[part].conj().T @ state for part, state in states.items()
+                    part: _elements(self.vectors[part], state) for part, state in states.items()
                 }
                 constant = float(phase.subs(dict.fromkeys(phase.free_symbols, 0)))
                 term = self._term(factors, coefficient * np.exp(1j * constant) / 2)
@@ -1175,9 +1185,9 @@ def _construct_named_subsystem(item: SubsystemSpec, values: dict[str, float]) ->
             if item.kind == "fluxonium":
                 native["phase"] = source.phi_operator()
         energies, eigenvectors = source.eigensys(evals_count=count)
-        projection = eigenvectors.conj().T
         operators = {
-            name: projection @ operator @ eigenvectors for name, operator in native.items()
+            name: _elements(eigenvectors, operator @ eigenvectors)
+            for name, operator in native.items()
         }
         if item.kind == "transmon":
             operators["charge"] = operators["charge"] - values["ng"] * np.eye(count)

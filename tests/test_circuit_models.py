@@ -51,6 +51,19 @@ def test_harmonic_cutoff_keeps_retained_levels_below_spurious_state(tmp_path):
     )
 
 
+def test_rounding_leaves_no_entries_where_symmetry_has_none(tmp_path):
+    source = tmp_path / "system.toml"
+    text = (ROOT / "lc-circuit/system.toml").read_text().replace("theta1 = 30", "theta1 = 120")
+    source.write_text(text.replace("retained_levels = 6", "retained_levels = 50"))
+    for terms in load_system(source).operator_terms.values():
+        rows, columns = np.nonzero(terms[0].factors[0])
+        assert set(rows - columns) == {-1, 1} and len(rows) == 98
+    # A transmon's charge at ng = 0 joins states of opposite parity only.
+    readout = load_system(ROOT / "readout/system.toml")
+    rows, columns = np.nonzero(readout.operator_terms["q.charge"][0].factors[0])
+    assert set((rows - columns) % 2) == {1}
+
+
 def test_lc_operators_follow_node_orientation():
     model = load_system(ROOT / "lc-circuit/system.toml")
     ec = e**2 / (2 * h * 80e-15 * 1e9)

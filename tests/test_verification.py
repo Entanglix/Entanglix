@@ -135,9 +135,11 @@ def test_no_full_matrix_is_formed_from_the_plan_to_the_integrity_check(
     """On cuDensityMat; QuTiP forms the operators of the solve, but no observable."""
     for name in ("system.toml", "qubit.toml"):
         shutil.copyfile(ROOT / "examples/qubit-resonator" / name, tmp_path / name)
+    source = tmp_path / "system.toml"
+    text = source.read_text()
     if kind == "schrodinger":
-        source = tmp_path / "system.toml"
-        source.write_text(source.read_text().split("[[dissipators]]")[0])
+        text = text.split("[[dissipators]]")[0]
+    source.write_text(f'{text}\n[[drives]]\nid = "resonator_drive"\nfactors = ["r.position"]\n')
     np.savez(tmp_path / "state.npz", initial=np.eye(30)[6])
     plan = {
         "format_version": "0.2.0",
@@ -148,6 +150,7 @@ def test_no_full_matrix_is_formed_from_the_plan_to_the_integrity_check(
             "array_file": "state.npz",
             "initial_state": "initial",
             "times_ns": [0, 1],
+            "drive_amplitudes_ghz": {"charge_drive": [0.001], "resonator_drive": [0.002]},
             "observables": {
                 "number": "r.number",
                 "excited": {"kind": "population", "subsystem": "q", "level": 1},

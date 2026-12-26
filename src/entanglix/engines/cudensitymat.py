@@ -69,7 +69,8 @@ def _hamiltonian(prepared, normalized, dimensions):
                 qt.coefficient(value, args={"interval": 0}),
             ]
         )
-    return qt.QobjEvo([_operator(base, dimensions, 2 * np.pi), *timed])
+    # Compressing would compare the operators as full matrices.
+    return qt.QobjEvo([_operator(base, dimensions, 2 * np.pi), *timed], compress=False)
 
 
 class CuQuantumIntegrator:
@@ -130,7 +131,9 @@ class CuQuantumIntegrator:
                 solver = qt.SESolver(hamiltonian, options=options)
             else:
                 collapse = [_operator(terms, dimensions) for terms in prepared.collapse]
-                solver = qt.MESolver(hamiltonian, collapse, options=options)
+                # Given a Hamiltonian, MESolver would compress the Liouvillian it builds.
+                generator = -1j * (qt.spre(hamiltonian) - qt.spost(hamiltonian.dag()))
+                solver = qt.MESolver(generator, collapse, options=options)
             initial = qt.Qobj(
                 qcu.CuState(cp.asarray(prepared.initial_state(normalized)), dimensions),
                 dims=[list(dimensions), [1] if request.kets else list(dimensions)],
