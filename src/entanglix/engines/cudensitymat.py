@@ -11,7 +11,7 @@ from entanglix.evolution import (
     EvolutionInput,
     EvolutionInputError,
     EvolutionResult,
-    expectations_from_states,
+    expectations,
     normalize_input,
 )
 from entanglix.models import ConstructedSystem
@@ -137,11 +137,14 @@ class CuQuantumIntegrator:
                 )
                 states = [to_host(item) for item in solved.states]
             cp.cuda.get_current_stream().synchronize()
-            state_arrays = tuple(prepared.lab_states(states, normalized.times_ns))
+            state_arrays = np.asarray(prepared.lab_states(states, normalized.times_ns))
             return EvolutionResult(
                 times_ns=normalized.times_ns,
-                states=state_arrays,
-                expectations=expectations_from_states(state_arrays, normalized.observables),
+                states=tuple(state_arrays),
+                expectations={
+                    name: np.real_if_close(expectations(terms, state_arrays, system.dimensions))
+                    for name, terms in normalized.observables.items()
+                },
                 dimensions=system.dimensions,
                 engine="cudensitymat",
                 method="CuVern7",

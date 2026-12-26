@@ -14,9 +14,10 @@ from entanglix.evolution import (
     EvolutionInput,
     EvolutionInputError,
     EvolutionResult,
+    expectations,
     normalize_input,
 )
-from entanglix.models import ConstructedSystem, full_matrix
+from entanglix.models import ConstructedSystem, TensorTerm, full_matrix
 
 
 @dataclass(frozen=True)
@@ -80,9 +81,9 @@ def _evolve(
 
     def observe(raw, times):
         states = lab_states(frame_levels, raw[..., 0] if kets else raw, times, xp=jnp)
-        formula = ("ti,ij,tj->t", states.conj()) if kets else ("ij,tji->t",)
         return states, {
-            name: jnp.einsum(*formula, operator, states) for name, operator in observables.items()
+            name: expectations([TensorTerm(*term) for term in terms], states, state.dims, xp=jnp)
+            for name, terms in observables.items()
         }
 
     def expectations_at(t, raw):
@@ -252,7 +253,7 @@ class DynamiqsIntegrator:
                 normalized.carriers.get(name) if normalized.frame is None else None
                 for name in names
             ]
-            states, expectations = _compiled_evolution()(
+            states, values = _compiled_evolution()(
                 state,
                 base_hamiltonian,
                 tuple(operators[: len(names)]),
@@ -266,7 +267,10 @@ class DynamiqsIntegrator:
                     ]
                 ).reshape(len(names), 2),
                 prepared.frame_levels_ghz,
-                normalized.observables,
+                {
+                    name: [(term.coefficient_ghz, term.factors) for term in terms]
+                    for name, terms in normalized.observables.items()
+                },
                 method,
                 carrier_mask=tuple(carrier is not None for carrier in carriers),
                 kets=request.kets,
@@ -281,7 +285,7 @@ class DynamiqsIntegrator:
         return JaxEvolutionResult(
             times_ns=normalized.times_ns,
             states=states,
-            expectations=expectations,
+            expectations=values,
             dimensions=system.dimensions,
             device=str(device),
             diagnostics={

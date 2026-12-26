@@ -47,7 +47,7 @@ def test_kets_agree_with_the_density_matrix_of_the_lossless_model(name, drive, f
     request = EvolutionInput(
         psi,
         times,
-        {"n": system.operators["r.number"].full(), "a": system.operators["r.annihilation"].full()},
+        {"n": system.operator_terms["r.number"], "a": system.operator_terms["r.annihilation"]},
         {"readout": 0.01 if drive == "constant" else np.linspace(0.005, 0.02, 8)},
         carriers={"readout": Carrier(frequency, 0.3)},
         frame=RotatingFrame({"q": frequency, "r": frequency}, rwa=True)
@@ -76,7 +76,7 @@ def test_only_the_last_state_is_kept_when_only_it_is_wanted(name, kets, drive):
         psi,
         np.linspace(0, 4, 9),
         # The rotating frame changes the second one with time.
-        {"n": system.operators["r.number"].full(), "a": system.operators["r.annihilation"].full()},
+        {"n": system.operator_terms["r.number"], "a": system.operator_terms["r.annihilation"]},
         {"readout": drive},
         carriers={"readout": Carrier(7.0)},
         frame=RotatingFrame({"q": 7.0, "r": 7.0}, rwa=True),

@@ -284,7 +284,7 @@ def test_dynamiqs_carrier_gradient(frame_kind, piecewise, device, record_propert
     request = EvolutionInput(
         np.array([1, 0]),
         np.linspace(0, 3, 3),
-        observables={"population": np.diag([0, 1])},
+        observables={"population": (TensorTerm(1, (np.diag([0, 1]),)),)},
         carriers={"x_drive": Carrier(0.2, 0.3)},
         frame=RotatingFrame({system.id: 0.2}, rwa=True, excitation_numbers={system.id: [0, 1]})
         if frame_kind == "rotating"

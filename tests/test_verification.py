@@ -13,14 +13,17 @@ import pytest
 import tomli_w
 from test_plans import simulation_file
 
+from entanglix import models
 from entanglix.corrector import load_policy
 from entanglix.corrector.checks import output_checks
 from entanglix.corrector.dynamics import check_listing, refined_segments
 from entanglix.corrector.reference import embed_state, prepare_refinement
-from entanglix.corrector.verification import check_run
-from entanglix.models import TensorTerm, load_system
+from entanglix.corrector.verification import check_run, integrity
+from entanglix.engines import QuTiPIntegrator
+from entanglix.models import TensorTerm, full_matrix, load_system
 from entanglix.protocols.plans import load_plan
 from entanglix.protocols.simulate import simulate
+from entanglix.quantities import metrics_of, reported_values
 from entanglix.runner import _digest, _load_record, publish_toml, read_run
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -120,6 +123,47 @@ def test_reference_refines_every_subsystem_and_keeps_tensor_order(tmp_path):
     assert abs(reference.request.initial_state.reshape(7, 6)[1, 2]) == pytest.approx(1)
     assert reference.definition.engine == "qutip-cpu"
     assert reference.definition.evolution.rtol <= 1e-11
+
+
+def test_no_full_observable_is_formed_from_the_plan_to_the_integrity_check(tmp_path, monkeypatch):
+    for name in ("system.toml", "qubit.toml"):
+        shutil.copyfile(ROOT / "examples/qubit-resonator" / name, tmp_path / name)
+    np.savez(tmp_path / "state.npz", initial=np.eye(30)[6])
+    plan = {
+        "format_version": "0.2.0",
+        "kind": "lindblad",
+        "evolution": {
+            "array_file": "state.npz",
+            "initial_state": "initial",
+            "times_ns": [0, 1],
+            "observables": {
+                "number": "r.number",
+                "excited": {"kind": "population", "subsystem": "q", "level": 1},
+                "coherence": {"kind": "coherence", "subsystem": "q"},
+            },
+        },
+    }
+    (tmp_path / "plan.toml").write_text(tomli_w.dumps(plan))
+
+    def partial(terms, dimensions):
+        assert np.prod(dimensions) < 30, "formed the full matrix of an operator"
+        return full_matrix(terms, dimensions)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(models, "full_matrix", partial)
+        loaded = load_plan(tmp_path / "system.toml", tmp_path / "plan.toml")
+    trace = QuTiPIntegrator().evolve(loaded.system, loaded.request)
+    arrays = {
+        "times_ns": trace.times_ns,
+        "states": np.asarray(trace.states),
+        **{f"observable.{name}": value for name, value in trace.expectations.items()},
+    }
+    monkeypatch.setattr(models, "full_matrix", partial)
+    reported = reported_values(loaded.request.observables, arrays)
+    assert reported["observable.coherence"].dtype.kind == "c"
+    assert reported["observable.excited"] == pytest.approx(1, abs=0.1)
+    report = integrity(loaded, arrays, {"metrics": metrics_of(reported)}, load_policy())
+    assert report["outcome"] == "pass", report
 
 
 def framed_refinement(tmp_path, numbers):

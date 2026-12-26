@@ -1239,8 +1239,11 @@ def _conjugate(term: TensorTerm) -> TensorTerm:
     )
 
 
-def _hermitian(terms, dimensions: tuple[int, ...]) -> bool:
-    """Whether terms sum to a Hermitian operator; only those not Hermitian alone are formed."""
+def is_hermitian(terms) -> bool:
+    """Whether terms sum to a Hermitian operator.
+
+    Only those not Hermitian alone are formed, on the subsystems they act on.
+    """
 
     def alone(term):
         return not np.imag(term.coefficient_ghz) and all(
@@ -1251,7 +1254,16 @@ def _hermitian(terms, dimensions: tuple[int, ...]) -> bool:
     rest = [term for term in terms if not alone(term)]
     if not rest:
         return True
-    formed = full_matrix(rest, dimensions)
+    # Of the subsystems that none of them acts on, only the first is kept, with one level.
+    touched = [
+        factors
+        for axis, factors in enumerate(zip(*(term.factors for term in rest)))
+        if axis == 0 or any(factor is not None for factor in factors)
+    ]
+    formed = full_matrix(
+        [replace(term, factors=factors) for term, factors in zip(rest, zip(*touched))],
+        [next((len(f) for f in factors if f is not None), 1) for factors in touched],
+    )
     return (formed - formed.dag()).norm("max") <= 1e-10
 
 
@@ -1341,7 +1353,7 @@ def _construct_composite(file: _SystemFile, loader: SystemLoader) -> Constructed
             terms += [_conjugate(term) for term in added]
         else:
             unpaired += added
-    if not _hermitian(unpaired, dimensions):
+    if not is_hermitian(unpaired):
         raise SpecError(NOT_HERMITIAN)
     return ConstructedSystem(
         spec.id,
@@ -1470,7 +1482,7 @@ def _construct(file: _SystemFile, loader: SystemLoader, key: str = "") -> Constr
 
     for drive in spec.drives:
         terms = terms_of(drive, "drives")
-        if not _hermitian(terms, system.dimensions):
+        if not is_hermitian(terms):
             raise SpecError(f"drives.{drive.id}: operator must be Hermitian")
         drives[drive.id] = terms
     for dissipator in spec.dissipators:

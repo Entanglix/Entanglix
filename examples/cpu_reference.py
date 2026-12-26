@@ -5,13 +5,13 @@ from pathlib import Path
 import numpy as np
 
 from entanglix.engines import evolve_cpu
-from entanglix.models import load_system
+from entanglix.models import TensorTerm, load_system
 
 EXAMPLES = Path(__file__).resolve().parent
 
 two_level = load_system(EXAMPLES / "two-level/system.toml")
 excited = np.array([0, 1], dtype=complex)
-projector = np.outer(excited, excited.conj())
+projector = (TensorTerm(1, (np.outer(excited, excited.conj()),)),)
 trace = evolve_cpu(two_level, excited, np.linspace(0, 100, 11), observables={"excited": projector})
 print(f"Excited population at 100 ns: {trace.expectations['excited'][-1]:.6f}")
 print(f"Analytic exp(-1): {np.exp(-1):.6f}")

@@ -247,12 +247,13 @@ def test_gpu_sweep_checks_and_replay(tmp_path, gpu_repository):
 
 
 def test_readout_coherence_and_dressed_frequency_conventions():
+    from entanglix.evolution import expectations
     from entanglix.models import load_system
     from entanglix.quantities import (
         Coherence,
         DispersiveShift,
         evaluate,
-        observable_operator,
+        observable_terms,
         reported_values,
         solve_spectrum,
     )
@@ -260,12 +261,11 @@ def test_readout_coherence_and_dressed_frequency_conventions():
     system = load_system(ROOT / "examples/readout/system.toml")
     psi = np.zeros(30, dtype=complex)
     psi[0], psi[6] = 1 / np.sqrt(2), 1j / np.sqrt(2)
-    density = np.outer(psi, psi.conj())
-    operator = observable_operator(system, Coherence(kind="coherence", subsystem="q")).full()
-    expectation = np.trace(density @ operator)
+    terms = observable_terms(system, Coherence(kind="coherence", subsystem="q"))
+    [expectation] = expectations(terms, psi[None], system.dimensions)
     assert expectation == pytest.approx(-0.5j)
     # The operator is not Hermitian, so its expectation is reported as a complex value.
-    reported = reported_values({"c": operator}, {"observable.c": np.array([expectation])})
+    reported = reported_values({"c": terms}, {"observable.c": np.array([expectation])})
     assert reported["observable.c"] == pytest.approx(-0.5j)
     definitions = {"chi": DispersiveShift(kind="dispersive_shift", qubit="q", resonator="r")}
     spectrum = solve_spectrum(system, 5)

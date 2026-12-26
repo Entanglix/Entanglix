@@ -22,7 +22,7 @@ from entanglix.quantities import (
     Quantity,
     check_labels,
     check_quantities,
-    observable_operator,
+    observable_terms,
 )
 
 
@@ -197,8 +197,7 @@ def load_plan(
         if state.dtype.kind not in "iufc":
             raise ValueError("initial_state must be a numeric array")
         operators = {
-            name: observable_operator(system, value).full()
-            for name, value in spec.observables.items()
+            name: observable_terms(system, value) for name, value in spec.observables.items()
         }
         request = EvolutionInput(
             state,

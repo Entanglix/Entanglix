@@ -33,7 +33,7 @@ def test_dynamiqs_mixed_controls_and_carriers_reuse_compilation(
     request = EvolutionInput(
         np.array([1, 1j]) / np.sqrt(2),
         np.linspace(0.17, 2.17, 4),
-        {"excited": np.diag([0.0, 1.0])},
+        {"excited": (TensorTerm(1, (np.diag([0.0, 1.0]),)),)},
         {"x_drive": values, "z_drive": 0.017},
         carriers={"x_drive": Carrier(0.27, 0.31)},
     )
@@ -71,7 +71,7 @@ def test_dynamiqs_jitted_carrier_gradient_with_traced_scalar_control(device):
     request = EvolutionInput(
         np.array([1, 1j]) / np.sqrt(2),
         np.linspace(0.13, 1.13, 4),
-        {"excited": np.diag([0.0, 1.0])},
+        {"excited": (TensorTerm(1, (np.diag([0.0, 1.0]),)),)},
         carriers={"x_drive": Carrier(0.37, 0.29)},
     )
     engine = DynamiqsIntegrator(device)
@@ -127,7 +127,10 @@ def test_operators_kept_by_diagonals_evolve_and_differentiate(zero):
         assert array.layout is dynamiqs.dia
         np.testing.assert_allclose(np.asarray(array.to_jax()), operator.full(), atol=1e-14)
     request = EvolutionInput(
-        np.eye(6)[1], np.linspace(0, 2, 3), {"n": np.diag(np.arange(6.0))}, {"position_drive": 0.05}
+        np.eye(6)[1],
+        np.linspace(0, 2, 3),
+        {"n": (TensorTerm(1, (np.diag(np.arange(6.0)),)),)},
+        {"position_drive": 0.05},
     )
     engine = DynamiqsIntegrator("cpu")
     actual, reference = engine.evolve(system, request), QuTiPIntegrator().evolve(system, request)
@@ -156,7 +159,9 @@ def test_drive_gradient_through_evolution(device, piecewise, record_property):
         hamiltonian_terms=(TensorTerm(1, (zero,)),),
         dissipator_terms={"relaxation": (system.operator_terms["lower"], 0.3)} if piecewise else {},
     )
-    request = EvolutionInput(np.array([1, 0]), np.linspace(0, 1, 3), {"excited": np.diag([0, 1])})
+    request = EvolutionInput(
+        np.array([1, 0]), np.linspace(0, 1, 3), {"excited": (TensorTerm(1, (np.diag([0, 1]),)),)}
+    )
     engine = DynamiqsIntegrator(device_kind=device)
 
     def objective(amplitude):
@@ -220,7 +225,9 @@ def test_dynamiqs_cpu_matches_reference():
     if importlib.util.find_spec("dynamiqs") is None:
         pytest.skip("install the differentiable extra for the CPU JAX check")
     system = load_system(ROOT / "two-level/system.toml")
-    request = EvolutionInput(np.array([0, 1]), np.linspace(0, 10, 5), {"excited": np.diag([0, 1])})
+    request = EvolutionInput(
+        np.array([0, 1]), np.linspace(0, 10, 5), {"excited": (TensorTerm(1, (np.diag([0, 1]),)),)}
+    )
     reference = QuTiPIntegrator().evolve(system, request)
     result = DynamiqsIntegrator(device_kind="cpu").evolve(system, request)
     assert result.device.startswith("cpu:")
@@ -243,11 +250,15 @@ def test_dynamiqs_matches_cpu_for_open_piecewise_and_composite():
     assert gpu.capabilities().open_system and gpu.capabilities().device_kind == "cuda"
     system = load_system(ROOT / "two-level/system.toml")
     requests = (
-        EvolutionInput(np.array([0, 1]), np.linspace(0, 10, 5), {"excited": np.diag([0, 1])}),
+        EvolutionInput(
+            np.array([0, 1]),
+            np.linspace(0, 10, 5),
+            {"excited": (TensorTerm(1, (np.diag([0, 1]),)),)},
+        ),
         EvolutionInput(
             np.array([1, 0]),
             np.array([0.0, 1.0, 2.0]),
-            {"excited": np.diag([0, 1])},
+            {"excited": (TensorTerm(1, (np.diag([0, 1]),)),)},
             {"x_drive": np.array([0.125, 0.0])},
         ),
     )

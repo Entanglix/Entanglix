@@ -33,7 +33,7 @@ for name, duration, number in (
     initial = np.zeros(np.prod(system.dimensions))
     initial[1] = 1  # One photon, with the qubit in its ground state when present.
     request = EvolutionInput(
-        initial, np.linspace(0, duration, 11), {"photons": system.operators[number].full()}
+        initial, np.linspace(0, duration, 11), {"photons": system.operator_terms[number]}
     )
     lossy = engine.evolve(system, request)
     closed = engine.evolve(replace(system, dissipator_terms={}), request)

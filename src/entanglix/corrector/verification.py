@@ -27,7 +27,7 @@ from entanglix.corrector.dynamics import (
     stored_states,
 )
 from entanglix.corrector.reference import prepare_refinement
-from entanglix.evolution import expectation, normalize_input
+from entanglix.evolution import expectations, normalize_input
 from entanglix.installation import environment_lease
 from entanglix.models import eigensystem
 from entanglix.protocols.plans import Refinement
@@ -90,8 +90,8 @@ def integrity(loaded, arrays, result, policy):
             scope="declared output grid and stored state count",
         )
     )
-    for name, operator in normalized.observables.items():
-        expected = np.array([expectation(operator, state) for state in states])
+    for name, terms in normalized.observables.items():
+        expected = expectations(terms, states, loaded.system.dimensions)
         reported = arrays[f"observable.{name}"]
         residual = (
             float(np.max(abs(expected - reported[-len(states) :])))

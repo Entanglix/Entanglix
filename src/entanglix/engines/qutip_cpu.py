@@ -10,10 +10,10 @@ from entanglix.evolution import (
     EngineCapabilities,
     EvolutionInput,
     EvolutionResult,
-    expectation,
+    expectations,
     normalize_input,
 )
-from entanglix.models import ConstructedSystem, Formed, full_matrix
+from entanglix.models import ConstructedSystem, Formed, TensorTerm, full_matrix
 
 
 def timed_hamiltonian(base, drives, amplitudes: dict[str, float], carriers) -> qt.QobjEvo:
@@ -79,8 +79,8 @@ class QuTiPIntegrator:
             # QuTiP calls this at each output time, so only the states asked for are kept.
             array = state.full()
             [lab] = prepared.lab_states([array[:, 0] if request.kets else array], [t])
-            for name, operator in normalized.observables.items():
-                values[name].append(expectation(operator, lab))
+            for name, terms in normalized.observables.items():
+                values[name].extend(expectations(terms, lab[None], system.dimensions))
             if request.final_only:
                 states.clear()
             states.append(lab)
@@ -128,7 +128,7 @@ def evolve_cpu(
     initial_state: np.ndarray,
     times_ns: np.ndarray,
     *,
-    observables: dict[str, np.ndarray] | None = None,
+    observables: dict[str, tuple[TensorTerm, ...]] | None = None,
     drive_amplitudes_ghz: dict[str, float | np.ndarray] | None = None,
     rtol: float = 1e-10,
     atol: float = 1e-12,

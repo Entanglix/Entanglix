@@ -14,7 +14,7 @@ from entanglix.engines import EvolutionInputError, evolve_cpu
 from entanglix.engines.frames import prepare_dynamics
 from entanglix.evolution import EvolutionInput, RotatingFrame
 from entanglix.models import SpecError, TensorTerm, full_matrix, load_system
-from entanglix.quantities import Labels, Population, observable_operator, solve_spectrum
+from entanglix.quantities import Labels, Population, observable_terms, solve_spectrum
 
 ROOT = Path(__file__).resolve().parents[1]
 QUBIT_RESONATOR = ROOT / "examples/qubit-resonator/system.toml"
@@ -108,7 +108,7 @@ def test_resonator_loss_acts_on_populated_state():
     model = replace(model, hamiltonian_terms=model.hamiltonian_terms[:2])
     initial = np.zeros(30)
     initial[1] = 1  # q ground, one resonator excitation; rightmost index varies fastest.
-    one_photon = np.kron(np.eye(6), np.diag([0, 1, 0, 0, 0]))
+    one_photon = (TensorTerm(1, (None, np.diag([0, 1, 0, 0, 0]))),)
     times = np.linspace(0, 10, 6)
     result = evolve_cpu(model, initial, times, observables={"one": one_photon})
     np.testing.assert_allclose(result.expectations["one"].real, np.exp(-0.01 * times), atol=2e-7)
@@ -218,7 +218,7 @@ def test_constant_and_piecewise_drives_use_ghz_once():
         model, hamiltonian_terms=(TensorTerm(1, (np.zeros((2, 2)),)),), dissipator_terms={}
     )
     initial = np.array([1, 0])
-    excited = np.diag([0, 1])
+    excited = (TensorTerm(1, (np.diag([0, 1]),)),)
     times = np.array([0.0, 1.0, 2.0])
     constant = evolve_cpu(
         model,
@@ -378,7 +378,8 @@ factors = ["c.node2.charge", "c.node2.charge"]
     prepared = prepare_dynamics(model, EvolutionInput(ground, np.linspace(0, 1, 3), frame=frame))
     assert prepared.diagnostics["frame"]["excitation_numbers"]["c.theta1"] == list(range(10))
     population = Population(kind="population", subsystem="c.theta2", level=0)
-    assert observable_operator(model, population)[0, 0] == 1
+    [term] = observable_terms(model, population)
+    assert [None if f is None else f[0, 0] for f in term.factors][1] == 1
 
 
 def test_labels_follow_an_explicit_leaf_in_declared_order(tmp_path):

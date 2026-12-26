@@ -20,7 +20,7 @@ from entanglix.models import (
     StrictModel,
     TensorTerm,
     eigensystem,
-    full_matrix,
+    is_hermitian,
     unavailable_operators,
 )
 
@@ -43,14 +43,14 @@ class Coherence(StrictModel):
 Observable = Annotated[Population | Coherence, Field(discriminator="kind")]
 
 
-def observable_operator(system, definition):
-    """The full operator of a declared observable, as a QuTiP operator."""
+def observable_terms(system, definition) -> tuple[TensorTerm, ...]:
+    """The tensor terms of a declared observable."""
     if isinstance(definition, str):
-        if definition not in system.operators:
+        if definition not in system.operator_terms:
             if reason := unavailable_operators(system.provenance).get(definition):
                 raise ValueError(f"observable operator {definition!r} is unavailable: {reason}")
             raise ValueError(f"unknown observable operator: {definition}")
-        return system.operators[definition]
+        return system.operator_terms[definition]
     if definition.subsystem not in system.subsystem_ids:
         raise ValueError(f"unknown population subsystem: {definition.subsystem}")
     axis = system.subsystem_ids.index(definition.subsystem)
@@ -62,7 +62,7 @@ def observable_operator(system, definition):
     local[level, level if definition.kind == "population" else 0] = 1
     factors = [None] * len(system.dimensions)
     factors[axis] = local
-    return full_matrix([TensorTerm(1, tuple(factors))], system.dimensions)
+    return (TensorTerm(1, tuple(factors)),)
 
 
 class Labels(StrictModel):
@@ -482,18 +482,20 @@ def evaluate(definitions: dict, data, functions: dict[str, bytes]) -> tuple[dict
     return arrays, unavailable
 
 
-def reported_values(observables: dict[str, np.ndarray], arrays: dict) -> dict[str, np.ndarray]:
+def reported_values(
+    observables: dict[str, tuple[TensorTerm, ...]], arrays: dict
+) -> dict[str, np.ndarray]:
     """What a point reports: final expectations, quantities and the overlaps they rest on.
 
     A Hermitian observable's expectation is real; any other stays complex.
     """
     values = {}
-    for name, operator in observables.items():
+    for name, terms in observables.items():
         final = arrays[f"observable.{name}"][-1]
         if not np.isfinite(final):
             raise ValueError(f"observable {name}: nonfinite final expectation")
-        hermitian = np.allclose(operator, operator.conj().T, rtol=0, atol=1e-12)
-        values[f"observable.{name}"] = np.array(final.real if hermitian else complex(final))
+        value = final.real if is_hermitian(terms) else complex(final)
+        values[f"observable.{name}"] = np.array(value)
     for name, value in arrays.items():
         if name.startswith(("quantity.", "overlap.")):
             values[name] = value

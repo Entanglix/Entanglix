@@ -23,11 +23,15 @@ def test_cudensitymat_matches_cpu_for_open_piecewise_and_composite():
     assert gpu.capabilities().open_system and gpu.capabilities().device_kind == "cuda"
     system = load_system(ROOT / "two-level/system.toml")
     requests = (
-        EvolutionInput(np.array([0, 1]), np.linspace(0, 10, 5), {"excited": np.diag([0, 1])}),
+        EvolutionInput(
+            np.array([0, 1]),
+            np.linspace(0, 10, 5),
+            {"excited": (TensorTerm(1, (np.diag([0, 1]),)),)},
+        ),
         EvolutionInput(
             np.array([1, 0]),
             np.array([0.0, 1.0, 2.0]),
-            {"excited": np.diag([0, 1])},
+            {"excited": (TensorTerm(1, (np.diag([0, 1]),)),)},
             {"x_drive": np.array([0.125, 0.0])},
         ),
     )

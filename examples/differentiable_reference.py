@@ -8,14 +8,16 @@ import numpy as np
 
 from entanglix.engines import EvolutionInput, QuTiPIntegrator
 from entanglix.engines.dynamiqs_jax import DynamiqsIntegrator
-from entanglix.models import load_system
+from entanglix.models import TensorTerm, load_system
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--device", choices=["cpu", "gpu"], default="cpu")
 args = parser.parse_args()
 jax.config.update("jax_enable_x64", True)
 system = load_system(Path(__file__).resolve().parent / "two-level/system.toml")
-request = EvolutionInput(np.array([1, 0]), np.linspace(0, 2, 5), {"excited": np.diag([0.0, 1.0])})
+request = EvolutionInput(
+    np.array([1, 0]), np.linspace(0, 2, 5), {"excited": (TensorTerm(1, (np.diag([0.0, 1.0]),)),)}
+)
 engine = DynamiqsIntegrator(device_kind=args.device)
 
 

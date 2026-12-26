@@ -15,7 +15,7 @@ from scipy.constants import e, h
 from entanglix.engines import EvolutionInputError, evolve_cpu
 from entanglix.investigations import InvestigationSpec
 from entanglix.measurements import DatasetSpec
-from entanglix.models import FORMAT_VERSION, SpecError, SystemSpec, load_system
+from entanglix.models import FORMAT_VERSION, SpecError, SystemSpec, TensorTerm, load_system
 from entanglix.protocols import with_parameters
 from entanglix.protocols.calibrate import CalibrationSpec
 from entanglix.protocols.control import ControlSpec
@@ -102,7 +102,9 @@ def test_explicit_model_decay_and_closed_coherence():
     excited = np.array([0, 1], dtype=complex)
     projector = np.outer(excited, excited.conj())
     times = np.linspace(0, 100, 11)
-    result = evolve_cpu(model, excited, times, observables={"excited": projector})
+    result = evolve_cpu(
+        model, excited, times, observables={"excited": (TensorTerm(1, (projector,)),)}
+    )
     np.testing.assert_allclose(result.expectations["excited"], np.exp(-0.01 * times), atol=2e-8)
     assert np.isrealobj(result.expectations["excited"])
     assert all(abs(np.trace(state) - 1) < 1e-9 for state in result.states)

@@ -831,12 +831,12 @@ def test_mixed_circuit_refusals(tmp_path, transformation, offsets, tail, message
 
 
 def test_observables_name_why_a_node_phase_is_unavailable(tmp_path):
-    from entanglix.quantities import observable_operator
+    from entanglix.quantities import observable_terms
 
     reason = "is unavailable: node 2's phase depends on periodic coordinate theta2"
     circuit = load_system(_mixed(tmp_path, *IDENTITY))
     with pytest.raises(ValueError, match=f"'node2.phase' {reason}"):
-        observable_operator(circuit, "node2.phase")
+        observable_terms(circuit, "node2.phase")
     composite = tmp_path / "composite.toml"
     composite.write_text(
         'format_version = "0.2.0"\nid = "pair"\n\n[units]\nenergy = "GHz"\ntime = "ns"\n\n'
@@ -846,9 +846,9 @@ def test_observables_name_why_a_node_phase_is_unavailable(tmp_path):
         'frequency = { value = 7.0, unit = "GHz" }\nretained_levels = 3\n'
     )
     with pytest.raises(ValueError, match=f"'c.node2.phase' {reason}"):
-        observable_operator(load_system(composite), "c.node2.phase")
+        observable_terms(load_system(composite), "c.node2.phase")
     with pytest.raises(ValueError, match="unknown observable operator: c.node3.phase"):
-        observable_operator(load_system(composite), "c.node3.phase")
+        observable_terms(load_system(composite), "c.node3.phase")
 
 
 FLUX_LITERAL = 'value = 0.25\nunit = "Phi0"'
