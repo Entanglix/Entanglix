@@ -412,7 +412,7 @@ The [GPU guide](0.2.0-gpu-guide.md) records the implementation approach for the 
 - [x] Kets on CUDA, from the spec to the report; observables kept as tensor terms, with no full matrix formed from admission to the report or in the integrity check ([evolution interface](operations/system-spec.md#explicit-operators-and-evolution), [ket tests](../tests/test_schrodinger.py), [full-matrix guard](../tests/test_verification.py))
 - [x] GPU sweeps have the structure of CPU sweeps: the sweep job keeps one GPU engine for its points, a failed point leaves the others, and the carrier rule of a rotating frame is written once for all engines ([sweep tests](../tests/test_sweep.py), [frame tests](../tests/test_carriers_frames.py))
 - [x] A cuDensityMat solve no longer switches QuTiP's default data type, the points of a sweep share one GPU workspace, and JAX's compiled code is kept between runs ([run reference](operations/runs.md#computation-records), [adapter tests](../tests/test_engine_cuquantum.py), [compiled-code test](../tests/test_engine_dynamiqs.py))
-- [ ] Spectral runs and spectral sweeps on CUDA, a sweep's points one after another, through the function that solves spectra on CPU, with recorded residuals; a point that did not converge fails
+- [ ] Spectral runs and spectral sweeps on CUDA, a sweep's points one after another, through the function that solves spectra on CPU; a point that did not converge fails
 - [ ] Batched dynamics sweeps on dynamiqs, each point agreeing with its separate solve
 - [ ] Batching study and batched dynamics sweeps on cuDensityMat, each point agreeing with its separate solve
 - [ ] If taken up: cuDensityMat through JAX, after its study and a decision under ADR-0001
