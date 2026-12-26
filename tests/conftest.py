@@ -77,6 +77,12 @@ def composite_evolution_reference():
     return system, request, exact_states(system, request)
 
 
+@pytest.fixture(scope="session")
+def gpu_names():
+    query = ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"]
+    return subprocess.run(query, capture_output=True, text=True, check=True).stdout.splitlines()
+
+
 def gpu_availability() -> tuple[bool, str]:
     try:
         result = subprocess.run(

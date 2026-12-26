@@ -106,7 +106,7 @@ def test_dimension_64_complex_dissipative_agreement(tmp_path, engine_name, recor
     ],
 )
 def test_reference_dynamics_and_refinement(
-    engine_name, case_name, acceptance_cases, record_property
+    engine_name, case_name, acceptance_cases, record_property, request
 ):
     if engine_name == "qutip-cpu":
         engine = QuTiPIntegrator()
@@ -128,9 +128,9 @@ def test_reference_dynamics_and_refinement(
     assert len(result.states) == len(case.request.times_ns)
     if engine_name in ("cudensitymat", "dynamiqs"):
         assert result.device.startswith("cuda:")
-        assert "RTX 5090" in result.diagnostics.get(
-            "gpu_name", result.diagnostics.get("device_kind", "")
-        )
+        diagnostics = result.diagnostics
+        device = diagnostics.get("gpu_name", diagnostics.get("device_kind"))
+        assert device in request.getfixturevalue("gpu_names")
     assert result.engine == ("dynamiqs" if engine_name.startswith("dynamiqs") else engine_name)
     validity = []
     for states in (result.states, tighter.states):

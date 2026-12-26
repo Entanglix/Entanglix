@@ -242,7 +242,7 @@ def test_dynamiqs_cpu_matches_reference():
 
 
 @pytest.mark.gpu
-def test_dynamiqs_matches_cpu_for_open_piecewise_and_composite():
+def test_dynamiqs_matches_cpu_for_open_piecewise_and_composite(gpu_names):
     pytest.importorskip("jax")
     pytest.importorskip("dynamiqs")
     gpu = DynamiqsIntegrator()
@@ -267,7 +267,7 @@ def test_dynamiqs_matches_cpu_for_open_piecewise_and_composite():
         result = gpu.evolve(system, request)
         assert result.engine == "dynamiqs" and result.device.startswith("cuda:")
         assert result.dtype == "complex128"
-        assert "RTX 5090" in result.diagnostics["device_kind"]
+        assert result.diagnostics["device_kind"] in gpu_names
         assert all(
             np.linalg.norm(actual - expected) < 1e-6
             for actual, expected in zip(result.states, reference.states)

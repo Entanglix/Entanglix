@@ -1,6 +1,7 @@
 """How to build operators for cuDensityMat and run a solve with them, on the GPU only.
 
-Run with .venv-runner/bin/python tests/probes/cudensitymat_usage.py --output FILE, on an
+It measures the adapter as it was at commit bb546ff, whose environment and code it needs. There,
+run .venv-runner/bin/python tests/probes/cudensitymat_usage.py --output FILE, on an
 otherwise idle GPU. It compares ways of using cuDensityMat with each other, never with a CPU
 engine, and changes no installed package.
 

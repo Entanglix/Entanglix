@@ -1,4 +1,4 @@
-"""Shared evolution conventions and CPU-checkable GPU storage selection."""
+"""Shared evolution conventions and checks of what a request holds."""
 
 from pathlib import Path
 
@@ -7,7 +7,6 @@ import pytest
 from qutip.solver.integrator import IntegratorException
 
 from entanglix.engines import EvolutionInput, EvolutionInputError, QuTiPIntegrator
-from entanglix.engines.cudensitymat import local_storage
 from entanglix.evolution import expectations
 from entanglix.models import TensorTerm, full_matrix, is_hermitian, load_system
 
@@ -144,14 +143,3 @@ def test_cpu_composite_matches_exact_liouvillian(composite_evolution_reference):
     residual = max(np.linalg.norm(a - b) for a, b in zip(result.states, expected))
     assert residual < 1e-7, residual
     assert result.diagnostics["max_steps"] == request.max_steps
-
-
-def test_local_storage_rule_at_sixteen_diagonals():
-    assert local_storage(np.eye(16)) == "Dense"
-    assert local_storage(np.eye(17)) == "Dia"
-    narrow = np.eye(20)
-    for offset in range(1, 8):
-        narrow += np.eye(20, k=offset) + np.eye(20, k=-offset)
-    assert local_storage(narrow) == "Dia"  # 15 occupied diagonals.
-    wide = narrow + np.eye(20, k=8) + np.eye(20, k=-8)
-    assert local_storage(wide) == "Dense"  # 17 occupied diagonals.

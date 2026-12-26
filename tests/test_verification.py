@@ -19,11 +19,11 @@ from entanglix.corrector.checks import output_checks
 from entanglix.corrector.dynamics import check_listing, refined_segments
 from entanglix.corrector.reference import embed_state, prepare_refinement
 from entanglix.corrector.verification import check_run, integrity
-from entanglix.engines import QuTiPIntegrator
 from entanglix.models import TensorTerm, full_matrix, load_system
+from entanglix.protocols._plan_job import compute, point_values
 from entanglix.protocols.plans import load_plan
 from entanglix.protocols.simulate import simulate
-from entanglix.quantities import metrics_of, reported_values
+from entanglix.quantities import metrics_of
 from entanglix.runner import _digest, _load_record, publish_toml, read_run
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -125,13 +125,21 @@ def test_reference_refines_every_subsystem_and_keeps_tensor_order(tmp_path):
     assert reference.definition.evolution.rtol <= 1e-11
 
 
-def test_no_full_observable_is_formed_from_the_plan_to_the_integrity_check(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "engine", ["qutip-cpu", pytest.param("cudensitymat", marks=pytest.mark.gpu)]
+)
+def test_no_full_matrix_is_formed_from_the_plan_to_the_integrity_check(
+    tmp_path, monkeypatch, engine
+):
+    """On cuDensityMat; QuTiP forms the operators of the solve, but no observable."""
     for name in ("system.toml", "qubit.toml"):
         shutil.copyfile(ROOT / "examples/qubit-resonator" / name, tmp_path / name)
     np.savez(tmp_path / "state.npz", initial=np.eye(30)[6])
     plan = {
         "format_version": "0.2.0",
         "kind": "lindblad",
+        "engine": engine,
+        "device": "cpu" if engine == "qutip-cpu" else "cuda",
         "evolution": {
             "array_file": "state.npz",
             "initial_state": "initial",
@@ -152,14 +160,14 @@ def test_no_full_observable_is_formed_from_the_plan_to_the_integrity_check(tmp_p
     with monkeypatch.context() as patched:
         patched.setattr(models, "full_matrix", partial)
         loaded = load_plan(tmp_path / "system.toml", tmp_path / "plan.toml")
-    trace = QuTiPIntegrator().evolve(loaded.system, loaded.request)
-    arrays = {
-        "times_ns": trace.times_ns,
-        "states": np.asarray(trace.states),
-        **{f"observable.{name}": value for name, value in trace.expectations.items()},
-    }
+    if engine == "qutip-cpu":
+        arrays, _ = compute(loaded)
     monkeypatch.setattr(models, "full_matrix", partial)
-    reported = reported_values(loaded.request.observables, arrays)
+    if engine == "cudensitymat":
+        qcu = pytest.importorskip("qutip_cuquantum")
+        monkeypatch.delattr(qcu.CuOperator, "to_array")
+        arrays, _ = compute(loaded)
+    reported = point_values(loaded, arrays)
     assert reported["observable.coherence"].dtype.kind == "c"
     assert reported["observable.excited"] == pytest.approx(1, abs=0.1)
     report = integrity(loaded, arrays, {"metrics": metrics_of(reported)}, load_policy())
