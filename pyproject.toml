@@ -9,7 +9,7 @@ dependencies = [
     "matplotlib>=3.10,<4",
     "numpy>=2.3,<3",
     "pydantic>=2.12,<3",
-    "qutip>=5.2,<6",
+    "qutip>=5.4,<6",
     "scipy>=1.15,<2",
     "scqubits @ git+https://github.com/scqubits/scqubits@nvidia-test",
     "sympy>=1.14,<2",
@@ -19,7 +19,9 @@ dependencies = [
 [project.optional-dependencies]
 differentiable = ["dynamiqs==0.3.7", "jax==0.12.2"]
 differentiable-cuda = ["dynamiqs==0.3.7", "jax[cuda13]==0.12.2; sys_platform == 'linux'"]
-cuquantum = ["qutip-cuquantum[cuda13]==0.3.1; sys_platform == 'linux'"]
+cuquantum = [
+    "qutip-cuquantum[cuda13] @ git+https://github.com/Jecinoris/qutip-cuquantum@3f4351f185b8e18ee0b647235188b225068bd4e3 ; sys_platform == 'linux'",
+]
 mcp = ["mcp>=2.3,<3"]
 
 [project.scripts]

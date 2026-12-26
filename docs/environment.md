@@ -12,7 +12,7 @@ Initial compatibility was demonstrated on 2026-09-29 with Python 3.13.12 and bot
 | NVIDIA driver | 595.112.07 |
 | Loaded CUDA runtime / driver API | 13.5 / 13.2 |
 | Python | 3.13.12 |
-| QuTiP / qutip-cuquantum | 5.3.1 / 0.3.1 |
+| QuTiP / qutip-cuquantum | 5.4.0 / 0.3.0.dev6+3f4351f |
 | cuquantum-python-cu13 / cudensitymat-cu13 | 26.12.0 / 0.8.0 |
 | cupy-cuda13x | 14.3.0 |
 | dynamiqs | 0.3.7 |
