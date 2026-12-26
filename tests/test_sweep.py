@@ -608,17 +608,25 @@ def test_a_point_the_selected_engine_cannot_run_refuses_the_sweep(tmp_path, monk
         compile_sweep(path, target, [], ROOT)
 
 
+def four_points(root, **fields):
+    """A compiled sweep of four points, with ``fields`` in its base spec, and its tasks."""
+    path, grid = sweep_files(root, axes=1)
+    grid["axes"][0]["values"] = [0.2, 0.25, 0.3, 0.35]
+    path.write_text(tomli_w.dumps(grid))
+    base = root / grid["base"]
+    base.write_text(tomli_w.dumps(_load_record(base) | fields))
+    target = root / "compiled"
+    target.mkdir()
+    compile_sweep(path, target, [], ROOT)
+    loaded = load_sweep(target)
+    return loaded, [(root / "run", "all", None, entry, {}) for entry in loaded.manifest["points"]]
+
+
 def test_a_sweep_keeps_its_engine_until_a_point_fails(tmp_path, monkeypatch):
     from entanglix.engines import QuTiPIntegrator
     from entanglix.protocols import _sweep_job
 
-    path, grid = sweep_files(tmp_path, axes=1)
-    grid["axes"][0]["values"] = [0.2, 0.25, 0.3, 0.35]
-    path.write_text(tomli_w.dumps(grid))
-    target = tmp_path / "compiled"
-    target.mkdir()
-    compile_sweep(path, target, [], ROOT)
-    loaded, engines, used = load_sweep(target), [], []
+    (loaded, tasks), engines, used = four_points(tmp_path), [], []
 
     class Engine(QuTiPIntegrator):
         def __init__(self):
@@ -632,10 +640,33 @@ def test_a_sweep_keeps_its_engine_until_a_point_fails(tmp_path, monkeypatch):
 
     monkeypatch.setattr(_sweep_job, "create_engine", lambda definition: Engine())
     monkeypatch.setattr(_sweep_job, "check_frozen", lambda *args: None)
-    tasks = [(tmp_path / "run", "all", None, entry, {}) for entry in loaded.manifest["points"]]
     errors = [error for *_, error, _ in _sweep_job.computed(loaded, tasks)]
     assert used == [0, 0, 1, 1]
     assert [bool(error) for error in errors] == [False, True, False, False]
+
+
+def test_every_point_makes_and_checks_a_plugin_engine(tmp_path, monkeypatch):
+    from entanglix.engines import QuTiPIntegrator, selection
+    from entanglix.protocols import _sweep_job
+
+    installed, used = {"record_sha256": "launched"}, []
+
+    class Engine(QuTiPIntegrator):
+        def evolve(self, system, request):
+            used.append(self)
+            if len(used) == 3:
+                installed["record_sha256"] = "changed"
+            return super().evolve(system, request)
+
+    monkeypatch.setattr(selection, "load_engine", lambda name: (Engine(), dict(installed)))
+    monkeypatch.setattr(_sweep_job, "check_frozen", lambda *args: None)
+    monkeypatch.setenv("ENTANGLIX_RUN_DIR", str(tmp_path / "run"))
+    loaded, tasks = four_points(tmp_path, engine="fixture")
+    (tmp_path / "run").mkdir()
+    publish_toml(tmp_path / "run/run.toml", {"launch": {"selection": dict(installed)}})
+    with pytest.raises(selection.EngineSelectionError, match="changed after launch"):
+        list(_sweep_job.computed(loaded, tasks))
+    assert len(used) == len(set(map(id, used))) == 3
 
 
 def test_a_sweep_fails_only_when_every_point_does(tmp_path, runner_repository):

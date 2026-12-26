@@ -76,18 +76,18 @@ def _hamiltonian(prepared, normalized, dimensions):
 def _solving_on(workspace):
     """The QuTiP settings of a solve, for its duration.
 
-    `CuQuantumBackend` would also switch the default data type, which this adapter does not need:
-    QuTiP then rebuilds all its dispatch tables, twice for every solve.
+    `CuQuantumBackend` and `CoreOptions` can also switch the default data type, which this adapter
+    does not need: QuTiP then rebuilds all its dispatch tables, twice for every solve.
     """
     import qutip as qt
 
-    previous = qt.settings.cuDensity["ctx"]
-    qt.settings.cuDensity["ctx"] = workspace
+    core, gpu = qt.settings.core, qt.settings.cuDensity
+    previous = core["auto_real_casting"], gpu["ctx"]
+    core["auto_real_casting"], gpu["ctx"] = False, workspace
     try:
-        with qt.CoreOptions(auto_real_casting=False):
-            yield
+        yield
     finally:
-        qt.settings.cuDensity["ctx"] = previous
+        core["auto_real_casting"], gpu["ctx"] = previous
 
 
 class CuQuantumIntegrator:

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from entanglix.engines.selection import EngineSelectionError
+from entanglix.engines.selection import BUILT_IN, EngineSelectionError
 from entanglix.models import choose_solver
 from entanglix.protocols import handed_over
 from entanglix.protocols._plan_job import compute, create_engine, point_values
@@ -61,7 +61,7 @@ def draw_metric(axes, grid_axes, values, name):
 def compute_point(points, kept, run, store, solver, entry, frozen):
     """Compute and publish one point; returns its index, values, what it lacks, and files.
 
-    ``kept`` holds the engine that a process uses for all its points.
+    ``kept`` holds the built-in engine that a process uses for all its points.
     """
     index = entry["index"]
     target = run / "artifacts/points" / f"{index:06d}"
@@ -70,7 +70,8 @@ def compute_point(points, kept, run, store, solver, entry, frozen):
     unavailable = []
     try:
         point = points[index]
-        if point.request is not None and not kept:
+        # A plugin's engine may hold on to its first model, so every point gets a new one.
+        if point.request is not None and point.definition.engine in BUILT_IN and not kept:
             kept["engine"] = create_engine(point.definition)
         arrays, details = compute(point, store, solver, **kept)
         values = point_values(point, arrays)

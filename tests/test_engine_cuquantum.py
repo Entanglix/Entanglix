@@ -118,6 +118,8 @@ def test_one_engine_solves_different_points_as_new_engines_do(tmp_path, monkeypa
         point(),
     ]
     expected = [CuQuantumIntegrator().evolve(*item) for item in points]
+    # A user's own QuTiP options hold during a solve, too.
+    monkeypatch.setitem(qt.settings.core.options, "default_dtype", "csr")
     made, new = [], cudm.WorkStream
     monkeypatch.setattr(
         cudm, "WorkStream", lambda **options: (made.append(options), new(**options))[1]
