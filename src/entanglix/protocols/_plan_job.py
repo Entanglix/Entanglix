@@ -23,10 +23,34 @@ from entanglix.quantities import (
 from entanglix.runner import _digest, _load_record, publish_toml
 
 
-def compute(loaded, store=None, solver=None):
+def create_engine(definition):
+    """The engine that a dynamics computation was launched with."""
+    if definition.engine == "cudensitymat":
+        from entanglix.engines.cudensitymat import CuQuantumIntegrator
+
+        return CuQuantumIntegrator()
+    if definition.engine == "dynamiqs":
+        from entanglix.engines.dynamiqs_jax import DynamiqsIntegrator
+
+        return DynamiqsIntegrator(device_kind="gpu" if definition.device == "cuda" else "cpu")
+    if definition.engine == "qutip-cpu":
+        from entanglix.engines import QuTiPIntegrator
+
+        return QuTiPIntegrator()
+    from entanglix.engines.selection import EngineSelectionError, load_engine
+
+    integrator, identity = load_engine(definition.engine)
+    launch = _load_record(Path(os.environ["ENTANGLIX_RUN_DIR"]) / "run.toml")["launch"]
+    if identity["record_sha256"] != launch["selection"].get("record_sha256"):
+        raise EngineSelectionError("engine installation changed after launch validation")
+    return integrator
+
+
+def compute(loaded, store=None, solver=None, engine=None):
     """One computation's arrays to keep, as ``store`` names them, and how it was done.
 
-    ``solver`` is the one a sweep chose for the spectra of all its points.
+    ``solver`` is the one a sweep chose for the spectra of all its points, and ``engine`` the one
+    it keeps for their dynamics.
     """
     definition, system = loaded.definition, loaded.system
     if loaded.definition.kind == "spectrum":
@@ -50,31 +74,11 @@ def compute(loaded, store=None, solver=None):
                     np.add.outer, system.bare_energies_ghz
                 )
     else:
-        if loaded.definition.engine == "cudensitymat":
-            from entanglix.engines.cudensitymat import CuQuantumIntegrator
-
-            integrator = CuQuantumIntegrator()
-        elif loaded.definition.engine == "dynamiqs":
-            from entanglix.engines.dynamiqs_jax import DynamiqsIntegrator
-
-            integrator = DynamiqsIntegrator(
-                device_kind="gpu" if loaded.definition.device == "cuda" else "cpu"
-            )
-        elif loaded.definition.engine == "qutip-cpu":
-            from entanglix.engines import QuTiPIntegrator
-
-            integrator = QuTiPIntegrator()
-        else:
-            from entanglix.engines.selection import EngineSelectionError, load_engine
-
-            integrator, identity = load_engine(loaded.definition.engine)
-            launch = _load_record(Path(os.environ["ENTANGLIX_RUN_DIR"]) / "run.toml")["launch"]
-            if identity["record_sha256"] != launch["selection"].get("record_sha256"):
-                raise EngineSelectionError("engine installation changed after launch validation")
         # A quantity receives the whole trajectory, so it stays in memory until then.
         python = any(isinstance(item, PythonQuantity) for item in definition.quantities.values())
         final_only = store == "final" and not python
-        result = integrator.evolve(system, replace(loaded.request, final_only=final_only))
+        engine = engine or create_engine(definition)
+        result = engine.evolve(system, replace(loaded.request, final_only=final_only))
         states = np.asarray(result.states)
         arrays = {"times_ns": result.times_ns}
         if store == "final":

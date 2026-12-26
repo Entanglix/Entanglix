@@ -81,6 +81,70 @@ def test_cudensitymat_applies_step_limit():
         CuQuantumIntegrator().evolve(system, request)
 
 
+def test_one_engine_solves_different_points_as_new_engines_do(tmp_path, monkeypatch):
+    pytest.importorskip("cupy")
+    pytest.importorskip("qutip_cuquantum")
+    import cuquantum.densitymat as cudm
+    import qutip as qt
+
+    text = (ROOT / "readout/system.toml").read_text()
+
+    def point(old="", new="", amplitude=0.04, kets=False):
+        assert old in text
+        source = tmp_path / "system.toml"
+        source.write_text(text.replace(old, new) if old else text)
+        system = load_system(source)
+        return system, EvolutionInput(
+            np.eye(30)[0],
+            np.linspace(0, 0.5, 6),
+            {"photons": system.operator_terms["r.number"]},
+            {"readout": amplitude},
+            carriers={"readout": Carrier(6.9, 0.3)},
+            kets=kets,
+        )
+
+    lossless = ("rate = { value = 0.03", "rate = { value = 0.0")
+    two_level = load_system(ROOT / "two-level/system.toml")
+    points = [
+        point(),
+        point(amplitude=0.0),
+        point("value = 13.5", "value = 14.5"),
+        point("ng = 0.0", "ng = 0.1"),
+        point("value = 0.075", "value = 0.0"),
+        point("rate = { value = 0.03", "rate = { value = 0.1"),
+        point(*lossless),
+        point(*lossless, kets=True),
+        (two_level, EvolutionInput(np.array([0, 1]), np.linspace(0, 1, 3))),
+        point(),
+    ]
+    expected = [CuQuantumIntegrator().evolve(*item) for item in points]
+    made, new = [], cudm.WorkStream
+    monkeypatch.setattr(
+        cudm, "WorkStream", lambda **options: (made.append(options), new(**options))[1]
+    )
+
+    def switched(value):
+        raise AssertionError("a solve switched QuTiP's default data type")
+
+    monkeypatch.setitem(qt.CoreOptions._properties, "default_dtype", switched)
+
+    def settings():
+        return dict(qt.settings.core.options), qt.settings.cuDensity["ctx"]
+
+    before, engine = settings(), CuQuantumIntegrator()
+    for item, separate in zip(points, expected, strict=True):
+        together = engine.evolve(*item)
+        np.testing.assert_allclose(together.states, separate.states, rtol=0, atol=1e-12)
+        for name, values in separate.expectations.items():
+            np.testing.assert_allclose(together.expectations[name], values, rtol=0, atol=1e-12)
+        assert settings() == before
+    # Each solver also has a workspace of its own, which qutip-cuquantum makes.
+    assert len(made) == 1
+    with pytest.raises(IntegratorException, match="nsteps"):
+        engine.evolve(points[0][0], replace(points[0][1], max_steps=1))
+    assert settings() == before
+
+
 @pytest.mark.parametrize("kind", ["circuit", "dense", "banded"])
 def test_cudensitymat_matches_cpu_at_more_levels(tmp_path, kind):
     pytest.importorskip("cupy")

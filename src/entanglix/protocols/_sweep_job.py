@@ -14,7 +14,7 @@ import numpy as np
 from entanglix.engines.selection import EngineSelectionError
 from entanglix.models import choose_solver
 from entanglix.protocols import handed_over
-from entanglix.protocols._plan_job import compute, point_values
+from entanglix.protocols._plan_job import compute, create_engine, point_values
 from entanglix.protocols.sweep import load_sweep
 from entanglix.quantities import (
     archived_only,
@@ -58,8 +58,11 @@ def draw_metric(axes, grid_axes, values, name):
         axes.set(xlabel="Point index (last axis varies fastest)", ylabel=name)
 
 
-def compute_point(points, run, store, solver, entry, frozen):
-    """Compute and publish one point; returns its index, values, what it lacks, and files."""
+def compute_point(points, kept, run, store, solver, entry, frozen):
+    """Compute and publish one point; returns its index, values, what it lacks, and files.
+
+    ``kept`` holds the engine that a process uses for all its points.
+    """
     index = entry["index"]
     target = run / "artifacts/points" / f"{index:06d}"
     target.mkdir(parents=True)
@@ -67,7 +70,9 @@ def compute_point(points, run, store, solver, entry, frozen):
     unavailable = []
     try:
         point = points[index]
-        arrays, details = compute(point, store, solver)
+        if point.request is not None and not kept:
+            kept["engine"] = create_engine(point.definition)
+        arrays, details = compute(point, store, solver, **kept)
         values = point_values(point, arrays)
         unavailable = details["unavailable"]
     except EngineSelectionError:
@@ -75,6 +80,8 @@ def compute_point(points, run, store, solver, entry, frozen):
     except Exception as exc:
         traceback.print_exc()
         error = failure_message(exc) or type(exc).__name__
+        # A failed solve can leave an engine unusable, so the next point gets a new one.
+        kept.clear()
     # A failure is the point's own only on its frozen inputs; a changed one ends the sweep.
     check_frozen(run, frozen)
     if error is not None:
@@ -120,9 +127,9 @@ def compute_point(points, run, store, solver, entry, frozen):
 
 def start_worker(points):
     """Prepare a worker with its own copy of the points' loader; it ends with the job."""
-    global worker_points
+    global worker_state
     threading.Thread(target=end_with_job, daemon=True).start()
-    worker_points = points
+    worker_state = points, {}
 
 
 def end_with_job():
@@ -132,14 +139,15 @@ def end_with_job():
 
 
 def work(*task):
-    return compute_point(worker_points, *task)
+    return compute_point(*worker_state, *task)
 
 
 def computed(loaded, tasks):
     """Each point's outcome as it finishes, from this process or from the workers."""
     if loaded.workers == 1:
+        kept = {}
         for task in tasks:
-            yield compute_point(loaded.points, *task)
+            yield compute_point(loaded.points, kept, *task)
         return
     # Workers share the cores, so each one's numerical libraries use a single thread.
     os.environ.update(dict.fromkeys(THREAD_VARIABLES, "1"))

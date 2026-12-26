@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from contextlib import contextmanager
 from dataclasses import replace
 
 import numpy as np
@@ -71,9 +72,30 @@ def _hamiltonian(prepared, normalized, dimensions):
     return qt.QobjEvo([_operator(base, dimensions, 2 * np.pi), *timed], compress=False)
 
 
+@contextmanager
+def _solving_on(workspace):
+    """The QuTiP settings of a solve, for its duration.
+
+    `CuQuantumBackend` would also switch the default data type, which this adapter does not need:
+    QuTiP then rebuilds all its dispatch tables, twice for every solve.
+    """
+    import qutip as qt
+
+    previous = qt.settings.cuDensity["ctx"]
+    qt.settings.cuDensity["ctx"] = workspace
+    try:
+        with qt.CoreOptions(auto_real_casting=False):
+            yield
+    finally:
+        qt.settings.cuDensity["ctx"] = previous
+
+
 class CuQuantumIntegrator:
+    """An engine whose solves share one GPU workspace; each builds and records its own solver."""
+
     def __init__(self, device_id: int = 0) -> None:
         self.device_id = device_id
+        self._workspace = None
 
     def capabilities(self) -> EngineCapabilities:
         return EngineCapabilities("cudensitymat", "cuda", True, False, kets=True)
@@ -91,7 +113,8 @@ class CuQuantumIntegrator:
 
         times, dimensions = normalized.times_ns, system.dimensions
         device = cp.cuda.Device(self.device_id)
-        with device, qcu.CuQuantumBackend(WorkStream(device_id=self.device_id)):
+        self._workspace = self._workspace or WorkStream(device_id=self.device_id)
+        with device, _solving_on(self._workspace):
             properties = cp.cuda.runtime.getDeviceProperties(self.device_id)
             observables = {
                 name: [

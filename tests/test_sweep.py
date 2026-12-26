@@ -560,7 +560,7 @@ def test_an_engine_changed_during_the_run_fails_the_sweep(tmp_path, runner_repos
         tmp_path,
         runner_repository,
         (1,),
-        place="arrays, details = compute(point, store, solver)",
+        place="arrays, details = compute(",
         fault='raise EngineSelectionError("engine installation changed")',
     )
     launched = sweep(path, runs_root=tmp_path / "runs", repository=runner_repository)
@@ -570,9 +570,7 @@ def test_an_engine_changed_during_the_run_fails_the_sweep(tmp_path, runner_repos
 
 
 def test_failed_evidence_points_leave_a_bounded_check_inapplicable(tmp_path, runner_repository):
-    path, _ = failing_sweep(
-        tmp_path, runner_repository, (0, 2), place="arrays, details = compute(point, store, solver)"
-    )
+    path, _ = failing_sweep(tmp_path, runner_repository, (0, 2), place="arrays, details = compute(")
     launched = sweep(path, runs_root=tmp_path / "runs", repository=runner_repository)
     run = Path(launched["path"])
     assert launched["status"] == "completed" and launched["failed_count"] == 2
@@ -608,6 +606,36 @@ def test_a_point_the_selected_engine_cannot_run_refuses_the_sweep(tmp_path, monk
         return
     with pytest.raises(ValueError, match="point 1: engine closed does not support open-system"):
         compile_sweep(path, target, [], ROOT)
+
+
+def test_a_sweep_keeps_its_engine_until_a_point_fails(tmp_path, monkeypatch):
+    from entanglix.engines import QuTiPIntegrator
+    from entanglix.protocols import _sweep_job
+
+    path, grid = sweep_files(tmp_path, axes=1)
+    grid["axes"][0]["values"] = [0.2, 0.25, 0.3, 0.35]
+    path.write_text(tomli_w.dumps(grid))
+    target = tmp_path / "compiled"
+    target.mkdir()
+    compile_sweep(path, target, [], ROOT)
+    loaded, engines, used = load_sweep(target), [], []
+
+    class Engine(QuTiPIntegrator):
+        def __init__(self):
+            engines.append(self)
+
+        def evolve(self, system, request):
+            used.append(engines.index(self))
+            if len(used) == 2:
+                raise RuntimeError("injected")
+            return super().evolve(system, request)
+
+    monkeypatch.setattr(_sweep_job, "create_engine", lambda definition: Engine())
+    monkeypatch.setattr(_sweep_job, "check_frozen", lambda *args: None)
+    tasks = [(tmp_path / "run", "all", None, entry, {}) for entry in loaded.manifest["points"]]
+    errors = [error for *_, error, _ in _sweep_job.computed(loaded, tasks)]
+    assert used == [0, 0, 1, 1]
+    assert [bool(error) for error in errors] == [False, True, False, False]
 
 
 def test_a_sweep_fails_only_when_every_point_does(tmp_path, runner_repository):
