@@ -35,20 +35,26 @@ def test_lc_component_conversion_matches_resonance_formula():
 
 def test_harmonic_cutoff_keeps_retained_levels_below_spurious_state(tmp_path):
     expected_ghz = 1 / (2 * pi * np.sqrt(80e-15 * 12e-9)) / 1e9
-    with pytest.raises(SpecError, match="theta1 = 30 gives at most 15 usable levels"):
-        load_system(_variant(tmp_path, "lc-circuit", "retained_levels = 6", "retained_levels = 16"))
-    # At N = 2 × retained_levels, the spurious index N/2 is just outside the spectrum.
-    boundary = load_system(
-        _variant(
-            tmp_path,
-            "lc-circuit",
-            "theta1 = 30 }\nretained_levels = 6",
-            "theta1 = 32 }\nretained_levels = 16",
+    reason = "theta1 = 30 gives at most 14 usable levels; set theta1 to at least 31"
+    with pytest.raises(SpecError, match=reason):
+        load_system(_variant(tmp_path, "lc-circuit", "retained_levels = 6", "retained_levels = 15"))
+    # The spurious state would leave the energies right and the top level's operators wrong.
+    ladder = np.sqrt(np.arange(1, 14))
+    for cutoff in (30, 29):
+        boundary = load_system(
+            _variant(
+                tmp_path,
+                "lc-circuit",
+                "theta1 = 30 }\nretained_levels = 6",
+                f"theta1 = {cutoff} }}\nretained_levels = 14",
+            )
         )
-    )
-    np.testing.assert_allclose(
-        np.diff(np.diag(boundary.hamiltonian_ghz.full()).real), expected_ghz, rtol=1e-10
-    )
+        np.testing.assert_allclose(
+            np.diff(np.diag(boundary.hamiltonian_ghz.full()).real), expected_ghz, rtol=1e-10
+        )
+        for name in ("phase", "charge"):
+            steps = np.abs(np.diag(boundary.operators[name].full(), 1))
+            np.testing.assert_allclose(steps / steps[0], ladder, rtol=1e-10)
 
 
 def test_rounding_leaves_no_entries_where_symmetry_has_none(tmp_path):
@@ -638,7 +644,7 @@ def test_coupled_fluxonium_netlist_matches_the_composite_workaround(tmp_path):
     np.testing.assert_allclose(transitions, expected_transitions, rtol=0, atol=1e-10)
     np.testing.assert_allclose(products, expected_products, rtol=0, atol=1e-10)
     assert np.all(np.abs(products) > 0.1)
-    with pytest.raises(SpecError, match="theta2 = 10 gives at most 5 usable levels to group"):
+    with pytest.raises(SpecError, match="theta2 = 10 gives at most 4 usable levels"):
         load_system(
             _two_node_circuit(
                 tmp_path / "system.toml",
@@ -745,17 +751,17 @@ def test_a_junction_reaches_each_coordinate_of_a_harmonic_group(tmp_path):
         found, _ = _lowest(load_system(tmp_path / "system.toml"), 4)
         return found[1:] - found[0]
 
-    together = energies([[1], [2, 3]], [10, 20], 40)
-    apart = energies([[1], [2], [3]], [10, 8, 8], 40)
+    together = energies([[1], [2, 3]], [10, 20], 41)
+    apart = energies([[1], [2], [3]], [10, 8, 8], 41)
     np.testing.assert_allclose(together, apart, rtol=0, atol=5e-3)
 
 
 def test_each_extended_coordinate_bounds_its_group_levels():
     coordinates = {"theta1": "extended", "theta2": "extended", "theta3": "periodic"}
     cutoffs = {"theta1": 30, "theta2": 20, "theta3": 5}
-    assert hierarchy_problem(coordinates, cutoffs, [[1, 2], [3]], [10, 5]) == ""
-    assert "theta2 = 20 gives at most 10 usable levels to group [1, 2]" in hierarchy_problem(
-        coordinates, cutoffs, [[1, 2], [3]], [11, 5]
+    assert hierarchy_problem(coordinates, cutoffs, [[1, 2], [3]], [9, 5]) == ""
+    assert "theta2 = 20 gives at most 9 usable levels" in hierarchy_problem(
+        coordinates, cutoffs, [[1, 2], [3]], [10, 5]
     )
 
 

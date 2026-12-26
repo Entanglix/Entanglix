@@ -39,7 +39,7 @@ def load_policy(expected_version: str | None = None) -> Policy:
 
 def validate_refinement(plan, document: dict, root: Path, policy: Policy, system) -> None:
     """Check a declaration against the source document and its constructed ``system``."""
-    from entanglix.models import hierarchy_problem
+    from entanglix.models import cutoff_problem, hierarchy_problem
 
     model = document["model"]
     if model["kind"] == "composite":
@@ -73,6 +73,12 @@ def validate_refinement(plan, document: dict, root: Path, policy: Policy, system
         truncation = leaf.get("truncation", {})
         groups = truncation.get("hierarchy")
         steps = step.hierarchy_levels_steps
+        provenance = system.provenance
+        if model["kind"] == "composite":
+            provenance = provenance["subsystems"][name]
+        # A constructor has no quantized coordinates.
+        coordinates = provenance.get("coordinates", {})
+        refined = {key: truncation["cutoffs"][key] + step.cutoff_steps[key] for key in coordinates}
         if groups is None:
             if steps:
                 raise ValueError(
@@ -80,6 +86,9 @@ def validate_refinement(plan, document: dict, root: Path, policy: Policy, system
                 )
             if (step.retained_levels_step or 0) < minimum["min_retained_levels_step"]:
                 raise ValueError(f"refinement.{name}: retained-level step below policy minimum")
+            levels = truncation.get("retained_levels", 0) + step.retained_levels_step
+            if problem := cutoff_problem(coordinates, refined, levels):
+                raise ValueError(f"refinement.{name}: after refinement, {problem}")
             continue
         if step.retained_levels_step is not None:
             raise ValueError(
@@ -91,12 +100,9 @@ def validate_refinement(plan, document: dict, root: Path, policy: Policy, system
                 f"refinement.{name}: hierarchy_levels_steps must give one step per group "
                 "and meet the retained-level policy minimum"
             )
-        provenance = system.provenance
-        if model["kind"] == "composite":
-            provenance = provenance["subsystems"][name]
         problem = hierarchy_problem(
-            provenance["coordinates"],
-            {key: value + step.cutoff_steps[key] for key, value in truncation["cutoffs"].items()},
+            coordinates,
+            refined,
             groups,
             [value + added for value, added in zip(truncation["hierarchy_levels"], steps)],
         )

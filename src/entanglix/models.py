@@ -447,6 +447,20 @@ def _inductive_energy(branch: Branch, parameters: dict[str, Parameter]) -> float
     return (h / (2 * e * 2 * math.pi)) ** 2 / (inductance_nh * 1e-9 * h * 1e9)
 
 
+def cutoff_problem(coordinates: dict[str, str], cutoffs: dict[str, int], levels: int) -> str:
+    """Why these coordinates' harmonic cutoffs cannot give so many levels, or an empty string."""
+    # scqubits' truncated harmonic construction of N states adds a spurious one. In a bare
+    # oscillator it lies halfway up, on level N/2 - 1 for an even N and above that for an odd one.
+    for name, kind in coordinates.items():
+        usable = (cutoffs[name] - 1) // 2
+        if kind == "extended" and levels > usable:
+            return (
+                f"truncation: harmonic cutoff {name} = {cutoffs[name]} gives at most {usable} "
+                f"usable levels; set {name} to at least {2 * levels + 1}"
+            )
+    return ""
+
+
 def hierarchy_problem(
     coordinates: dict[str, str],
     cutoffs: dict[str, int],
@@ -454,17 +468,10 @@ def hierarchy_problem(
     levels: list[int],
 ) -> str:
     """Why these hierarchy levels cannot be kept, or an empty string."""
-    # scqubits' truncated harmonic construction adds a spurious state at index N/2, which lies
-    # above at least N/2 states of any group holding that coordinate.
     for group, count in zip(groups, levels, strict=True):
-        for index in group:
-            cutoff = cutoffs[f"theta{index}"]
-            if coordinates[f"theta{index}"] == "extended" and count > cutoff // 2:
-                return (
-                    f"truncation: harmonic cutoff theta{index} = {cutoff} gives at most "
-                    f"{cutoff // 2} usable levels to group {group}; set theta{index} to at "
-                    f"least {2 * count}"
-                )
+        held = {name: coordinates[name] for name in map("theta{}".format, group)}
+        if problem := cutoff_problem(held, cutoffs, count):
+            return problem
     # scqubits' sparse eigensolver returns at most two fewer states than its basis holds.
     sizes = [
         math.prod(
@@ -849,20 +856,14 @@ class _Circuit:
                 setattr(circuit, f"cutoff_n_{index}", cutoff)
             else:
                 setattr(circuit, f"cutoff_ext_{index}", cutoff)
-        # scqubits' truncated harmonic construction adds a spurious state at index N/2; under a
-        # hierarchy the groups keep it out instead.
-        for index in categories["extended"] if groups is None else ():
-            cutoff = truncation.cutoffs[f"theta{index}"]
-            if truncation.retained_levels > cutoff // 2:
-                raise SpecError(
-                    f"truncation: harmonic cutoff theta{index} = {cutoff} gives at most "
-                    f"{cutoff // 2} usable levels; set theta{index} to at least "
-                    f"{2 * truncation.retained_levels}"
-                )
         if groups is not None:
             if problem := hierarchy_problem(coordinates, truncation.cutoffs, groups, levels):
                 raise SpecError(problem)
         else:
+            if problem := cutoff_problem(
+                coordinates, truncation.cutoffs, truncation.retained_levels
+            ):
+                raise SpecError(problem)
             basis_size = math.prod(
                 2 * truncation.cutoffs[f"theta{index}"] + 1
                 if index in categories["periodic"]

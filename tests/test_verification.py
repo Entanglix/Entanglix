@@ -502,6 +502,21 @@ def test_spectral_refinement_steps_each_hierarchy_group(tmp_path):
     )
 
 
+def test_refinement_keeps_a_single_coordinate_within_its_cutoff(tmp_path):
+    from entanglix.corrector.dynamics import refinement_reason
+
+    policy = load_policy()
+    text = (ROOT / "examples/lc-circuit/system.toml").read_text()
+    (tmp_path / "system.toml").write_text(text.replace("theta1 = 30", "theta1 = 13"))
+    for added, reason in (
+        (1, ""),
+        (2, "after refinement, truncation: harmonic cutoff theta1 = 16"),
+    ):
+        step = {"retained_levels_step": added, "cutoff_steps": {"theta1": 3}}
+        found = refinement_reason(_spectrum_plan(tmp_path, {"lc_circuit": step}), policy)
+        assert reason in found and bool(reason) == bool(found)
+
+
 def test_refinement_steps_a_hierarchical_circuit_inside_a_composite(tmp_path):
     from entanglix.corrector.dynamics import refined_dimensions, refinement_reason
 
