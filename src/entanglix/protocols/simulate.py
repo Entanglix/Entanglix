@@ -163,7 +163,7 @@ def compile_base(
     definition = {
         "format_version": FORMAT_VERSION,
         "kind": spec.kind,
-        "engine": "qutip-cpu",
+        "engine": "scipy" if spec.kind == "spectrum" else "qutip-cpu",
         "refinement": {name: step.model_dump() for name, step in spec.refinement.items()},
         "quantities": {name: item.model_dump() for name, item in spec.quantities.items()},
     }
@@ -205,18 +205,19 @@ def compile_base(
     plan = directory / "plan.toml"
     plan.write_text(tomli_w.dumps(definition))
     loaded = load_plan(directory / "system.toml", plan, system=system)
-    # A replay keeps its source run's engine, whatever the current default.
-    pinned_engine = (
-        _load_record(replay_source / "run.toml")["engine"] if replay_source is not None else None
-    )
     if spec.kind == "spectrum":
         if spec.needs.device != "cpu" or spec.needs.gradients:
             raise ValueError("spectrum requires device cpu without gradients")
-        named = pinned_engine or spec.engine
-        if named not in {None, "qutip-cpu"}:
-            raise ValueError(f"spectrum uses the qutip-cpu eigensolver; engine {named} is refused")
+        if spec.engine is not None:
+            raise ValueError("engine applies to dynamics; a spectrum's device chooses its solver")
         selection = None
     else:
+        # A replay keeps its source run's engine, whatever the current default.
+        pinned_engine = (
+            _load_record(replay_source / "run.toml")["engine"]
+            if replay_source is not None
+            else None
+        )
         available = {"qutip-cpu"}
         for engine, package in (("dynamiqs", "dynamiqs"), ("cudensitymat", "qutip-cuquantum")):
             try:

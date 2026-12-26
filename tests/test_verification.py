@@ -34,7 +34,7 @@ def files(directory, *, kind="lindblad"):
     for name in ("system.toml", "operators.npz"):
         shutil.copyfile(ROOT / "examples/two-level" / name, directory / name)
     np.savez(directory / "state.npz", initial=np.array([1, 1j]) / np.sqrt(2))
-    plan = {"format_version": "0.2.0", "kind": kind, "engine": "qutip-cpu"}
+    plan = {"format_version": "0.2.0", "kind": kind}
     if kind != "spectrum":
         plan["evolution"] = {
             "array_file": "state.npz",
@@ -43,7 +43,7 @@ def files(directory, *, kind="lindblad"):
             "observables": {"coherence": "lower"},
         }
     else:
-        plan["levels"] = 2
+        plan.update(engine="scipy", levels=2)
     (directory / "plan.toml").write_text(tomli_w.dumps(plan))
     return plan
 
@@ -253,6 +253,7 @@ def test_reference_does_not_overwrite_another_leaf_with_a_generated_name(tmp_pat
     plan = {
         "format_version": "0.2.0",
         "kind": "spectrum",
+        "engine": "scipy",
         "levels": 4,
         "refinement": {
             "q": {"retained_levels_step": 1, "cutoff_steps": {"theta1": 2}},
@@ -421,6 +422,7 @@ def test_spectral_refinement_detects_cutoff_and_reports_only_requested_check(
     plan = {
         "format_version": "0.2.0",
         "kind": "spectrum",
+        "engine": "scipy",
         "levels": 4,
         "refinement": {
             "fluxonium_circuit": {"retained_levels_step": 1, "cutoff_steps": {"theta1": 20}}
@@ -444,6 +446,7 @@ def test_spectral_refinement_compares_energies_and_not_quantities(tmp_path):
     plan = {
         "format_version": "0.2.0",
         "kind": "spectrum",
+        "engine": "scipy",
         "levels": 5,
         "refinement": {
             "q": {"retained_levels_step": 1, "cutoff_steps": {"theta1": 2}},
@@ -467,7 +470,13 @@ HIERARCHY_STEP = {
 
 
 def _spectrum_plan(directory, refinement):
-    plan = {"format_version": "0.2.0", "kind": "spectrum", "levels": 4, "refinement": refinement}
+    plan = {
+        "format_version": "0.2.0",
+        "kind": "spectrum",
+        "engine": "scipy",
+        "levels": 4,
+        "refinement": refinement,
+    }
     (directory / "plan.toml").write_text(tomli_w.dumps(plan))
     return load_plan(directory / "system.toml", directory / "plan.toml")
 
@@ -588,6 +597,7 @@ def test_spectral_refinement_does_not_assign_refined_dressed_labels(tmp_path):
     plan = {
         "format_version": "0.2.0",
         "kind": "spectrum",
+        "engine": "scipy",
         "levels": 5,
         "refinement": {"r": {"retained_levels_step": 1}, "s": {"retained_levels_step": 1}},
         "quantities": {"chi": {"kind": "dispersive_shift", "qubit": "r", "resonator": "s"}},
@@ -702,6 +712,7 @@ def test_below_policy_refinement_is_reported_and_does_not_restrict_plan(tmp_path
     plan = {
         "format_version": "0.2.0",
         "kind": "spectrum",
+        "engine": "scipy",
         "levels": 4,
         "refinement": {
             "q": {"retained_levels_step": 1, "cutoff_steps": {"theta1": 1}},

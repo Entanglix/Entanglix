@@ -40,8 +40,8 @@ missing or cannot meet the needs refuses the run; no other engine replaces it
 not performance. There is no harness-imposed dimension cap or pre-launch memory
 estimate. CUDA requests require exactly one visible GPU, selected automatically;
 `CUDA_VISIBLE_DEVICES` can restrict visibility. Its UUID is recorded in the attempt,
-not the portable protocol. Spectra require CPU without gradients and engine
-`qutip-cpu`; defaults do not apply to them, and any other named engine is refused.
+not the portable protocol. Spectra require CPU without gradients. A spectrum
+takes no `engine`, defaults do not apply to it, and its record names the engine `scipy`.
 SciPy finds the `levels` lowest states: `eigsh` where the Hamiltonian is stored sparse,
 its dimension is at least 1000 and `levels` is below 5% of it, and `eigh` otherwise. A
 sweep uses the solver chosen for its base model at every point. A circuit with one

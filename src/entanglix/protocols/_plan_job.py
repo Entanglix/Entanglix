@@ -62,7 +62,7 @@ def compute(loaded, store=None, solver=None, engine=None):
             energies, vectors, method = eigensystem(
                 system, definition.levels, states=store == "eigenvectors", solver=solver
             )
-        details = {"engine": "qutip-cpu", "diagnostics": {}, "method": method}
+        details = {"engine": definition.engine, "diagnostics": {}, "method": method}
         if vectors is not None:
             details["basis"] = named_basis(system)
         if store != "quantities":
