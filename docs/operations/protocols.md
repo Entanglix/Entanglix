@@ -64,10 +64,10 @@ For `"lindblad"` and `"schrodinger"`, `[evolution]` supplies:
   `frame`, using the [shared evolution conventions](system-spec.md#carriers-and-rotating-frames).
 - Optional `rtol`, `atol`, and `max_steps`, with the shared solver defaults.
 
-`"schrodinger"` evolves a ket, so its stored states are kets. It runs on QuTiP and CPU
-dynamiqs, and on a plugin engine whose capabilities declare `kets`. A dissipator with a
-positive rate, a density-matrix initial state, `device = "cuda"` or another engine
-refuses the run before admission; in a sweep, so does a positive rate at any point.
+`"schrodinger"` evolves a ket, so its stored states are kets. It runs on every built-in
+engine, on CPU or CUDA, and on a plugin engine whose capabilities declare `kets`. A
+dissipator with a positive rate, a density-matrix initial state or another engine refuses
+the run before admission; in a sweep, so does a positive rate at any point.
 
 For `"spectrum"`, provide a positive `levels` count instead of evolution; only
 those lowest energies are reported.

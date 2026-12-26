@@ -54,7 +54,7 @@ def test_selection_follows_declared_needs(system_name, gradients, selected):
         available_engines={"qutip-cpu", "cudensitymat", "dynamiqs"},
         needs_gradients=gradients,
     )
-    assert result.engine == selected and result.table_id == "declared-needs-engines-v4"
+    assert result.engine == selected and result.table_id == "declared-needs-engines-v5"
     assert result.source == "rule"
 
 

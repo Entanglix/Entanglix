@@ -125,19 +125,23 @@ def test_reference_refines_every_subsystem_and_keeps_tensor_order(tmp_path):
     assert reference.definition.evolution.rtol <= 1e-11
 
 
+@pytest.mark.parametrize("kind", ["lindblad", "schrodinger"])
 @pytest.mark.parametrize(
     "engine", ["qutip-cpu", pytest.param("cudensitymat", marks=pytest.mark.gpu)]
 )
 def test_no_full_matrix_is_formed_from_the_plan_to_the_integrity_check(
-    tmp_path, monkeypatch, engine
+    tmp_path, monkeypatch, engine, kind
 ):
     """On cuDensityMat; QuTiP forms the operators of the solve, but no observable."""
     for name in ("system.toml", "qubit.toml"):
         shutil.copyfile(ROOT / "examples/qubit-resonator" / name, tmp_path / name)
+    if kind == "schrodinger":
+        source = tmp_path / "system.toml"
+        source.write_text(source.read_text().split("[[dissipators]]")[0])
     np.savez(tmp_path / "state.npz", initial=np.eye(30)[6])
     plan = {
         "format_version": "0.2.0",
-        "kind": "lindblad",
+        "kind": kind,
         "engine": engine,
         "device": "cpu" if engine == "qutip-cpu" else "cuda",
         "evolution": {

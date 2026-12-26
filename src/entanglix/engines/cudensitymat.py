@@ -11,7 +11,6 @@ from entanglix.engines.frames import prepare_dynamics
 from entanglix.evolution import (
     EngineCapabilities,
     EvolutionInput,
-    EvolutionInputError,
     EvolutionResult,
     expectations,
     normalize_input,
@@ -78,12 +77,10 @@ class CuQuantumIntegrator:
         self.device_id = device_id
 
     def capabilities(self) -> EngineCapabilities:
-        return EngineCapabilities("cudensitymat", "cuda", True, False)
+        return EngineCapabilities("cudensitymat", "cuda", True, False, kets=True)
 
     def evolve(self, system: ConstructedSystem, request: EvolutionInput) -> EvolutionResult:
         normalized = normalize_input(system, request)
-        if request.kets:
-            raise EvolutionInputError("cuDensityMat evolves density matrices, not kets")
         prepared = prepare_dynamics(system, normalized)
         try:
             import cupy as cp
@@ -113,26 +110,30 @@ class CuQuantumIntegrator:
 
             def record(t, state):
                 # Only the states asked for leave the GPU.
-                [lab] = prepared.lab_states(state.data.to_cupy()[None], [t], xp=cp)
+                array = state.data.to_cupy()
+                array = array[:, 0] if request.kets else array
+                [lab] = prepared.lab_states(array[None], [t], xp=cp)
                 for name, terms in observables.items():
                     values[name].append(expectations(terms, lab[None], dimensions, xp=cp))
                 if not request.final_only or t == times[-1]:
                     states.append(cp.asnumpy(lab))
 
-            solver = qt.MESolver(
-                _hamiltonian(prepared, normalized, dimensions),
-                [_operator(terms, dimensions) for terms in prepared.collapse],
-                options={
-                    "method": "CuVern7",
-                    "rtol": normalized.rtol,
-                    "atol": normalized.atol,
-                    "nsteps": normalized.max_steps,
-                    "normalize_output": False,
-                },
-            )
+            hamiltonian = _hamiltonian(prepared, normalized, dimensions)
+            options = {
+                "method": "CuVern7",
+                "rtol": normalized.rtol,
+                "atol": normalized.atol,
+                "nsteps": normalized.max_steps,
+                "normalize_output": False,
+            }
+            if request.kets:
+                solver = qt.SESolver(hamiltonian, options=options)
+            else:
+                collapse = [_operator(terms, dimensions) for terms in prepared.collapse]
+                solver = qt.MESolver(hamiltonian, collapse, options=options)
             initial = qt.Qobj(
                 qcu.CuState(cp.asarray(prepared.initial_state(normalized)), dimensions),
-                dims=[list(dimensions)] * 2,
+                dims=[list(dimensions), [1] if request.kets else list(dimensions)],
                 copy=False,
             )
             solver.start(initial, times[0])

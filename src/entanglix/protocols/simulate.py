@@ -217,8 +217,6 @@ def compile_base(
             raise ValueError(f"spectrum uses the qutip-cpu eigensolver; engine {named} is refused")
         selection = None
     else:
-        if spec.kind == "schrodinger" and spec.needs.device != "cpu":
-            raise ValueError("schrodinger requires device cpu")
         available = {"qutip-cpu"}
         for engine, package in (("dynamiqs", "dynamiqs"), ("cudensitymat", "qutip-cuquantum")):
             try:

@@ -92,8 +92,6 @@ class ExecutionPlan(StrictModel):
             raise ValueError(f"{self.kind} must not contain levels")
         if self.kind == "spectrum" and self.engine != "qutip-cpu":
             raise ValueError("spectrum uses the qutip-cpu eigensolver")
-        if self.kind == "schrodinger" and self.device != "cpu":
-            raise ValueError("schrodinger requires device cpu")
         if self.engine == "cudensitymat" and self.device != "cuda":
             raise ValueError("cudensitymat requires device cuda")
         if self.engine == "qutip-cpu" and self.device != "cpu":

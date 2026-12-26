@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 import tomli_w
 from test_simulate import ROOT, protocol_files
+from test_simulate import gpu_repository as gpu_repository
 from test_sweep import check_report
 
 from entanglix.corrector import load_policy
@@ -24,19 +25,29 @@ from entanglix.protocols.simulate import compile_simulation, simulate
 from entanglix.protocols.sweep import compile_sweep, sweep
 from entanglix.runner import _load_record, read_run, rerun
 
+ENGINES = [
+    "qutip-cpu",
+    "dynamiqs",
+    pytest.param("cudensitymat", marks=pytest.mark.gpu),
+    pytest.param("dynamiqs-gpu", marks=pytest.mark.gpu),
+]
+
 
 def engine(name):
-    if name == "dynamiqs":
+    if name.startswith("dynamiqs"):
         pytest.importorskip("dynamiqs")
         from entanglix.engines.dynamiqs_jax import DynamiqsIntegrator
 
-        return DynamiqsIntegrator(device_kind="cpu")
+        return DynamiqsIntegrator(device_kind="gpu" if name.endswith("gpu") else "cpu")
+    if name == "cudensitymat":
+        pytest.importorskip("qutip_cuquantum")
+        return CuQuantumIntegrator()
     return QuTiPIntegrator()
 
 
 @pytest.mark.parametrize("frame", ["lab", "rotating"])
 @pytest.mark.parametrize("drive", ["constant", "intervals"])
-@pytest.mark.parametrize("name", ["qutip-cpu", "dynamiqs"])
+@pytest.mark.parametrize("name", ENGINES)
 def test_kets_agree_with_the_density_matrix_of_the_lossless_model(name, drive, frame):
     system = load_system(ROOT / "examples/readout/system.toml")
     lossless = replace(system, dissipator_terms={})
@@ -64,7 +75,7 @@ def test_kets_agree_with_the_density_matrix_of_the_lossless_model(name, drive, f
         np.testing.assert_allclose(kets.expectations[key], values, atol=5e-8)
 
 
-@pytest.mark.parametrize("name", ["qutip-cpu", "dynamiqs"])
+@pytest.mark.parametrize("name", ENGINES)
 @pytest.mark.parametrize("kets", [False, True])
 @pytest.mark.parametrize(
     "drive", [0.01, np.linspace(0.005, 0.02, 8)], ids=["constant", "intervals"]
@@ -92,7 +103,7 @@ def test_only_the_last_state_is_kept_when_only_it_is_wanted(name, kets, drive):
         np.testing.assert_allclose(final.expectations[key], values, rtol=0, atol=tolerance)
 
 
-@pytest.mark.parametrize("name", ["qutip-cpu", "dynamiqs"])
+@pytest.mark.parametrize("name", ENGINES)
 def test_kets_on_a_dissipative_model_are_refused_by_every_engine(name):
     system = load_system(ROOT / "examples/lossy-oscillator/system.toml")
     dimension = len(system.hamiltonian_ghz.full())
@@ -104,27 +115,23 @@ def test_kets_on_a_dissipative_model_are_refused_by_every_engine(name):
     assert engine(name).evolve(lossless, request).states[-1].shape == (dimension,)
 
 
-def test_the_selector_reads_kets_from_the_request():
+def test_the_selector_reads_kets_from_the_request(monkeypatch):
     system = replace(
         load_system(ROOT / "examples/qubit-resonator/system.toml"), dissipator_terms={}
     )
     request = EvolutionInput(np.eye(30)[0], np.array([0.0, 1.0]), kets=True)
     available = {"qutip-cpu", "cudensitymat"}
-    with pytest.raises(EngineSelectionError, match="does not support Schrödinger evolution"):
-        select_engine(system, request, available_engines=available, device="cuda")
-    density = replace(request, kets=False)
-    chosen = select_engine(system, density, available_engines=available, device="cuda")
+    chosen = select_engine(system, request, available_engines=available, device="cuda")
     assert chosen.engine == "cudensitymat"
     assert select_engine(system, request, available_engines=available).engine == "qutip-cpu"
-
-
-def test_cudensitymat_refuses_kets_before_importing_its_stack():
-    system = replace(
-        load_system(ROOT / "examples/qubit-resonator/system.toml"), dissipator_terms={}
+    integrator = SimpleNamespace(
+        capabilities=lambda: SimpleNamespace(device_kind="cuda", open_system=True)
     )
-    request = EvolutionInput(np.eye(30)[0], np.array([0.0, 1.0]), kets=True)
-    with pytest.raises(EvolutionInputError, match="not kets"):
-        CuQuantumIntegrator().evolve(system, request)
+    monkeypatch.setattr("entanglix.engines.selection.load_engine", lambda name: (integrator, {}))
+    named = {"available_engines": available, "device": "cuda", "engine": "older"}
+    with pytest.raises(EngineSelectionError, match="does not support Schrödinger evolution"):
+        select_engine(system, request, **named)
+    assert select_engine(system, replace(request, kets=False), **named).engine == "older"
 
 
 def ket_files(root, **changes):
@@ -155,19 +162,24 @@ def compiled(root, path):
 
 
 @pytest.mark.parametrize("gradients", [False, True])
-def test_a_ket_simulation_is_checked_and_replayed(tmp_path, differentiable_repository, gradients):
-    path, _ = ket_files(tmp_path, needs={"device": "cpu", "gradients": gradients})
-    job = simulate(path, runs_root=tmp_path / "runs", repository=differentiable_repository)
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.gpu)])
+def test_a_ket_simulation_is_checked_and_replayed(tmp_path, request, device, gradients):
+    fixture = "differentiable_repository" if device == "cpu" else "gpu_repository"
+    repository = request.getfixturevalue(fixture)
+    path, _ = ket_files(tmp_path, needs={"device": device, "gradients": gradients})
+    job = simulate(path, runs_root=tmp_path / "runs", repository=repository)
     run = Path(job["path"])
     record = read_run(run)
     assert job["exit_code"] == 0, record["log_tail"]
     assert record["result"]["kind"] == "schrodinger"
-    assert record["result"]["engine"] == ("dynamiqs" if gradients else "qutip-cpu")
+    chosen = "qutip-cpu" if device == "cpu" else "cudensitymat"
+    assert record["result"]["engine"] == ("dynamiqs" if gradients else chosen)
+    assert record["result"]["device"] == device
     with np.load(run / "artifacts/output.npz") as archive:
         assert archive["states"].shape == (9, 16)
     assert record["check_listing"]["checks"][1]["tolerance"] == 1e-4
     names = ("integrity", "segments", "diagnostics")
-    checking = check_run(run, names, repository=differentiable_repository)
+    checking = check_run(run, names, repository=repository)
     report = read_run(Path(checking["path"]))["result"]["report"]["checks"]
     assert [item.get("outcome") for item in report] == ["pass", "pass", None]
     assert "norm" in {item["name"] for item in report[0]["checks"]}
@@ -176,16 +188,14 @@ def test_a_ket_simulation_is_checked_and_replayed(tmp_path, differentiable_repos
         "norm",
         "trace_distance",
     }
-    assert rerun(run, repository=differentiable_repository)["exit_code"] == 0
+    assert rerun(run, repository=repository)["exit_code"] == 0
 
 
-@pytest.mark.parametrize("bad", ["rate", "density", "cuda", "engine"])
+@pytest.mark.parametrize("bad", ["rate", "density", "engine"])
 def test_admission_refuses_what_schrodinger_evolution_cannot_run(tmp_path, monkeypatch, bad):
     changes, message = {}, ""
     if bad == "rate":
         changes, message = {"parameters": {"rate": 0.1}}, "positive rate: \\['loss'\\]"
-    elif bad == "cuda":
-        changes, message = {"needs": {"device": "cuda"}}, "schrodinger requires device cpu"
     elif bad == "engine":
         changes, message = {"engine": "older"}, "does not support Schrödinger evolution"
         capabilities = SimpleNamespace(device_kind="cpu", open_system=True)

@@ -1,6 +1,6 @@
 # ADR-0003: Run Records, Verification, and Engine Dispatch
 
-**Date:** 2026-09-30, revised 2026-12-23
+**Date:** 2026-09-30, revised 2026-12-26
 **Status:** Accepted
 **Purpose:** fix how runs are recorded, how a user checks completed runs, which engine runs a computation and how it reaches the GPU without a performance claim, and how driven evolution is represented in the lab and rotating frames. Field lists, formats, and threshold values are documented with the implementation.
 
@@ -115,7 +115,7 @@ Measurements: [verification feasibility probe](../../tests/probes/m2_verificatio
 - Plans store the engine name. Availability and capabilities are resolved at admission, so a run can be read and checked where its engine is not installed. The preview and run records name the engine, its distribution version and digest, and the source of the choice.
 - A rerun uses its source run's engine and is refused if that engine is unavailable.
 - Every CUDA launch passes the shared device checks: ownership, identity, and refusal of a busy device. Engine-specific initialization runs only for the engine that needs it.
-- Schrödinger evolution runs on CPU, on an engine that declares ket support, which is off by default. A dissipator with a positive rate or a density-matrix initial state refuses it at launch.
+- Schrödinger evolution runs on an engine that declares ket support, which is off by default. A dissipator with a positive rate or a density-matrix initial state refuses it at launch.
 - The harness imposes no dimension cap, on dispatch or on the corrector's refined solves, and no memory estimate precedes a launch. Tested sizes are acceptance evidence, not a ceiling.
 - A run that exhausts memory fails:
   - An observed allocation failure is reported as out of memory, including one during model construction at the launch gate, before a run exists.
