@@ -1132,7 +1132,7 @@ def test_a_solved_circuit_is_not_solved_again(monkeypatch):
     lines = Spectrum(path, {"parameters": {}}, [Member("0-2", 0, 2, 1)], [], [0.0])
     np.testing.assert_allclose(lines._lines(system), [expected[2] - expected[0]], atol=1e-12)
     assert calls == [] and spectrum.method == "scqubits-circuit"
-    for engine in ("scipy", "cudensitymat", "jax"):
+    for engine in ("scipy", "cudensitymat", "jax-davidson", "jax-filter"):
         assert choose_solver(system, 3, engine) == spectrum.method
 
 

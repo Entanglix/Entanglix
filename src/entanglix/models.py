@@ -355,18 +355,18 @@ class ConstructedSystem:
 def choose_solver(system: ConstructedSystem, levels: int, engine: str = "scipy") -> str:
     """The solver of an engine for the lowest ``levels``, which the result records as its method.
 
-    SciPy's is the sparse one for few levels of a large sparse model, and JAX's the filter for few
-    levels of a model that is not small. A circuit that construction solved needs none.
+    SciPy's is the sparse one for few levels of a large sparse model. A JAX engine is its own for
+    few levels of a model that is not small. A circuit that construction solved needs none.
     """
     from qutip.core.data import Dense
 
     if system.solved:
         return "scqubits-circuit"
     dimension = math.prod(system.dimensions)
-    if engine == "jax":
-        # Where the two take about as long on a GPU.
+    if engine.startswith("jax-"):
+        # Where a full diagonalization takes about as long on a GPU.
         few = dimension > 128 and levels < 0.05 * dimension
-        return "jax-chebyshev" if few else "jax-eigh"
+        return engine if few else "jax-eigh"
     if engine == "cudensitymat":
         return "cudensitymat-krylov"
     few = dimension >= 1000 and levels < 0.05 * dimension

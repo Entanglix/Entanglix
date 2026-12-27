@@ -11,6 +11,7 @@ from entanglix.engines.spectrum_jax import JaxEigensolver
 from entanglix.models import ConstructedSystem, TensorTerm, choose_solver, eigensystem
 
 DEVICES = ["cpu", pytest.param("gpu", marks=pytest.mark.gpu)]
+ENGINES = ["jax-davidson", "jax-filter"]
 
 
 def on(modes, **matrices):
@@ -46,6 +47,15 @@ def qubits(count, coupling):
         pair = {f"m{mode}": flip, f"m{(mode + 1) % count}": flip}
         terms.append(TensorTerm(coupling, on(count, **pair)))
     return ConstructedSystem("m", (2,) * count, "declared", {}, tuple(terms), {})
+
+
+def exchange(sizes, coupling):
+    """Equal modes that only exchange excitations, so that nothing changes their total number."""
+    pairs, modes = [coupling / 2] * (len(sizes) - 1), (5.0,) * len(sizes)
+    names = tuple(f"{mode}{side}" for mode in range(len(pairs)) for side in (mode, mode + 1))
+    terms = chain(sizes, modes, pairs).hamiltonian_terms
+    terms += chain(sizes, modes, pairs, names).hamiltonian_terms[len(sizes) :]
+    return ConstructedSystem("m", tuple(sizes), "declared", {}, terms, {})
 
 
 def lost(size):
@@ -87,6 +97,8 @@ CASES = {
     "equal levels, cut": (3, [chain((6, 6, 6), (5 + k,) * 3, [0.0, 0.0]) for k in range(2)]),
     "equal levels, coupled": (6, [qubits(8, 0.01), qubits(8, 0.02)]),
     "lost directions": (6, [lost(200), lost(200)]),
+    # The lowest levels have more excitations than any of the lowest states without coupling.
+    "hidden levels": (3, [exchange((6, 6, 6), 4.0 + k) for k in range(2)]),
     "small": (5, [chain((6, 5), (5 + 0.1 * k, 6.2), [0.05]) for k in range(3)]),
     "small, complex": (30, [chain((6, 5), (5, 6 + k), [0.05], ("00",)) for k in range(3)]),
     "small, cut": (3, [chain((4, 4, 4), (5 + k,) * 3, [0.0, 0.0]) for k in range(2)]),
@@ -94,12 +106,13 @@ CASES = {
 
 
 @pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("case", CASES)
-def test_a_batch_finds_the_states_of_full_diagonalizations(case, device):
+def test_a_batch_finds_the_states_of_full_diagonalizations(case, engine, device):
     pytest.importorskip("jax")
     levels, systems = CASES[case]
-    method = choose_solver(systems[0], levels, "jax")
-    assert method == ("jax-eigh" if case.startswith("small") else "jax-chebyshev")
+    method = choose_solver(systems[0], levels, engine)
+    assert method == ("jax-eigh" if case.startswith("small") else engine)
     together = JaxEigensolver(device).lowest_states(systems, levels, True, method)
     for system, outcome in zip(systems, together, strict=True):
         assert outcome[2] == method
@@ -118,7 +131,7 @@ def test_a_point_that_does_not_converge_leaves_the_others(device):
     pytest.importorskip("jax")
     systems = [qubits(8, 0.01), qubits(8, 1e-6), qubits(8, 0.02)]
     solver = JaxEigensolver(device)
-    first, error, last = solver.lowest_states(systems, 12, True, "jax-chebyshev")
+    first, error, last = solver.lowest_states(systems, 12, True, "jax-filter")
     assert "the 12 lowest states did not converge" in str(error)
     check(systems[0], first, 12)
     check(systems[2], last, 12)
@@ -130,15 +143,28 @@ def test_a_point_that_does_not_converge_leaves_the_others(device):
 
 
 @pytest.mark.parametrize("device", DEVICES)
-def test_later_batches_reuse_compilation(device, caplog):
+def test_davidson_that_does_not_converge_names_the_filter(device, monkeypatch):
+    pytest.importorskip("jax")
+    # Read when JAX compiles, so no other test may use this size.
+    monkeypatch.setattr(spectrum_jax, "MOST_ROUNDS", 10)
+    systems = [chain((7, 23), (5, 6.2), [coupling]) for coupling in (0.05, 5.0, 0.1)]
+    first, error, last = JaxEigensolver(device).lowest_states(systems, 5, True, "jax-davidson")
+    assert "did not converge" in str(error) and "try engine jax-filter" in str(error)
+    check(systems[0], first, 5)
+    check(systems[2], last, 5)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("method", ENGINES)
+def test_later_batches_reuse_compilation(method, device, caplog):
     """A smaller batch is filled up, and a coupling that it lacks is kept as zeros."""
     jax = pytest.importorskip("jax")
     solver = JaxEigensolver(device)
     systems = [chain((6, 31), (5 + 0.1 * k, 6.2), [0.05 * (k < 3)]) for k in range(5)]
-    solver.lowest_states(systems[:3], 5, True, "jax-chebyshev")
+    solver.lowest_states(systems[:3], 5, True, method)
     with caplog.at_level(logging.WARNING), jax.log_compiles(True):
-        found = solver.lowest_states(systems[3:], 5, True, "jax-chebyshev")
-        found += solver.lowest_states(systems[4:], 5, True, "jax-chebyshev")
+        found = solver.lowest_states(systems[3:], 5, True, method)
+        found += solver.lowest_states(systems[4:], 5, True, method)
     assert not [record.message for record in caplog.records if "Compiling " in record.message]
     assert len(found) == 3
     for system, outcome in zip([*systems[3:], systems[4]], found, strict=True):
@@ -155,31 +181,33 @@ def test_a_batch_size_fills_the_gpu_within_its_memory(monkeypatch):
         chain((5, 6), (5, 6), [0.1]),
         chain((50, 60), (5, 6), [0.1]),
     )
-    assert solver.batch_size(small, 5, "jax-eigh") == 250_000 // 30
-    assert solver.batch_size(large, 6, "jax-chebyshev") == 250_000 // 3000
-    # Six full matrices for each model, or 32 blocks of 14 vectors, and its small matrices.
-    small_matrices = 2 * (50**2 + 60**2)
-    held = 6 * 3000**2 + small_matrices
-    assert solver.batch_size(large, 200, "jax-eigh") == 2**35 // (16 * held)
+    assert solver.batch_size(small, 5, "jax-eigh") == 1_000_000 // 30
+    assert solver.batch_size(large, 6, "jax-davidson") == 1_000_000 // 3000
     limit["bytes_limit"] = 2**30
-    assert solver.batch_size(large, 6, "jax-chebyshev") == 2**29 // (
-        16 * (3000 * 32 * 14 + small_matrices)
-    )
-    assert solver.batch_size(large, 200, "jax-eigh") == 1
+    # The numbers for each model: its solve's, and its small matrices.
+    for method, levels, solve in (
+        ("jax-eigh", 200, 6 * 3000**2),
+        ("jax-filter", 6, 3000 * 32 * 14),
+        ("jax-davidson", 60, 3000 * (90 + 600)),
+    ):
+        numbers = solve + 2 * (50**2 + 60**2)
+        assert solver.batch_size(large, levels, method) == max(1, 2**29 // (16 * numbers))
 
 
+@pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize(
-    ("sizes", "levels", "method"),
+    ("sizes", "levels", "full"),
     [
-        ((8, 16), 1, "jax-eigh"),
-        ((3, 43), 6, "jax-chebyshev"),
-        ((20, 20), 19, "jax-chebyshev"),
-        ((20, 20), 20, "jax-eigh"),
-        ((20, 20), 400, "jax-eigh"),
+        ((8, 16), 1, True),
+        ((3, 43), 6, False),
+        ((20, 20), 19, False),
+        ((20, 20), 20, True),
+        ((20, 20), 400, True),
     ],
 )
-def test_the_size_and_the_levels_pick_the_method(sizes, levels, method):
-    assert choose_solver(chain(sizes, (5, 6), [0.1]), levels, "jax") == method
+def test_the_size_and_the_levels_pick_the_method(sizes, levels, full, engine):
+    method = choose_solver(chain(sizes, (5, 6), [0.1]), levels, engine)
+    assert method == ("jax-eigh" if full else engine)
 
 
 def test_scipy_does_not_solve_in_place_of_jax():

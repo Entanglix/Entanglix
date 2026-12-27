@@ -307,7 +307,7 @@ def test_a_gpu_spectrum_needs_its_engine(tmp_path, monkeypatch):
     monkeypatch.setattr("entanglix.protocols.simulate.version", missing)
     with pytest.raises(EngineSelectionError, match="needs cuDensityMat; install the cuquantum"):
         compile_simulation(path, tmp_path / "cuda", [], ROOT)
-    path.write_text(tomli_w.dumps({**spec, "engine": "jax"}))
+    path.write_text(tomli_w.dumps({**spec, "engine": "jax-davidson"}))
     with pytest.raises(EngineSelectionError, match="needs JAX's CUDA plugin; install the diff"):
         compile_simulation(path, tmp_path / "jax", [], ROOT)
     path.write_text(tomli_w.dumps({**spec, "needs": {"gradients": True}}))
@@ -364,7 +364,10 @@ def test_gpu_simulation_verifies_after_execution_and_replays(tmp_path, gpu_repos
 @pytest.mark.gpu
 @pytest.mark.parametrize(
     ("chosen", "engine", "method"),
-    [({}, "cudensitymat", "cudensitymat-krylov"), ({"engine": "jax"}, "jax", "jax-eigh")],
+    [
+        ({}, "cudensitymat", "cudensitymat-krylov"),
+        ({"engine": "jax-davidson"}, "jax-davidson", "jax-eigh"),
+    ],
 )
 def test_gpu_spectrum_is_checked_on_cpu_and_replayed(
     tmp_path, gpu_repository, chosen, engine, method

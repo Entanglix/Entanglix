@@ -277,7 +277,8 @@ def test_gpu_spectral_sweep_agrees_with_cpu(tmp_path, gpu_repository):
         job = sweep(path, runs_root=tmp_path / "runs", repository=gpu_repository)
         record = read_run(Path(job["path"]))
         assert job["exit_code"] == 0, record["log_tail"]
-        engine, method = {"cpu": ("scipy", "scipy-eigh"), "cuda": ("jax", "jax-eigh")}[device]
+        engine = {"cpu": "scipy", "cuda": "jax-filter"}[device]
+        method = {"cpu": "scipy-eigh", "cuda": "jax-eigh"}[device]
         assert record["result"]["engine"] == engine
         assert record["result"].get("batch") == sizes[0]
         points = [Path(job["path"]) / f"artifacts/points/{index:06d}" for index in range(3)]
@@ -854,7 +855,7 @@ def spectra_in_jax(path, root, monkeypatch, batch):
     (root / "compiled").mkdir()
     gate = compile_sweep(path, root / "compiled", [], ROOT)
     loaded, calls = load_sweep(root / "compiled"), []
-    assert gate["engine"] == loaded.base.definition.engine == "jax"
+    assert gate["engine"] == loaded.base.definition.engine == "jax-filter"
 
     class Engine:
         def batch_size(self, system, levels, method):
@@ -872,7 +873,7 @@ def spectra_in_jax(path, root, monkeypatch, batch):
 
     monkeypatch.setattr(_sweep_job, "create_engine", lambda definition: Engine())
     monkeypatch.setattr(_sweep_job, "check_frozen", lambda *args: None)
-    solver = choose_solver(loaded.system, loaded.base.definition.levels, "jax")
+    solver = choose_solver(loaded.system, loaded.base.definition.levels, gate["engine"])
     loaded = _sweep_job.choose_batch(loaded, solver)
     tasks = [(root / "run", "energies", solver, entry, {}) for entry in loaded.manifest["points"]]
     outcomes = {index: error for index, _, _, error, _ in _sweep_job.computed(loaded, tasks)}
@@ -900,7 +901,7 @@ def test_a_spectrum_that_fails_leaves_the_other_points(
     assert found == calls and [record.get("batch") for record in records] == sizes
     assert records[1]["error"] == "injected"
     for index, frequency in ((0, 0.3), (2, 0.35)):
-        assert (records[index]["engine"], records[index]["method"]) == ("jax", "jax-eigh")
+        assert (records[index]["engine"], records[index]["method"]) == ("jax-filter", "jax-eigh")
         assert records[index]["metrics"] == {"chi": pytest.approx(0, abs=1e-12)}
         with np.load(tmp_path / f"run/artifacts/points/{index:06d}/output.npz") as arrays:
             expected = np.sort(np.add.outer(frequency * np.arange(12), 0.5 * np.arange(10)).ravel())
@@ -938,7 +939,7 @@ def test_a_spectral_sweep_on_a_gpu_needs_jax(tmp_path, monkeypatch, launched_gpu
     (tmp_path / "source/run.toml").write_text(tomli_w.dumps({"engine": "cudensitymat"}))
     with pytest.raises(EngineSelectionError, match="cudensitymat solves single spectra"):
         compile_sweep(path, tmp_path / "rerun", [], ROOT, replay_source=tmp_path / "source")
-    base.write_text(tomli_w.dumps(_load_record(base) | {"engine": "jax"}))
+    base.write_text(tomli_w.dumps(_load_record(base) | {"engine": "jax-davidson"}))
 
     def installed(package):
         if package == "jax-cuda13-plugin":

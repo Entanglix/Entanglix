@@ -65,9 +65,9 @@ class EvolutionSpec(StrictModel):
 QuantityName = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_]*$")]
 
 
-# The engines for a spectrum on each device. The first is a single one's default; the last solves
-# every sweep.
-SPECTRUM_ENGINES = {"cpu": ("scipy",), "cuda": ("cudensitymat", "jax")}
+# The engines for a spectrum on each device. The first is a single one's default, the last a
+# sweep's.
+SPECTRUM_ENGINES = {"cpu": ("scipy",), "cuda": ("cudensitymat", "jax-davidson", "jax-filter")}
 
 
 class ExecutionPlan(StrictModel):
@@ -198,7 +198,7 @@ def load_plan(
         if plan.engine == "cudensitymat" and plan.levels > most and not system.solved:
             raise ValueError(
                 f"engine cudensitymat gives at most {most} levels of a model of dimension "
-                f"{dimension}; reduce levels, or use engine jax or device cpu"
+                f"{dimension}; reduce levels, or use a JAX engine or device cpu"
             )
     check_quantities(system, plan.quantities)
     check_labels(system, plan.labels, plan.levels)

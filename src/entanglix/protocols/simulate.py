@@ -226,16 +226,16 @@ def compile_base(
         if batched and spec.needs.device != "cuda":
             raise EngineSelectionError("a spectral sweep does not support batching on a CPU")
         engine = loaded.definition.engine
-        needed = SPECTRUM_ENGINES[spec.needs.device][-1]
-        if sweep and engine != needed:
+        if sweep and engine == "cudensitymat":
             raise EngineSelectionError(
-                f"engine {engine} solves single spectra; a new sweep would use {needed}"
+                "engine cudensitymat solves single spectra; a new sweep would use a JAX engine"
             )
         if spec.needs.device == "cuda":
-            package, needed, component = {
-                "jax": ("jax-cuda13-plugin", "JAX's CUDA plugin", "dynamiqs-cuda"),
-                "cudensitymat": ("qutip-cuquantum", "cuDensityMat", "cudensitymat"),
-            }[engine]
+            package, needed, component = (
+                ("qutip-cuquantum", "cuDensityMat", "cudensitymat")
+                if engine == "cudensitymat"
+                else ("jax-cuda13-plugin", "JAX's CUDA plugin", "dynamiqs-cuda")
+            )
             try:
                 version(package)
             except PackageNotFoundError as exc:

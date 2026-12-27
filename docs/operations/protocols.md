@@ -48,30 +48,45 @@ apply. They find the `levels` lowest states:
 | Device | Engine | Used for |
 |---|---|---|
 | CPU | `scipy` | Every spectrum |
-| CUDA | `cudensitymat` | A single spectrum, unless its spec names `jax` |
-| CUDA | `jax` | A single spectrum that names it, and every sweep |
+| CUDA | `cudensitymat` | A single spectrum, by default |
+| CUDA | `jax-filter` | A sweep, by default, or a single spectrum |
+| CUDA | `jax-davidson` | A sweep or a single spectrum |
+
+On CUDA, name the engine that suits the model's couplings. Compare a coupling's matrix
+element between the lowest levels, in GHz, with the frequencies of the modes it joins:
+
+| Couplings | Single spectrum | Sweep |
+|---|---|---|
+| Up to about half of the frequencies | `jax-davidson` | `jax-davidson` |
+| Stronger, up to about a million states | `jax-filter` | `jax-filter` |
+| Stronger, larger models | `cudensitymat` | `jax-filter` |
 
 - **`scipy`** uses `eigsh` where the Hamiltonian is stored sparse, its dimension is at least
   1000 and `levels` is below 5% of it, and `eigh` otherwise.
-- **`cudensitymat`** is cuDensityMat's Krylov eigensolver. It works on the model's tensor
-  terms, without the full matrix, and holds larger models than `jax`. It finds at most
-  about a tenth of the states: the launch refuses more `levels`, and so `LX` labels, which
-  need every state.
-- **`jax`** takes any number of `levels`, so `LX` labels work too. For up to 128 states,
-  or when `levels` is 5% of the states or more, `jax-eigh` diagonalizes the full matrix,
-  which JAX could not do above about 11,580 states. Otherwise `jax-chebyshev` finds the
-  lowest states from the tensor terms, until every residual is at most `1e-8 GHz`.
+- **`cudensitymat`** is cuDensityMat's Krylov eigensolver. It finds at most about a tenth of
+  the states: the launch refuses more `levels`, and so `LX` labels, which need every state.
+- **`jax-davidson`** starts from the states without couplings and corrects them. For
+  couplings of a few percent of the frequencies, it is usually 5 to 20 times faster than
+  `jax-filter` in sweeps and large models, and it needs the least memory. Stronger couplings
+  slow it down, and it can fail to converge; the message then suggests `jax-filter`.
+- **`jax-filter`** depends little on the couplings. It needs the most memory: on a GPU
+  with 96 GB, it held about 23 million states, and the other two 50 million or more.
 
-The result's `method` names the solver. A sweep uses the one chosen for its base model at
-every point. A run, or a point of a sweep, fails when its solver does not converge. A
-circuit with one coordinate is not solved again after its construction, on either device.
+These engines work on the model's tensor terms, without the full matrix. The JAX engines
+take any number of `levels`, so `LX` labels work too: for up to 128 states, or when `levels`
+is 5% of the states or more, both diagonalize the full matrix, which JAX could not do above
+about 11,580 states. Otherwise they work until every residual is at most `1e-8 GHz`.
 
-Two states whose energies are very close can come out of a successful `jax-chebyshev` solve
-mixed, or one in place of the other, because its residuals cannot tell them apart. Their
-labels and quantities are then wrong too. This was seen for energies up to about `1e-7 GHz`
-apart, which is not a guaranteed limit. If `levels` cuts through a larger group of
-such states than its block holds, `levels + max(8, levels // 2)`, it may not converge.
-Neither applies from 5% of the states on, where the full matrix is diagonalized.
+The result's `method` names the solver: `jax-eigh` is the full diagonalization. A sweep uses
+the one chosen for its base model at every point. A run, or a point of a sweep, fails when
+its solver does not converge. A circuit with one coordinate is not solved again after its
+construction, on either device.
+
+Two states whose energies are very close can come out of a successful JAX solve mixed, or
+one in place of the other, because its residuals cannot tell them apart. Their labels and
+quantities are then wrong too. This was seen for energies up to about `1e-7 GHz` apart, which
+is not a guaranteed limit. If `levels` cuts through a larger group of such states than
+`levels + max(8, levels // 2)`, `jax-filter` may not converge. Neither applies to `jax-eigh`.
 
 For `"lindblad"` and `"schrodinger"`, `[evolution]` supplies:
 
@@ -419,8 +434,7 @@ GPU busy, as far as they should fit in its memory, in equal batches. It gives ab
 | Points | 30 states | 150 states | 1,000 states | 10,000 states |
 |---|---|---|---|---|
 | Density matrices | 1,100 | 44 | 1 | 1 |
-| Kets | 33,000 | 6,700 | 1,000 | 100 |
-| Spectra | 8,300 | 1,700 | 250 | 25 |
+| Kets and spectra | 33,000 | 6,700 | 1,000 | 100 |
 
 The choice rests on estimates from the base, so give a number where another one works
 better. A large ket model needs one if its base has a coupling at zero: the operators of the

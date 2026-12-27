@@ -181,8 +181,8 @@ def check_labels(system: ConstructedSystem, labels: Labels | None, levels: int) 
     dimension = math.prod(system.dimensions)
     if labels.method == "LX" and levels != dimension:
         raise ValueError(
-            f"labels: LX needs every state; set levels = {dimension} on device cpu or with "
-            "engine jax"
+            f"labels: LX needs every state; set levels = {dimension} on device cpu or with a "
+            "JAX engine"
         )
     if labels.order is not None and sorted(labels.order) != sorted(system.subsystem_ids):
         raise ValueError(f"labels.order must name each of {list(system.subsystem_ids)} once")
