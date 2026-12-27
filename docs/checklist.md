@@ -414,7 +414,8 @@ The [GPU guide](0.2.0-gpu-guide.md) records the implementation approach for the 
 - [x] A cuDensityMat solve no longer switches QuTiP's default data type, the points of a sweep share one GPU workspace, and JAX's compiled code is kept between runs ([run reference](operations/runs.md#computation-records), [adapter tests](../tests/test_engine_cuquantum.py), [compiled-code test](../tests/test_engine_dynamiqs.py))
 - [x] Spectral runs and spectral sweeps on CUDA, a sweep's points one after another, through the function that solves spectra on CPU; a point that did not converge fails ([protocol reference](operations/protocols.md), [solver tests](../tests/test_quantities.py), [run test](../tests/test_simulate.py), [sweep tests](../tests/test_sweep.py))
 - [ ] Batched dynamics sweeps on dynamiqs, each point agreeing with its separate solve
-- [ ] Batching study and batched dynamics sweeps on cuDensityMat, each point agreeing with its separate solve
+- [ ] Batched spectral sweeps in JAX, energies and states agreeing with a full diagonalization, including groups of equal levels that `levels` cuts through
+- [ ] Batched dynamics sweeps on cuDensityMat, each point agreeing with its separate solve, and time per point measured against points one after another
 - [ ] If taken up: cuDensityMat through JAX, after its study and a decision under ADR-0001
 - [ ] ADR-0003 §2.5, the harness contract, the selection table, and the operational references updated with the steps that change them
 - [ ] A PyPI release of qutip-cuquantum, or a fixed commit if the release would delay 0.2.0, carries the changes that Entanglix uses
