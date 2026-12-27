@@ -9,6 +9,7 @@ import sys
 import tomllib
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -289,11 +290,10 @@ def test_a_batch_agrees_with_separate_solves(case, device):
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("gpu", marks=pytest.mark.gpu)])
-def test_later_batches_reuse_compilation(device, caplog, monkeypatch):
+def test_later_batches_reuse_compilation(device, caplog):
     """A smaller batch is filled up, and diagonals that it lacks are kept as zeros."""
     jax = pytest.importorskip("jax")
     pytest.importorskip("dynamiqs")
-    monkeypatch.setattr(dynamiqs_jax, "_earlier_batches", {})
     systems = readouts([0.2, 0.3, 0.1, 0.0, 0.5], [0.075] * 5)
     members = [(system, readout_request(system, 0.01)) for system in systems]
     engine = DynamiqsIntegrator(device)
@@ -304,6 +304,106 @@ def test_later_batches_reuse_compilation(device, caplog, monkeypatch):
     assert len(results) == 3
     for result, member in zip(results, [*members[3:], members[4]], strict=True):
         np.testing.assert_allclose(result.states, engine.evolve(*member).states, rtol=0, atol=1e-9)
+
+
+def test_a_batch_is_filled_up_only_to_an_earlier_one_of_its_kind(monkeypatch):
+    pytest.importorskip("dynamiqs")
+    solve, solved = dynamiqs_jax._compiled_evolution(batched=True), []
+
+    def recording(batched):
+        def run(operators, state, *arguments, **fixed):
+            solved.append(state.shape)
+            return solve(operators, state, *arguments, **fixed)
+
+        return run
+
+    monkeypatch.setattr(dynamiqs_jax, "_compiled_evolution", recording)
+    systems = readouts([0.1, 0.2, 0.3], [0.075] * 3, dissipator_terms={})
+    kets = [(system, readout_request(system, 0.01, kets=True)) for system in systems]
+    system, ket = kets[0]
+    engine = DynamiqsIntegrator("cpu")
+    engine.evolve_batch(kets)
+    engine.evolve_batch(kets[:1])
+    engine.evolve_batch([(system, replace(ket, kets=False))])
+    engine.evolve_batch([(system, replace(ket, times_ns=np.linspace(0, 4, 3)))])
+    DynamiqsIntegrator("cpu").evolve_batch(kets[:1])
+    assert solved == [(3, 30), (3, 30), (1, 30, 30), (1, 30), (1, 30)]
+
+
+@pytest.mark.parametrize("last", [True, False])
+@pytest.mark.parametrize("piecewise", [False, True])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("gpu", marks=pytest.mark.gpu)])
+def test_a_member_past_its_step_limit_fails_alone(device, piecewise, last):
+    pytest.importorskip("dynamiqs")
+    import diffrax
+
+    engine, solve = DynamiqsIntegrator(device), diffrax.diffeqsolve
+    drives = (
+        [np.zeros(4), np.array([0, 1e3, 1e3, 0]), np.full(4, 0.01)] if piecewise else [0, 1e3, 0]
+    )
+    members = [
+        (system, readout_request(system, drive, max_steps=2000, final_only=last))
+        for system, drive in zip(readouts([0.0, 0.2, 0.5], [0.075] * 3), drives, strict=True)
+    ]
+    first, stopped, third = engine.evolve_batch(members)
+    assert str(stopped) == "the solve did not finish within max_steps = 2000"
+    for result, member in ((first, members[0]), (third, members[2])):
+        alone = engine.evolve(*member)
+        np.testing.assert_allclose(result.states, alone.states, rtol=0, atol=1e-9)
+    # Outside a batch, diffrax still raises.
+    assert diffrax.diffeqsolve is solve
+    with pytest.raises(Exception, match="maximum number of solver steps"):
+        engine.evolve(*members[1])
+
+
+@pytest.mark.parametrize("drive", [0.0, np.zeros(1)], ids=["constant", "piecewise"])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("gpu", marks=pytest.mark.gpu)])
+def test_a_solve_may_finish_on_its_last_step(device, drive):
+    pytest.importorskip("dynamiqs")
+    system = replace(load_system(ROOT / "two-level/system.toml"), dissipator_terms={})
+    request = EvolutionInput(
+        np.array([1, 0]),
+        np.array([0, 1e-6]),
+        {},
+        {"x_drive": drive},
+        max_steps=1,
+        kets=True,
+        final_only=True,
+    )
+    engine = DynamiqsIntegrator(device)
+    for result in (engine.evolve(system, request), *engine.evolve_batch([(system, request)] * 2)):
+        np.testing.assert_allclose(np.abs(result.states[-1]), [1, 0], rtol=0, atol=1e-9)
+
+
+def test_a_batch_size_fills_the_gpu_within_its_memory(monkeypatch):
+    pytest.importorskip("jax")
+
+    def readout(levels):
+        document = tomllib.loads((ROOT / "readout/system.toml").read_text())
+        document["model"]["subsystems"][1]["retained_levels"] = levels
+        content = tomli_w.dumps(document).encode()
+        return load_system(ROOT / "readout/system.toml", content=content)
+
+    system, limit = readout(6), {"bytes_limit": 2**34}
+    engine = DynamiqsIntegrator()
+    monkeypatch.setattr(engine, "_device", lambda: SimpleNamespace(memory_stats=lambda: limit))
+    last = readout_request(system, 0.01, frame=None)
+    lossless, ket = replace(system, dissipator_terms={}), replace(last, kets=True)
+    assert engine.batch_size(system, last) == 1_000_000 // 30**2
+    assert engine.batch_size(lossless, ket) == 1_000_000 // 30
+    # One density matrix of more than about 350 states nearly fills a GPU.
+    assert [
+        engine.batch_size(large, readout_request(large, 0.01)) for large in map(readout, (70, 71))
+    ] == [8, 1]
+    # A thousand saved density matrices leave the operators little part.
+    every = replace(last, final_only=False, times_ns=np.linspace(0, 4, 1001))
+    assert engine.batch_size(system, every) == pytest.approx(2**33 / (16 * 900 * 3021), rel=0.01)
+    # A ket is small next to the operators.
+    limit["bytes_limit"] = 2**24
+    [stored] = _stored([[system.hamiltonian_ghz, system.drives["readout"]]])
+    held = sum(len(diagonal) for operator in stored for diagonal in operator.values())
+    assert engine.batch_size(lossless, ket) == 2**23 // (16 * (30 * 18 + 4 * held))
+    assert engine.batch_size(system, every) == 1
 
 
 def test_a_batch_shares_its_terms_times_and_settings():

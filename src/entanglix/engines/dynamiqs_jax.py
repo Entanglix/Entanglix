@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cache, partial
 from typing import Any, Literal
@@ -34,9 +35,8 @@ class JaxEvolutionResult:
     diagnostics: dict[str, object]
 
 
-# The largest batch solved so far, and the diagonals each operator has had. They last as long as
-# the code that JAX compiled for them.
-_earlier_batches = {}
+# The numbers in the states of a batch that keep a GPU busy, measured on two GPUs.
+FULL_GPU = 1_000_000
 
 
 @cache
@@ -46,8 +46,11 @@ def _compiled_evolution(batched=False):
     def evolve(*arguments, **fixed):
         solve = partial(_evolve, **fixed)
         if batched:
-            # The output times and the method are shared.
-            solve = jax.vmap(solve, in_axes=(0, 0, 0, 0, 0, 0, None, None))
+            # dynamiqs keeps its compiled solves. This callback, which saves nothing, keeps those
+            # of a batch, whose failures return, apart from all others.
+            solve = partial(solve, save_extra=lambda t, state: ())
+            # The output times, the method and its limit are shared.
+            solve = jax.vmap(solve, in_axes=(0, 0, 0, 0, 0, 0, None, None, None))
         return solve(*arguments)
 
     return jax.jit(evolve, static_argnames=("dimensions", "carrier_mask", "final_only"))
@@ -62,13 +65,17 @@ def _evolve(
     observables,
     times,
     method,
+    max_steps,
     dimensions,
     carrier_mask,
     final_only,
+    save_extra=None,
 ):
     """The lab-frame states, or only the last one, and the expectation values at every time.
 
-    The operators are the Hamiltonian without its drives, one for each control, and the losses.
+    The third result tells whether the solve took more than ``max_steps``, which only a method
+    with a higher limit can. The operators are the Hamiltonian without its drives, one for each
+    control, and the losses.
     """
     import dynamiqs as dq
     import jax
@@ -94,10 +101,13 @@ def _evolve(
         return total
 
     def solve(values, state, times, **options):
+        options = {"save_extra": save_extra} | options
         options |= {"method": method, "progress_meter": False}
         if kets:
-            return dq.sesolve(hamiltonian(values), state, times, **options)
-        return dq.mesolve(hamiltonian(values), collapse, state, times, **options)
+            solved = dq.sesolve(hamiltonian(values), state, times, **options)
+        else:
+            solved = dq.mesolve(hamiltonian(values), collapse, state, times, **options)
+        return solved, solved.infos.nsteps > max_steps
 
     def observe(raw, times):
         states = lab_states(frame_levels, raw[..., 0] if kets else raw, times, xp=jnp)
@@ -115,12 +125,15 @@ def _evolve(
             start, end, interval_values = inputs
             selected = iter(interval_values)
             values = tuple(next(selected) if value.ndim else value for value in controls)
-            solved = solve(values, dq.asqarray(raw, dims=state.dims), jnp.stack([start, end]))
-            raw = solved.final_state.to_jax()
-            return raw, expectations_at(end, raw) if final_only else raw
+            solved, stopped = solve(
+                values, dq.asqarray(raw, dims=state.dims), jnp.stack([start, end])
+            )
+            # Zero stays zero in a few steps, so a stopped solve holds up only one interval.
+            raw = jnp.where(stopped, 0, solved.final_state.to_jax())
+            return raw, (expectations_at(end, raw) if final_only else raw, stopped)
 
         initial = state.to_jax()
-        last, later = jax.lax.scan(
+        last, (later, stopped) = jax.lax.scan(
             step,
             initial,
             (times[:-1], times[1:], tuple(value for value in controls if value.ndim)),
@@ -130,8 +143,9 @@ def _evolve(
             expectations_at(times[0], initial) if final_only else initial,
             later,
         )
+        stopped = stopped.any()
     elif final_only:
-        solved = solve(
+        solved, stopped = solve(
             controls,
             state,
             times,
@@ -140,10 +154,11 @@ def _evolve(
         )
         last, saved = solved.final_state.to_jax(), solved.extra
     else:
-        saved = solve(controls, state, times).states.to_jax()
+        solved, stopped = solve(controls, state, times)
+        saved = solved.states.to_jax()
     if final_only:
-        return observe(last[None], times[-1:])[0], saved
-    return observe(saved, times)
+        return observe(last[None], times[-1:])[0], saved, stopped
+    return *observe(saved, times), stopped
 
 
 def _stored(solves):
@@ -181,9 +196,8 @@ def _aligned(solves, offsets, size):
             known.update(operator)
 
     def padded(operator, known):
-        return {
-            offset: operator.get(offset, np.zeros(size - abs(offset), complex)) for offset in known
-        }
+        missing = known - operator.keys()
+        return operator | {offset: np.zeros(size - abs(offset), complex) for offset in missing}
 
     return [list(map(padded, operators, offsets)) for operators in solves]
 
@@ -236,12 +250,35 @@ def _arguments(system, request, normalized, prepared, controls):
     return operators, arguments, fixed
 
 
-def _method(normalized):
+def _method(normalized, spare_steps=0):
     import dynamiqs as dq
 
-    return dq.method.Tsit5(
-        atol=normalized.atol, rtol=normalized.rtol, max_steps=normalized.max_steps
-    )
+    max_steps = normalized.max_steps + spare_steps
+    return dq.method.Tsit5(atol=normalized.atol, rtol=normalized.rtol, max_steps=max_steps)
+
+
+@contextmanager
+def _failures_returned():
+    """Let diffrax return from a solve that fails; dynamiqs has no option for it.
+
+    Raising would fail a whole batch for one member.
+    """
+    import diffrax
+
+    solve = diffrax.diffeqsolve
+    diffrax.diffeqsolve = partial(solve, throw=False)
+    try:
+        yield
+    finally:
+        diffrax.diffeqsolve = solve
+
+
+def _prepared(system, request):
+    """A solve's checked request, its dynamics, and what `_arguments` makes of them."""
+    normalized = normalize_input(system, request)
+    prepared = prepare_dynamics(system, normalized)
+    controls = normalized.drive_amplitudes_ghz
+    return normalized, prepared, *_arguments(system, request, normalized, prepared, controls)
 
 
 def _check(states, device):
@@ -283,6 +320,8 @@ class DynamiqsIntegrator:
     def __init__(self, device_kind: Literal["cpu", "gpu"] = "gpu", device_id: int = 0) -> None:
         self.device_kind = device_kind
         self.device_id = device_id
+        # The largest batch of each kind so far, and the diagonals each operator has had.
+        self._earlier_batches = {}
 
     def capabilities(self) -> EngineCapabilities:
         return EngineCapabilities(
@@ -321,23 +360,38 @@ class DynamiqsIntegrator:
             result.diagnostics,
         )
 
-    def evolve_batch(self, members) -> list[EvolutionResult]:
+    def batch_size(self, system: ConstructedSystem, request: EvolutionInput) -> int:
+        """How many solves like this one keep the GPU busy and fit in half of JAX's memory."""
+        dimension = math.prod(system.dimensions)
+        size = dimension if request.kets else dimension**2
+        filling = FULL_GPU // size
+        # Such a large state nearly fills a GPU by itself, and a few together gain nothing.
+        if filling < 8:
+            return 1
+        memory = self._device().memory_stats()["bytes_limit"] // 2
+        import jax
+
+        # The solver's working space, and at most three states for each saved time and four
+        # copies of the operators.
+        states = 18 + (0 if request.final_only else 3 * len(request.times_ns))
+        _, _, operators, *_ = _prepared(system, request)
+        held = sum(values.size for values in jax.tree.leaves(_stored([operators])))
+        return max(1, min(filling, memory // (16 * (size * states + 4 * held))))
+
+    def evolve_batch(self, members) -> list[EvolutionResult | Exception]:
         """Solve pairs of a system and a request together, as this engine's solve under ``vmap``.
 
         They have the same dimensions, terms, output times and solver settings. JAX compiles for
-        each size and each set of diagonals, so a batch smaller than an earlier one is filled up
-        with its last member, and its operators also hold the diagonals of earlier batches.
+        each size and each set of diagonals, so a batch smaller than an earlier one of the same
+        kind is filled up with its last member, and its operators also hold that one's diagonals.
+
+        A member that does not finish within its ``max_steps`` is returned as an error. The
+        batch has one step more, which tells it from one that finishes on its last step.
         """
         device = self._device()
         import jax
 
-        solves = []
-        for system, request in members:
-            normalized = normalize_input(system, request)
-            prepared = prepare_dynamics(system, normalized)
-            controls = normalized.drive_amplitudes_ghz
-            inputs = _arguments(system, request, normalized, prepared, controls)
-            solves.append((normalized, prepared, *inputs))
+        solves = [_prepared(*member) for member in members]
         normalized, prepared, operators, arguments, fixed = zip(*solves, strict=True)
         first = normalized[0]
         if any(item != fixed[0] for item in fixed) or any(
@@ -348,9 +402,9 @@ class DynamiqsIntegrator:
             raise EvolutionInputError(
                 "a batch shares its dimensions, carriers, output times and solver settings"
             )
-        earlier = _earlier_batches.setdefault(
-            (*fixed[0].values(), len(operators[0])),
-            {"size": 0, "offsets": [set() for _ in operators[0]]},
+        kind = (*fixed[0].values(), len(operators[0]), arguments[0][0].shape, len(first.times_ns))
+        earlier = self._earlier_batches.setdefault(
+            kind, {"size": 0, "offsets": [set() for _ in operators[0]]}
         )
         operators = _aligned(
             _stored(operators), earlier["offsets"], math.prod(fixed[0]["dimensions"])
@@ -358,17 +412,24 @@ class DynamiqsIntegrator:
         size = max(len(solves), earlier["size"])
         filled = list(zip(operators, arguments, strict=True))
         filled += filled[-1:] * (size - len(filled))
-        with jax.default_device(device):
+        with jax.default_device(device), _failures_returned():
             stacked, others = jax.tree.map(lambda *values: np.stack(values), *filled)
-            states, values = _compiled_evolution(batched=True)(
-                stacked, *others, first.times_ns, _method(first), **fixed[0]
+            states, values, stopped = _compiled_evolution(batched=True)(
+                stacked,
+                *others,
+                first.times_ns,
+                _method(first, spare_steps=1),
+                first.max_steps,
+                **fixed[0],
             )
             _check(states, device)
         # Recorded only now, so that a size that ran out of memory is not filled up to.
         earlier["size"] = size
-        states, values = jax.tree.map(np.asarray, (states, values))
+        states, values, stopped = jax.tree.map(np.asarray, (states, values, stopped))
         return [
-            _result(
+            RuntimeError(f"the solve did not finish within max_steps = {item.max_steps}")
+            if stopped[index]
+            else _result(
                 item.times_ns,
                 states[index],
                 {name: value[index] for name, value in values.items()},
@@ -421,8 +482,13 @@ class DynamiqsIntegrator:
                 system, request, normalized, prepared, controls
             )
             [stored] = _stored([operators])
-            states, values = _compiled_evolution()(
-                stored, *arguments, normalized.times_ns, _method(normalized), **fixed
+            states, values, _ = _compiled_evolution()(
+                stored,
+                *arguments,
+                normalized.times_ns,
+                _method(normalized),
+                normalized.max_steps,
+                **fixed,
             )
             _check(states, device)
         return JaxEvolutionResult(

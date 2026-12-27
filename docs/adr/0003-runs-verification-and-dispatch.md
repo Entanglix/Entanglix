@@ -1,6 +1,6 @@
 # ADR-0003: Run Records, Verification, and Engine Dispatch
 
-**Date:** 2026-09-30, revised 2026-12-26
+**Date:** 2026-09-30, revised 2026-12-27
 **Status:** Accepted
 **Purpose:** fix how runs are recorded, how a user checks completed runs, which engine runs a computation and how it reaches the GPU without a performance claim, and how driven evolution is represented in the lab and rotating frames. Field lists, formats, and threshold values are documented with the implementation.
 
@@ -123,9 +123,10 @@ Measurements: [verification feasibility probe](../../tests/probes/m2_verificatio
   - If the runner dies as well, the interruption and reconciliation rules of §2.1 and §2.2 apply.
 - A launch shows the model's dimensions and output count. These are known inputs, not an estimate.
 - The user chooses the device and may choose the engine. No measurement of speed changes either.
-- A CUDA sweep solves several points in one call when the user declares how many, on an engine that declares support; another engine refuses the launch. Processes that share a sweep's points are for CPU, and the two are never combined. A batch takes the next points in grid order. When it fails, its points run again one at a time, so a failure is recorded only for a point that also fails alone. After a batch runs out of memory, the rest of the sweep runs one at a time.
+- A CUDA sweep solves several points in one call when the user declares a batch, on an engine that declares support; another engine refuses the launch. The user gives the number of points or leaves it to the engine, which estimates how many keep the GPU busy and fit in its memory. The estimate only sets that number and never refuses a run. Processes that share a sweep's points are for CPU, and the two are never combined.
+- A batch takes the next points in grid order and is solved once. A point whose own solve fails is recorded as failed, and the others keep their results. An error of the whole batch, such as exhausted memory, ends the sweep.
 
-**Rationale:** a declared device exercises the GPU path without an unmeasured performance claim, and dispatch remains a recorded property of the run. The earlier caps, dimension 30 for dispatch and 48 for refined solves, marked how far exact references had been tested. With no reference check, they would only restrict what a user can model. A memory estimate refuses a run on a prediction; the failure itself is reported when it happens. A default switches engines for all new work without editing specs, and a named engine records an explicit request. Substituting an engine would report a computation the user did not choose. A plan that required its engine would make history unreadable once a plugin is removed. Pinning a rerun to its source engine keeps a changed default from changing what the replay computes. Shared device checks keep a CUDA plugin from requiring the cuQuantum stack. Naming the component gives the user the fix, and a component gate would make a user's own CUDA engine depend on the bundled GPU stack. A failed batch does not show which point is at fault, and a second batch of the same size would run out of memory as the first did.
+**Rationale:** a declared device exercises the GPU path without an unmeasured performance claim, and dispatch remains a recorded property of the run. The earlier caps, dimension 30 for dispatch and 48 for refined solves, marked how far exact references had been tested. With no reference check, they would only restrict what a user can model. A memory estimate refuses a run on a prediction; the failure itself is reported when it happens. A default switches engines for all new work without editing specs, and a named engine records an explicit request. Substituting an engine would report a computation the user did not choose. A plan that required its engine would make history unreadable once a plugin is removed. Pinning a rerun to its source engine keeps a changed default from changing what the replay computes. Shared device checks keep a CUDA plugin from requiring the cuQuantum stack. Naming the component gives the user the fix, and a component gate would make a user's own CUDA engine depend on the bundled GPU stack. A point that fails alone matches how a sweep on several processes behaves, and later batches of the same size would likely run out of memory too.
 
 ### 2.6 Drives and frames
 
@@ -167,6 +168,7 @@ Measurements: [verification feasibility probe](../../tests/probes/m2_verificatio
 | A refinement declaration checked against the corrector policy at launch, or fixed by the source run | Ties launches and replays to the corrector's thresholds, and correcting a declaration would mean repeating the run |
 | A dimension cap on dispatch or on refined solves | The caps marked how far exact references had been tested; with no reference check they only restrict what a user can model |
 | A memory estimate checked before launch | Refuses a run on a prediction that counts only the arrays known in advance; the failure is reported when it happens |
+| Points of a failed batch solved again, one at a time | Repeats every good solve, although the batch already shows which point failed |
 | GPU lock held only by the runner | Released when the runner dies while its job still uses the GPU |
 | Automatic GPU selection | The device is the user's choice |
 | Rotating frames in the system specification | A frame is a computation choice, and one device model serves both frames |

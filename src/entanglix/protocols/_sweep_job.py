@@ -1,12 +1,14 @@
 """Sweep gate and job behind the runner's inherited start barrier."""
 
 import itertools
+import math
 import multiprocessing
 import os
 import threading
 import traceback
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -68,7 +70,7 @@ def compute_point(points, kept, run, store, solver, entry, frozen, batch=None):
 
     ``kept`` holds the built-in engine that a process uses for all its points, or the result of
     a point that a batch has solved. In a sweep with batches, ``batch`` is how many points were
-    solved with this one, itself included.
+    solved with this one, itself included. A point that has already failed is given as its error.
     """
     index = entry["index"]
     target = run / "artifacts/points" / f"{index:06d}"
@@ -77,6 +79,8 @@ def compute_point(points, kept, run, store, solver, entry, frozen, batch=None):
     unavailable = []
     try:
         point = points[index]
+        if isinstance(point, Exception):
+            raise point
         # A plugin's engine may hold on to its first model, so every point gets a new one.
         if point.request is not None and point.definition.engine in BUILT_IN and not kept:
             kept["engine"] = create_engine(point.definition)
@@ -136,47 +140,51 @@ def compute_point(points, kept, run, store, solver, entry, frozen, batch=None):
     return index, values, unavailable, error, artifacts
 
 
-def compute_batch(points, kept, tasks):
-    """Solve points together and publish each; returns whether they fitted in memory.
+def choose_batch(loaded):
+    """The sweep with its number of points a batch, which its engine chooses for "auto"."""
+    if loaded.batch != "auto":
+        return loaded
+    base, count = loaded.base, len(loaded.points)
+    engine = create_engine(base.definition)
+    most = engine.batch_size(base.system, wanted_evolution(base, loaded.store))
+    # Equal batches, since a smaller last one would be filled up.
+    batch = math.ceil(count / math.ceil(count / most))
+    definition = loaded.definition.model_copy(update={"batch": batch})
+    return replace(loaded, definition=definition)
 
-    Only points with the same losses share a call. When a call fails, its points run again one at
-    a time, so that a failure is recorded only for a point that also fails alone.
+
+def compute_batch(points, engine, tasks):
+    """Solve points together and publish each. Only points with the same losses share a call.
+
+    A point that cannot be built, or whose own solve fails, fails alone. An error of the whole
+    call ends the sweep.
     """
-    groups, fitted = {}, True
+    groups = {}
     for task in tasks:
         _, store, _, entry, _ = task
         try:
             point = points[entry["index"]]
-        except Exception:
-            # Building it again records the failure.
-            yield compute_point(points, kept, *task, batch=1)
+        except Exception as exc:
+            yield compute_point({entry["index"]: exc}, {}, *task, batch=1)
             continue
         rates = point.system.dissipator_terms.items()
         losses = tuple(name for name, (_, rate) in rates if rate > 0)
         groups.setdefault(losses, []).append((task, point))
     for members in groups.values():
-        results = None
-        if fitted and (len(members) > 1 or len(tasks) == 1):
-            if not kept:
-                kept["engine"] = create_engine(members[0][1].definition)
-            try:
-                results = kept["engine"].evolve_batch(
-                    [(point.system, wanted_evolution(point, store)) for _, point in members]
-                )
-            except Exception as exc:
-                traceback.print_exc()
-                fitted = not failure_message(exc).startswith("out of memory")
-                if fitted:
-                    outcome = "failed, so its points run one at a time"
-                else:
-                    outcome = "ran out of memory, so the rest of the sweep runs one at a time"
-                print(f"a batch of {len(members)} points {outcome}", flush=True)
-                kept.clear()
-        for position, (task, point) in enumerate(members):
-            own = {"evolved": results[position]} if results else kept
-            size = len(members) if results else 1
-            yield compute_point({task[3]["index"]: point}, own, *task, batch=size)
-    return fitted
+        try:
+            results = engine.evolve_batch(
+                [(point.system, wanted_evolution(point, store)) for _, point in members]
+            )
+        except Exception as exc:
+            message = failure_message(exc)
+            advice = "; a smaller batch may fit" if "out of memory" in message.lower() else ""
+            raise RuntimeError(
+                f"a batch of {len(members)} points failed{advice}: {message}"
+            ) from exc
+        for (task, point), result in zip(members, results, strict=True):
+            given = result if isinstance(result, Exception) else point
+            own = {"evolved": result}
+            yield compute_point({task[3]["index"]: given}, own, *task, batch=len(members))
 
 
 def start_worker(points):
@@ -198,13 +206,15 @@ def work(*task):
 
 def computed(loaded, tasks):
     """Each point's outcome as it finishes, from this process or from the workers."""
+    if loaded.batch:
+        engine = create_engine(loaded.base.definition)
+        for batch in itertools.batched(tasks, loaded.batch):
+            yield from compute_batch(loaded.points, engine, batch)
+        return
     if loaded.workers == 1:
-        kept, remaining = {}, iter(tasks)
-        together = (loaded.batch or 1) > 1
-        while together and (batch := list(itertools.islice(remaining, loaded.batch))):
-            together = yield from compute_batch(loaded.points, kept, batch)
-        for task in remaining:
-            yield compute_point(loaded.points, kept, *task, batch=loaded.batch and 1)
+        kept = {}
+        for task in tasks:
+            yield compute_point(loaded.points, kept, *task)
         return
     # Workers share the cores, so each one's numerical libraries use a single thread.
     os.environ.update(dict.fromkeys(THREAD_VARIABLES, "1"))
@@ -250,6 +260,7 @@ def execute(path):
     manifest = _load_record(run / "run.toml")
     if loaded.digest != manifest["launch"]["plan_sha256"]:
         raise ValueError("frozen sweep digest changed")
+    loaded = choose_batch(loaded)
     frozen = {}
     for name, digest in manifest["spec_sha256"].items():
         frozen.setdefault(str(Path(name).parent), {})[name] = digest

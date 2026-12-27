@@ -9,7 +9,7 @@ import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import tomli_w
 from pydantic import Field, model_validator
@@ -63,8 +63,8 @@ class SweepSpec(StrictModel):
     timeout_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     # Processes that compute points on a CPU; omitted, one.
     workers: int | None = Field(default=None, strict=True, gt=0)
-    # Points that a GPU solves in one call; omitted, they run one at a time.
-    batch: int | None = Field(default=None, strict=True, gt=0)
+    # Points that a GPU solves in one call, or "auto"; omitted, they run one at a time.
+    batch: Annotated[int, Field(strict=True, gt=0)] | Literal["auto"] | None = None
 
     @property
     def varied(self) -> frozenset[str]:
@@ -159,7 +159,8 @@ class LoadedSweep:
 
     @property
     def batch(self):
-        return self.definition.batch and min(self.definition.batch, len(self.points))
+        batch = self.definition.batch
+        return min(batch, len(self.points)) if isinstance(batch, int) else batch
 
     @property
     def store(self):

@@ -29,10 +29,11 @@ Integrator
   capabilities() -> {name: str, device_kind: "cpu" | "cuda",
                      differentiable: bool, open_system: bool, batched: bool, kets?: bool}
   evolve(system, request: EvolutionInput) -> EvolutionResult
-  evolve_batch([(system, request), ...]) -> [EvolutionResult, ...]   # where batched
+  evolve_batch([(system, request), ...]) -> [EvolutionResult | Exception, ...]   # where batched
+  batch_size(system, request) -> int                                             # where batched
 ```
 
-`kets` means evolution of a ket by the Schrödinger equation when the request asks for it; an engine that omits it does not support this. `batched` means solving several systems in one call, which share their dimensions, terms, output times and solver settings and differ in values. `differentiable` means evolution exposes results preserving derivatives through supported continuous controls with a fixed constructed system and basis.
+`kets` means evolution of a ket by the Schrödinger equation when the request asks for it; an engine that omits it does not support this. `batched` means solving several systems in one call, which share their dimensions, terms, output times and solver settings and differ in values. A system whose own solve fails is returned as its error. `batch_size` is the number of such solves the engine advises for one call, used when a sweep leaves it to the engine. `differentiable` means evolution exposes results preserving derivatives through supported continuous controls with a fixed constructed system and basis.
 
 Evolution requests declare carrier frequencies in GHz and phases in radians, and any rotating frame with an explicit rotating-wave approximation. Returned states and observables use the lab basis; diagnostics record the frame and removed frequency sectors. Unsupported frame or control requirements are rejected.
 

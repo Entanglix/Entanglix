@@ -377,7 +377,7 @@ point; a complex grid is plotted by magnitude. No scientific diagnostic runs unl
 requested.
 
 Points run one at a time unless the sweep declares `workers = N`, for device `cpu`, or
-`batch = N`, for device `cuda`. A sweep declares only one of them.
+`batch`, for device `cuda`. A sweep declares only one of them.
 
 With `workers`, N processes compute points, or one per point if there are fewer, each with
 its own model. Points finish in any order, and values agree within numerical precision.
@@ -388,18 +388,29 @@ additional threads. A worker that ends unexpectedly, as when memory runs out, en
 sweep `failed`. After an error that ends the sweep, points already given to a worker
 finish and no other starts.
 
-With `batch`, the GPU solves the next N points in grid order in one call. This is for
+With `batch = N`, the GPU solves the next N points in grid order in one call. This is for
 dynamics on dynamiqs, so the base names `engine = "dynamiqs"`; the launch refuses other
-engines, and spectra. Small models gain most. Each point keeps its own adaptive steps, a
-batch ends with its slowest point, and values agree with separate solves within numerical
-precision. Points where a loss rate is zero are solved apart from those where it is not.
-JAX compiles once for a batch size, so a smaller batch is filled up with copies of a point,
-whose results are dropped.
+engines, and spectra. Small models gain most. Each point keeps its own adaptive steps, and
+values agree with separate solves within numerical precision. Points where a loss rate is
+zero are solved apart from those where it is not. JAX compiles once for a batch size, so a
+smaller batch is filled up with copies of a point, whose results are dropped.
 
-If a batch fails, its points run again one at a time, and only those that fail alone are
-recorded as failed. If it runs out of memory, the rest of the sweep also runs one at a
-time; a smaller N may fit. The log names either case. The sweep's `result.toml` records
-`batch`, and each point's record how many of the sweep's points were solved in its call.
+With `batch = "auto"`, the engine chooses N when the job starts: enough points to keep the
+GPU busy, as far as they should fit in its memory, in equal batches. For density matrices
+this is about 1,000 points with 30 states and 44 with 150. Above about 350 states one point
+nearly fills the GPU, so points run one at a time. The choice rests on estimates from the
+base, so give a number where another one works better. A large ket model needs one if its
+base has a coupling at zero: the operators of the other points then take more memory than
+the base shows.
+
+A batch is solved once. A point that does not finish within `max_steps` is recorded as
+failed, and the others keep their results. A batch ends with its slowest point, so a
+failing point holds up the others until it reaches that limit. Where points may fail, a
+lower `max_steps` in the base shortens the wait, but it must leave enough steps for the
+good points. If the whole batch fails, as when memory runs out, the sweep ends `failed`
+with its finished points readable, and a smaller N may fit. The sweep's `result.toml`
+records N as `batch`, and each point's record how many of the sweep's points were solved in
+its call.
 
 A point that fails in building or solving is recorded and the sweep continues. Its
 grid entry is `nan` in `result.toml` and the array archive, and `null` in `read-run`
