@@ -49,13 +49,13 @@ def qubits(count, coupling):
     return ConstructedSystem("m", (2,) * count, "declared", {}, tuple(terms), {})
 
 
-def exchange(sizes, coupling):
-    """Equal modes that only exchange excitations, so that nothing changes their total number."""
-    pairs, modes = [coupling / 2] * (len(sizes) - 1), (5.0,) * len(sizes)
+def exchange(size, frequencies, couplings):
+    """Modes that only exchange excitations, so that nothing changes their total number."""
+    sizes, pairs = (size,) * len(frequencies), [coupling / 2 for coupling in couplings]
     names = tuple(f"{mode}{side}" for mode in range(len(pairs)) for side in (mode, mode + 1))
-    terms = chain(sizes, modes, pairs).hamiltonian_terms
-    terms += chain(sizes, modes, pairs, names).hamiltonian_terms[len(sizes) :]
-    return ConstructedSystem("m", tuple(sizes), "declared", {}, terms, {})
+    terms = chain(sizes, frequencies, pairs).hamiltonian_terms
+    terms += chain(sizes, frequencies, pairs, names).hamiltonian_terms[len(sizes) :]
+    return ConstructedSystem("m", sizes, "declared", {}, terms, {})
 
 
 def lost(size):
@@ -98,7 +98,7 @@ CASES = {
     "equal levels, coupled": (6, [qubits(8, 0.01), qubits(8, 0.02)]),
     "lost directions": (6, [lost(200), lost(200)]),
     # The lowest levels have more excitations than any of the lowest states without coupling.
-    "hidden levels": (3, [exchange((6, 6, 6), 4.0 + k) for k in range(2)]),
+    "hidden levels": (3, [exchange(6, (5.0,) * 3, [4.0 + k] * 2) for k in range(2)]),
     "small": (5, [chain((6, 5), (5 + 0.1 * k, 6.2), [0.05]) for k in range(3)]),
     "small, complex": (30, [chain((6, 5), (5, 6 + k), [0.05], ("00",)) for k in range(3)]),
     "small, cut": (3, [chain((4, 4, 4), (5 + k,) * 3, [0.0, 0.0]) for k in range(2)]),
@@ -123,6 +123,29 @@ def test_a_batch_finds_the_states_of_full_diagonalizations(case, engine, device)
         [(energies, states, _)] = solver.lowest_states([system], levels, False, method)
         assert states is None
         np.testing.assert_allclose(energies, outcome[0], rtol=0, atol=1e-9)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize(
+    "offsets, couplings",
+    [
+        ((27, 30, 24, 21, 18, 15, 12, 9, 6, 3, 0), [0.029] + [1e-6] * 9),
+        ((27, 30, 600, 0, 3, 6, 9, 12, 15, 18, 21, 24), [0.0286] + [1e-5] * 10),
+    ],
+)
+def test_davidson_finds_a_level_just_below_many_others(offsets, couplings, device):
+    """The first pair's coupling lowers a level that is not among the lowest bare states."""
+    pytest.importorskip("jax")
+    frequencies = [5 + 0.001 * offset for offset in offsets]
+    one_excitation = np.diag(frequencies) + np.diag(couplings, 1) + np.diag(couplings, -1)
+    expected = [0, np.linalg.eigvalsh(one_excitation)[0]]
+    system = exchange(2, frequencies, couplings)
+    harder = exchange(2, frequencies, [0.9, *couplings[1:]])
+    solver = JaxEigensolver(device)
+    [alone] = solver.lowest_states([system], 2, False, "jax-davidson")
+    beside, _ = solver.lowest_states([system, harder], 2, False, "jax-davidson")
+    for energies, *_ in (alone, beside):
+        np.testing.assert_allclose(energies, expected, rtol=0, atol=1e-9)
 
 
 @pytest.mark.parametrize("device", DEVICES)

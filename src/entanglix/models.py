@@ -396,6 +396,8 @@ def eigensystem(
         from entanglix.engines.cudensitymat import lowest_states
 
         return *lowest_states(system, count, states), solver
+    if solver not in ("scipy-eigh", "scipy-eigsh"):
+        raise ValueError(f"eigensystem has no solver {solver}")
     matrix = system.hamiltonian_ghz
     if solver == "scipy-eigh":
         full, lowest = matrix.full(), [0, count - 1]
@@ -405,8 +407,6 @@ def eigensystem(
             energies, vectors = eigh(full, subset_by_index=lowest)
             return energies, vectors.astype(complex, copy=False), "scipy-eigh"
         return eigh(full, subset_by_index=lowest, eigvals_only=True), None, "scipy-eigh"
-    if solver != "scipy-eigsh":
-        raise ValueError(f"eigensystem has no solver {solver}")
     matrix = matrix.to("CSR").data.as_scipy()
     if is_real(matrix.data):
         matrix = matrix.real

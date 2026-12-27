@@ -929,7 +929,7 @@ def test_a_spectral_sweep_on_a_gpu_needs_jax(tmp_path, monkeypatch, launched_gpu
     path = spectral_points(tmp_path, "cuda")
     base = path.with_name("simulate.toml")
     base.write_text(tomli_w.dumps(_load_record(base) | {"engine": "cudensitymat"}))
-    for name in ("named", "rerun", "missing"):
+    for name in ("named", "rerun", "unknown", "missing"):
         (tmp_path / name).mkdir()
     with pytest.raises(EngineSelectionError, match="cudensitymat solves single spectra"):
         compile_sweep(path, tmp_path / "named", [], ROOT)
@@ -939,6 +939,9 @@ def test_a_spectral_sweep_on_a_gpu_needs_jax(tmp_path, monkeypatch, launched_gpu
     (tmp_path / "source/run.toml").write_text(tomli_w.dumps({"engine": "cudensitymat"}))
     with pytest.raises(EngineSelectionError, match="cudensitymat solves single spectra"):
         compile_sweep(path, tmp_path / "rerun", [], ROOT, replay_source=tmp_path / "source")
+    (tmp_path / "source/run.toml").write_text(tomli_w.dumps({"engine": "other"}))
+    with pytest.raises(ValueError, match="spectrum requires engine .* on device cuda, not other"):
+        compile_sweep(path, tmp_path / "unknown", [], ROOT, replay_source=tmp_path / "source")
     base.write_text(tomli_w.dumps(_load_record(base) | {"engine": "jax-davidson"}))
 
     def installed(package):

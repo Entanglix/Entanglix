@@ -52,14 +52,18 @@ apply. They find the `levels` lowest states:
 | CUDA | `jax-filter` | A sweep, by default, or a single spectrum |
 | CUDA | `jax-davidson` | A sweep or a single spectrum |
 
-On CUDA, name the engine that suits the model's couplings. Compare a coupling's matrix
-element between the lowest levels, in GHz, with the frequencies of the modes it joins:
+On CUDA, name the engine that suits the model's couplings. Divide the absolute value of each
+coupling's matrix element between the lowest levels, in GHz, by the lower transition frequency
+of the two modes that it joins. The largest ratio counts, in the whole model and over the
+whole sweep:
 
-| Couplings | Single spectrum | Sweep |
+| Largest ratio | Single spectrum | Sweep |
 |---|---|---|
-| Up to about half of the frequencies | `jax-davidson` | `jax-davidson` |
-| Stronger, up to about a million states | `jax-filter` | `jax-filter` |
-| Stronger, larger models | `cudensitymat` | `jax-filter` |
+| Up to about a half | `jax-davidson` | `jax-davidson` |
+| Above, up to about a million states | `jax-filter` | `jax-filter` |
+| Above, larger models | `cudensitymat` | `jax-filter` |
+
+This tells which engine is likely to be the fastest, not which results are correct.
 
 - **`scipy`** uses `eigsh` where the Hamiltonian is stored sparse, its dimension is at least
   1000 and `levels` is below 5% of it, and `eigh` otherwise.
@@ -68,7 +72,8 @@ element between the lowest levels, in GHz, with the frequencies of the modes it 
 - **`jax-davidson`** starts from the states without couplings and corrects them. For
   couplings of a few percent of the frequencies, it is usually 5 to 20 times faster than
   `jax-filter` in sweeps and large models, and it needs the least memory. Stronger couplings
-  slow it down, and it can fail to converge; the message then suggests `jax-filter`.
+  slow it down, as do levels within about 1 MHz of each other. It can then fail to converge,
+  and the message suggests `jax-filter`.
 - **`jax-filter`** depends little on the couplings. It needs the most memory: on a GPU
   with 96 GB, it held about 23 million states, and the other two 50 million or more.
 
@@ -420,13 +425,16 @@ additional threads. A worker that ends unexpectedly, as when memory runs out, en
 sweep `failed`. After an error that ends the sweep, points already given to a worker
 finish and no other starts.
 
-With `batch = N`, the GPU solves the next N points in grid order in one call. Spectra need
-nothing more. Dynamics need dynamiqs, so the base names `engine = "dynamiqs"`; the launch
-refuses other engines. Small models gain most. Each point takes its own number of steps,
-and values agree with separate solves within numerical precision. In dynamics, points where
-a loss rate is zero are solved apart from those where it is not. JAX compiles once for a
-batch size, so a smaller batch is filled up with copies of a point, whose results are
-dropped. `batch` has no effect where construction has already solved every point.
+With `batch = N`, the GPU solves the next N points in grid order in one call. Spectra
+need nothing more. Dynamics need dynamiqs, so the base names `engine = "dynamiqs"`; the
+launch refuses other engines. Small models gain most. Values agree with separate solves
+within numerical precision, except for spectral levels that lie [very close
+together](#specification). In dynamics, each point takes its own number of steps, and
+points where a loss rate is zero are solved apart from those where it is not. With
+`jax-davidson`, the points of a batch share their rounds until the last one has
+converged. JAX compiles once for a batch size, so a smaller batch is filled up with
+copies of a point, whose results are dropped. `batch` has no effect where construction
+has already solved every point.
 
 With `batch = "auto"`, the engine chooses N when the job starts: enough points to keep the
 GPU busy, as far as they should fit in its memory, in equal batches. It gives about:

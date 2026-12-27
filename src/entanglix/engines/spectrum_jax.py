@@ -304,13 +304,19 @@ def _davidson(apply, kind, levels, diagonals, matrices, bounds):
         jnp.zeros((points, room, room), kind),
         jnp.zeros((points, room), bool),
     )
-    _, lowest = jax.lax.top_k(-diagonals, block)
+    negated, lowest = jax.lax.top_k(-diagonals, block)
+    # The random part finds levels that no coupling joins to these bare states. It is largest
+    # near the levels asked for, or a large model would leave too little of it there, and has a
+    # floor for a level that a strong coupling brings down from far above.
+    above = jnp.maximum(diagonals + negated[:, levels - 1 : levels], 0)
+    weights = 1 / (above + 0.1 * (negated[:, :1] - negated[:, -1:]) + 1e-6)
+    weights = 0.1 * weights / jnp.linalg.norm(weights, axis=1, keepdims=True)
+    weights = jnp.maximum(weights, 1e-3 / size**0.5)
     for place in range(0, block, levels):
         chosen = lowest[:, place : place + levels]
         count = chosen.shape[1]
-        # The small random part finds states that no coupling joins to these bare ones.
-        rows = 1e-3 / size**0.5 * jax.random.normal(jax.random.key(place), (count, size))
-        rows = jnp.broadcast_to(rows, (points, count, size)).astype(kind)
+        rows = weights[:, None] * jax.random.normal(jax.random.key(place), (count, size))
+        rows = rows.astype(kind)
         rows = rows.at[jnp.arange(points)[:, None], jnp.arange(count), chosen].add(1)
         state = widened(*state[:3], fresh(rows, state[0], state[2]), place)
 

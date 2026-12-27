@@ -97,7 +97,9 @@ class ExecutionPlan(StrictModel):
             raise ValueError(f"{self.kind} must not contain levels")
         if self.kind == "spectrum" and self.engine not in SPECTRUM_ENGINES[self.device]:
             engines = " or ".join(SPECTRUM_ENGINES[self.device])
-            raise ValueError(f"spectrum requires engine {engines} on device {self.device}")
+            raise ValueError(
+                f"spectrum requires engine {engines} on device {self.device}, not {self.engine}"
+            )
         if self.engine == "cudensitymat" and self.device != "cuda":
             raise ValueError("cudensitymat requires device cuda")
         if self.engine == "qutip-cpu" and self.device != "cpu":

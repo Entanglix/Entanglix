@@ -181,9 +181,8 @@ def compile_base(
         pinned_engine = _load_record(replay_source / "run.toml")["engine"]
     if spec.kind == "spectrum":
         device = spec.needs.device
-        engines = SPECTRUM_ENGINES[device]
-        default = pinned_engine if pinned_engine in engines else engines[-1 if sweep else 0]
-        definition.update(engine=spec.engine or default, device=device)
+        default = SPECTRUM_ENGINES[device][-1 if sweep else 0]
+        definition.update(engine=spec.engine or pinned_engine or default, device=device)
     if spec.levels is not None:
         definition["levels"] = spec.levels
     if spec.labels is not None:
