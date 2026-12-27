@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
-from functools import cache
+from functools import cache, partial
 from typing import Any, Literal
 
 import numpy as np
@@ -33,32 +34,50 @@ class JaxEvolutionResult:
     diagnostics: dict[str, object]
 
 
+# The largest batch solved so far, and the diagonals each operator has had. They last as long as
+# the code that JAX compiled for them.
+_earlier_batches = {}
+
+
 @cache
-def _compiled_evolution():
+def _compiled_evolution(batched=False):
     import jax
 
-    return jax.jit(_evolve, static_argnames=("carrier_mask", "kets", "final_only"))
+    def evolve(*arguments, **fixed):
+        solve = partial(_evolve, **fixed)
+        if batched:
+            # The output times and the method are shared.
+            solve = jax.vmap(solve, in_axes=(0, 0, 0, 0, 0, 0, None, None))
+        return solve(*arguments)
+
+    return jax.jit(evolve, static_argnames=("dimensions", "carrier_mask", "final_only"))
 
 
 def _evolve(
+    operators,
     state,
-    base,
-    drives,
-    collapse,
     controls,
-    times,
     carriers,
     frame_levels,
     observables,
+    times,
     method,
+    dimensions,
     carrier_mask,
-    kets,
     final_only,
 ):
-    """The lab-frame states, or only the last one, and the expectation values at every time."""
+    """The lab-frame states, or only the last one, and the expectation values at every time.
+
+    The operators are the Hamiltonian without its drives, one for each control, and the losses.
+    """
     import dynamiqs as dq
     import jax
     import jax.numpy as jnp
+
+    base, *others = _qarrays(operators, dimensions)
+    drives, collapse = others[: len(controls)], others[len(controls) :]
+    kets = state.ndim == 1
+    state = dq.asqarray(state[:, None] if kets else state, dims=dimensions)
 
     def hamiltonian(values):
         total = base
@@ -127,29 +146,137 @@ def _evolve(
     return observe(saved, times)
 
 
-def _qarrays(operators, dimensions):
-    """QuTiP operators for dynamiqs: by diagonals when QuTiP stores all of them sparse, else dense.
+def _stored(solves):
+    """Each solve's QuTiP operators by diagonals when QuTiP stores all of them sparse, else dense.
 
     One dense operator would make dynamiqs convert the rest, with a warning each time.
     """
-    import dynamiqs as dq
     from qutip.core.data import Dense
 
-    if any(isinstance(operator.data, Dense) for operator in operators):
-        return [dq.asqarray(operator.full(), dims=dimensions) for operator in operators]
-    arrays = []
-    for operator in operators:
-        # Passed one by one: dynamiqs forms the dense matrix of a QuTiP operator first.
-        stored = operator.to("Dia").data.as_scipy()
-        size = stored.shape[0]
-        diagonals = {
-            int(offset): values[max(offset, 0) : size + min(offset, 0)]
-            for offset, values in zip(stored.offsets, stored.data)
+    if any(isinstance(operator.data, Dense) for operators in solves for operator in operators):
+        return [[operator.full() for operator in operators] for operators in solves]
+    return [[_diagonals(operator) for operator in operators] for operators in solves]
+
+
+def _diagonals(operator):
+    """The diagonals a QuTiP operator stores, by offset."""
+    stored = operator.to("Dia").data.as_scipy()
+    size = stored.shape[0]
+    # A zero operator stores no diagonal, and dynamiqs needs one.
+    return {
+        int(offset): values[max(offset, 0) : size + min(offset, 0)]
+        for offset, values in zip(stored.offsets, stored.data)
+    } or {0: np.zeros(size, dtype=complex)}
+
+
+def _aligned(solves, offsets, size):
+    """Operators stored by diagonals, each with the ones in its set of ``offsets`` and its own.
+
+    The sets gain what the solves bring.
+    """
+    if not isinstance(solves[0][0], dict):
+        return solves
+    for operators in solves:
+        for known, operator in zip(offsets, operators, strict=True):
+            known.update(operator)
+
+    def padded(operator, known):
+        return {
+            offset: operator.get(offset, np.zeros(size - abs(offset), complex)) for offset in known
         }
-        # A zero operator stores no diagonal, and dynamiqs needs one.
-        diagonals = diagonals or {0: np.zeros(size, dtype=complex)}
-        arrays.append(dq.sparsedia_from_dict(diagonals, dims=dimensions))
-    return arrays
+
+    return [list(map(padded, operators, offsets)) for operators in solves]
+
+
+def _qarrays(operators, dimensions):
+    """Stored operators for dynamiqs, which forms the dense matrix of a QuTiP operator first."""
+    import dynamiqs as dq
+
+    return [
+        (dq.sparsedia_from_dict if isinstance(operator, dict) else dq.asqarray)(
+            operator, dims=dimensions
+        )
+        for operator in operators
+    ]
+
+
+def _arguments(system, request, normalized, prepared, controls):
+    """What `_evolve` takes for one solve, with QuTiP's operators, and what is fixed in its code."""
+    names = sorted(controls)
+    if normalized.frame is None:
+        base = system.hamiltonian_ghz
+    else:
+        base = full_matrix(prepared.hamiltonian, system.dimensions)
+    drives = [full_matrix(prepared.drives[name], system.dimensions) for name in names]
+    operators = [
+        *(2 * np.pi * operator for operator in (base, *drives)),
+        *(full_matrix(terms, system.dimensions) for terms in prepared.collapse),
+    ]
+    carriers = [prepared.carriers.get(name) for name in names]
+    arguments = (
+        prepared.initial_state(normalized),
+        tuple(controls[name] for name in names),
+        np.array(
+            [
+                (carrier.frequency_ghz, carrier.phase_rad) if carrier else (0.0, 0.0)
+                for carrier in carriers
+            ]
+        ).reshape(len(names), 2),
+        prepared.frame_levels_ghz,
+        {
+            name: [(term.coefficient_ghz, term.factors) for term in terms]
+            for name, terms in normalized.observables.items()
+        },
+    )
+    fixed = {
+        "dimensions": tuple(system.dimensions),
+        "carrier_mask": tuple(carrier is not None for carrier in carriers),
+        "final_only": request.final_only,
+    }
+    return operators, arguments, fixed
+
+
+def _method(normalized):
+    import dynamiqs as dq
+
+    return dq.method.Tsit5(
+        atol=normalized.atol, rtol=normalized.rtol, max_steps=normalized.max_steps
+    )
+
+
+def _check(states, device):
+    from jax.core import Tracer
+
+    if str(states.dtype) != "complex128":
+        raise RuntimeError("dynamiqs returned states with the wrong dtype")
+    if not isinstance(states, Tracer):
+        states.block_until_ready()
+        if any(item != device for item in states.devices()):
+            raise RuntimeError("dynamiqs returned states on the wrong device")
+
+
+def _diagnostics(normalized, prepared, device, piecewise):
+    return {
+        "segments": len(normalized.times_ns) - 1 if piecewise else 1,
+        "max_steps": normalized.max_steps,
+        "step_limit_scope": "per_solve",
+        "device_kind": device.device_kind,
+        **prepared.diagnostics,
+    }
+
+
+def _result(times, states, values, dimensions, device, diagnostics) -> EvolutionResult:
+    return EvolutionResult(
+        times_ns=times,
+        states=tuple(np.asarray(states)),
+        expectations={name: np.real_if_close(np.asarray(v)) for name, v in values.items()},
+        dimensions=dimensions,
+        engine="dynamiqs",
+        method="Tsit5",
+        dtype="complex128",
+        device=device,
+        diagnostics=diagnostics,
+    )
 
 
 class DynamiqsIntegrator:
@@ -159,24 +286,98 @@ class DynamiqsIntegrator:
 
     def capabilities(self) -> EngineCapabilities:
         return EngineCapabilities(
-            "dynamiqs", "cuda" if self.device_kind == "gpu" else "cpu", True, True, kets=True
+            "dynamiqs",
+            "cuda" if self.device_kind == "gpu" else "cpu",
+            True,
+            True,
+            batched=True,
+            kets=True,
         )
+
+    def _device(self):
+        """The chosen device, with JAX and dynamiqs set up."""
+        try:
+            jax = configured_jax()
+            import dynamiqs as dq
+        except ImportError as exc:
+            raise RuntimeError("install the differentiable extra to use dynamiqs") from exc
+
+        dq.set_precision("double")
+        try:
+            return jax.devices(self.device_kind)[self.device_id]
+        except (IndexError, RuntimeError) as exc:
+            raise RuntimeError(
+                f"no {self.device_kind} device {self.device_id} is available"
+            ) from exc
 
     def evolve(self, system: ConstructedSystem, request: EvolutionInput) -> EvolutionResult:
         result = self.evolve_jax(system, request)
-        return EvolutionResult(
-            times_ns=result.times_ns,
-            states=tuple(np.asarray(result.states)),
-            expectations={
-                name: np.real_if_close(np.asarray(v)) for name, v in result.expectations.items()
-            },
-            dimensions=result.dimensions,
-            engine="dynamiqs",
-            method="Tsit5",
-            dtype="complex128",
-            device=result.device,
-            diagnostics=result.diagnostics,
+        return _result(
+            result.times_ns,
+            result.states,
+            result.expectations,
+            result.dimensions,
+            result.device,
+            result.diagnostics,
         )
+
+    def evolve_batch(self, members) -> list[EvolutionResult]:
+        """Solve pairs of a system and a request together, as this engine's solve under ``vmap``.
+
+        They have the same dimensions, terms, output times and solver settings. JAX compiles for
+        each size and each set of diagonals, so a batch smaller than an earlier one is filled up
+        with its last member, and its operators also hold the diagonals of earlier batches.
+        """
+        device = self._device()
+        import jax
+
+        solves = []
+        for system, request in members:
+            normalized = normalize_input(system, request)
+            prepared = prepare_dynamics(system, normalized)
+            controls = normalized.drive_amplitudes_ghz
+            inputs = _arguments(system, request, normalized, prepared, controls)
+            solves.append((normalized, prepared, *inputs))
+        normalized, prepared, operators, arguments, fixed = zip(*solves, strict=True)
+        first = normalized[0]
+        if any(item != fixed[0] for item in fixed) or any(
+            (item.rtol, item.atol, item.max_steps) != (first.rtol, first.atol, first.max_steps)
+            or not np.array_equal(item.times_ns, first.times_ns)
+            for item in normalized
+        ):
+            raise EvolutionInputError(
+                "a batch shares its dimensions, carriers, output times and solver settings"
+            )
+        earlier = _earlier_batches.setdefault(
+            (*fixed[0].values(), len(operators[0])),
+            {"size": 0, "offsets": [set() for _ in operators[0]]},
+        )
+        operators = _aligned(
+            _stored(operators), earlier["offsets"], math.prod(fixed[0]["dimensions"])
+        )
+        size = max(len(solves), earlier["size"])
+        filled = list(zip(operators, arguments, strict=True))
+        filled += filled[-1:] * (size - len(filled))
+        with jax.default_device(device):
+            stacked, others = jax.tree.map(lambda *values: np.stack(values), *filled)
+            states, values = _compiled_evolution(batched=True)(
+                stacked, *others, first.times_ns, _method(first), **fixed[0]
+            )
+            _check(states, device)
+        # Recorded only now, so that a size that ran out of memory is not filled up to.
+        earlier["size"] = size
+        states, values = jax.tree.map(np.asarray, (states, values))
+        return [
+            _result(
+                item.times_ns,
+                states[index],
+                {name: value[index] for name, value in values.items()},
+                fixed[0]["dimensions"],
+                str(device),
+                _diagnostics(item, dynamics, device, item.piecewise),
+            )
+            for index, (item, dynamics) in enumerate(zip(normalized, prepared, strict=True))
+        ]
 
     def evolve_jax(
         self,
@@ -188,20 +389,9 @@ class DynamiqsIntegrator:
         """Evolve with JAX controls; model construction and request validation stay outside autodiff."""
         normalized = normalize_input(system, request)
         prepared = prepare_dynamics(system, normalized)
-        try:
-            jax = configured_jax()
-            import dynamiqs as dq
-            import jax.numpy as jnp
-        except ImportError as exc:
-            raise RuntimeError("install the differentiable extra to use dynamiqs") from exc
-
-        dq.set_precision("double")
-        try:
-            device = jax.devices(self.device_kind)[self.device_id]
-        except (IndexError, RuntimeError) as exc:
-            raise RuntimeError(
-                f"no {self.device_kind} device {self.device_id} is available"
-            ) from exc
+        device = self._device()
+        import jax
+        import jax.numpy as jnp
 
         with jax.default_device(device):
             controls = {}
@@ -227,68 +417,19 @@ class DynamiqsIntegrator:
                     raise EvolutionInputError(f"drive {name!r} amplitude must be finite")
                 controls[name] = value.astype(jnp.float64)
             piecewise = any(value.ndim == 1 for value in controls.values())
-            initial = prepared.initial_state(normalized)
-            state = dq.asqarray(
-                initial[:, None] if request.kets else initial, dims=system.dimensions
+            operators, arguments, fixed = _arguments(
+                system, request, normalized, prepared, controls
             )
-            names = sorted(controls)
-            if normalized.frame is None:
-                base = system.hamiltonian_ghz
-            else:
-                base = full_matrix(prepared.hamiltonian, system.dimensions)
-            drives = [full_matrix(prepared.drives[name], system.dimensions) for name in names]
-            base_hamiltonian, *operators = _qarrays(
-                [
-                    *(2 * np.pi * operator for operator in (base, *drives)),
-                    *(full_matrix(terms, system.dimensions) for terms in prepared.collapse),
-                ],
-                system.dimensions,
-            )
-
-            method = dq.method.Tsit5(
-                atol=normalized.atol, rtol=normalized.rtol, max_steps=normalized.max_steps
-            )
-            carriers = [prepared.carriers.get(name) for name in names]
+            [stored] = _stored([operators])
             states, values = _compiled_evolution()(
-                state,
-                base_hamiltonian,
-                tuple(operators[: len(names)]),
-                tuple(operators[len(names) :]),
-                tuple(controls[name] for name in names),
-                jnp.asarray(normalized.times_ns),
-                jnp.asarray(
-                    [
-                        (carrier.frequency_ghz, carrier.phase_rad) if carrier else (0.0, 0.0)
-                        for carrier in carriers
-                    ]
-                ).reshape(len(names), 2),
-                prepared.frame_levels_ghz,
-                {
-                    name: [(term.coefficient_ghz, term.factors) for term in terms]
-                    for name, terms in normalized.observables.items()
-                },
-                method,
-                carrier_mask=tuple(carrier is not None for carrier in carriers),
-                kets=request.kets,
-                final_only=request.final_only,
+                stored, *arguments, normalized.times_ns, _method(normalized), **fixed
             )
-            if str(states.dtype) != "complex128":
-                raise RuntimeError("dynamiqs returned states with the wrong dtype")
-            if not isinstance(states, jax.core.Tracer):
-                states.block_until_ready()
-                if any(item != device for item in states.devices()):
-                    raise RuntimeError("dynamiqs returned states on the wrong device")
+            _check(states, device)
         return JaxEvolutionResult(
             times_ns=normalized.times_ns,
             states=states,
             expectations=values,
             dimensions=system.dimensions,
             device=str(device),
-            diagnostics={
-                "segments": len(normalized.times_ns) - 1 if piecewise else 1,
-                "max_steps": normalized.max_steps,
-                "step_limit_scope": "per_solve",
-                "device_kind": device.device_kind,
-                **prepared.diagnostics,
-            },
+            diagnostics=_diagnostics(normalized, prepared, device, piecewise),
         )

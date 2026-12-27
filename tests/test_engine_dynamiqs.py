@@ -6,14 +6,23 @@ import logging
 import os
 import subprocess
 import sys
+import tomllib
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
+import tomli_w
 
-from entanglix.engines import Carrier, EvolutionInput, QuTiPIntegrator
-from entanglix.engines.dynamiqs_jax import DynamiqsIntegrator, _qarrays
+from entanglix.engines import (
+    Carrier,
+    EvolutionInput,
+    EvolutionInputError,
+    QuTiPIntegrator,
+    RotatingFrame,
+    dynamiqs_jax,
+)
+from entanglix.engines.dynamiqs_jax import DynamiqsIntegrator, _qarrays, _stored
 from entanglix.models import TensorTerm, load_system
 
 ROOT = Path(__file__).resolve().parents[1] / "examples"
@@ -128,7 +137,8 @@ def test_operators_kept_by_diagonals_evolve_and_differentiate(zero):
     if zero == "drive":
         system = replace(system, drive_terms={"position_drive": none})
     operators = [system.hamiltonian_ghz, system.drives["position_drive"]]
-    for array, operator in zip(_qarrays(operators, system.dimensions), operators, strict=True):
+    [stored] = _stored([operators])
+    for array, operator in zip(_qarrays(stored, system.dimensions), operators, strict=True):
         assert array.layout is dynamiqs.dia
         np.testing.assert_allclose(np.asarray(array.to_jax()), operator.full(), atol=1e-14)
     request = EvolutionInput(
@@ -208,6 +218,109 @@ def test_drive_gradient_through_evolution(device, piecewise, record_property):
     record_property("gradient_units", "expectation/GHz")
     record_property("device", "cuda" if device == "gpu" else "cpu")
     record_property("gradient_dtype", str(derivative.dtype))
+
+
+def readouts(ng, coupling, **changes):
+    """The readout example at each offset charge and coupling."""
+    document = tomllib.loads((ROOT / "readout/system.toml").read_text())
+    systems = []
+    for charge, strength in zip(ng, coupling, strict=True):
+        document["model"]["subsystems"][0]["ng"] = charge
+        document["model"]["interactions"][0]["coefficient"]["value"] = strength
+        content = tomli_w.dumps(document).encode()
+        system = load_system(ROOT / "readout/system.toml", content=content)
+        systems.append(replace(system, **changes))
+    return systems
+
+
+def readout_request(system, drive, **changes):
+    ket = np.zeros(system.dimensions, dtype=complex)
+    ket[0, 0] = ket[1, 0] = 2**-0.5
+    request = EvolutionInput(
+        ket.ravel(),
+        np.linspace(0, 4, 5),
+        {"photons": system.operator_terms["r.number"]},
+        {"readout": drive},
+        carriers={"readout": Carrier(7.0)},
+        frame=RotatingFrame({"q": 7.0, "r": 7.0}, True),
+        final_only=True,
+    )
+    return replace(request, **changes)
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("gpu", marks=pytest.mark.gpu)])
+@pytest.mark.parametrize(
+    "case", ["last state", "every state", "one value per interval", "lab", "kets"]
+)
+def test_a_batch_agrees_with_separate_solves(case, device):
+    """At ng = 0 the charge operator lacks diagonals that it has elsewhere."""
+    pytest.importorskip("dynamiqs")
+    lossless = {"dissipator_terms": {}} if case == "kets" else {}
+    systems = readouts([0.0, 0.2, 0.5], [0.075, 0.0, 0.075], **lossless)
+    charges = [
+        _stored([[system.drives["readout"], system.hamiltonian_ghz]])[0][1] for system in systems
+    ]
+    assert len(set(map(len, charges))) > 1
+    drives, changes = [0.0, 0.01, 0.02], {}
+    if case == "every state":
+        changes = {"final_only": False}
+    if case == "one value per interval":
+        drives = [np.linspace(0, drive, 4) for drive in drives]
+    if case == "lab":
+        changes = {"frame": None, "times_ns": np.linspace(0, 1, 3)}
+    if case == "kets":
+        changes = {"kets": True}
+    members = [
+        (system, readout_request(system, drive, **changes))
+        for system, drive in zip(systems, drives, strict=True)
+    ]
+    engine = DynamiqsIntegrator(device)
+    results = engine.evolve_batch(members)
+    for result, member in zip(results, members, strict=True):
+        alone = engine.evolve(*member)
+        assert len(result.states) == len(alone.states)
+        np.testing.assert_allclose(result.states, alone.states, rtol=0, atol=1e-9)
+        np.testing.assert_allclose(
+            result.expectations["photons"], alone.expectations["photons"], rtol=0, atol=1e-9
+        )
+        for name in ("times_ns", "states", "expectations"):
+            object.__setattr__(result, name, None), object.__setattr__(alone, name, None)
+        assert result == alone
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("gpu", marks=pytest.mark.gpu)])
+def test_later_batches_reuse_compilation(device, caplog, monkeypatch):
+    """A smaller batch is filled up, and diagonals that it lacks are kept as zeros."""
+    jax = pytest.importorskip("jax")
+    pytest.importorskip("dynamiqs")
+    monkeypatch.setattr(dynamiqs_jax, "_earlier_batches", {})
+    systems = readouts([0.2, 0.3, 0.1, 0.0, 0.5], [0.075] * 5)
+    members = [(system, readout_request(system, 0.01)) for system in systems]
+    engine = DynamiqsIntegrator(device)
+    engine.evolve_batch(members[:3])
+    with caplog.at_level(logging.WARNING), jax.log_compiles(True):
+        results = engine.evolve_batch(members[3:]) + engine.evolve_batch(members[4:])
+    assert not [record.message for record in caplog.records if "Compiling " in record.message]
+    assert len(results) == 3
+    for result, member in zip(results, [*members[3:], members[4]], strict=True):
+        np.testing.assert_allclose(result.states, engine.evolve(*member).states, rtol=0, atol=1e-9)
+
+
+def test_a_batch_shares_its_terms_times_and_settings():
+    pytest.importorskip("dynamiqs")
+    [first, second] = readouts([0.0, 0.2], [0.075] * 2)
+    engine, request = DynamiqsIntegrator("cpu"), readout_request(first, 0.01)
+    for changes in (
+        {"times_ns": np.linspace(0, 3, 5)},
+        {"rtol": 1e-8},
+        {"max_steps": 7},
+        {"final_only": False},
+        {"frame": None},
+    ):
+        with pytest.raises(EvolutionInputError, match="a batch shares"):
+            engine.evolve_batch([(first, request), (second, replace(request, **changes))])
+    with pytest.raises(ValueError):
+        engine.evolve_batch([(first, request), (replace(second, dissipator_terms={}), request)])
 
 
 def test_differentiable_controls_validate_names_shapes_and_values():

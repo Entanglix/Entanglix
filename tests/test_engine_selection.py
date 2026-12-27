@@ -54,7 +54,7 @@ def test_selection_follows_declared_needs(system_name, gradients, selected):
         available_engines={"qutip-cpu", "cudensitymat", "dynamiqs"},
         needs_gradients=gradients,
     )
-    assert result.engine == selected and result.table_id == "declared-needs-engines-v5"
+    assert result.engine == selected and result.table_id == "declared-needs-engines-v6"
     assert result.source == "rule"
 
 
@@ -178,3 +178,27 @@ def test_large_model_dispatch_and_unsupported_batch():
     assert selection.engine == "qutip-cpu"
     with pytest.raises(EngineSelectionError, match="does not support batching"):
         select_engine(system, request, available_engines={"qutip-cpu"}, batched=True)
+
+
+def test_batches_need_a_batched_engine_on_a_gpu():
+    system, request = inputs("two-level")
+    available = {"qutip-cpu", "dynamiqs", "cudensitymat"}
+
+    def select(engine, device):
+        return select_engine(
+            system,
+            request,
+            available_engines=available,
+            engine=engine,
+            device=device,
+            batched=True,
+        )
+
+    assert select("dynamiqs", "cuda").engine == "dynamiqs"
+    for engine, device, message in (
+        (None, "cuda", r"cudensitymat \(rule\) does not support batching;"),
+        ("dynamiqs", "cpu", r"dynamiqs \(spec\) does not support batching on a CPU"),
+        (None, "cpu", r"qutip-cpu \(rule\) does not support batching on a CPU"),
+    ):
+        with pytest.raises(EngineSelectionError, match=message):
+            select(engine, device)

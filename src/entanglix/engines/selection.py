@@ -130,8 +130,8 @@ def select_engine(
         unmet.append(f"device {device}")
     if needs_gradients and not row["differentiable"]:
         unmet.append("gradients")
-    if batched and not row["batched"]:
-        unmet.append("batching")
+    if batched and not (row["batched"] and device == "cuda"):
+        unmet.append("batching" if device == "cuda" else "batching on a CPU")
     if request.kets and not row["kets"]:
         unmet.append("Schrödinger evolution")
     if any(rate > 0 for _, rate in system.dissipator_terms.values()) and not row["open_system"]:

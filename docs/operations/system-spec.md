@@ -99,7 +99,7 @@ An engine runs a computation in this order:
 3. The user's default for the declared device, from `ENTANGLIX_ENGINES` in the environment of the process that prepares runs (the shell for CLI commands, the MCP server's configuration for agents), for example `ENTANGLIX_ENGINES="cpu=my-engine,cuda=cudensitymat"`.
 4. The built-in rule on declared needs.
 
-The bundled [TOML table](../../src/entanglix/engines/selection.toml) has `format_version = 1` and `table_id = "declared-needs-engines-v5"`. It gives the built-in rule and the capabilities of the built-in engines:
+The bundled [TOML table](../../src/entanglix/engines/selection.toml) has `format_version = 1` and `table_id = "declared-needs-engines-v6"`. It gives the built-in rule and the capabilities of the built-in engines:
 
 | Declared need | Built-in rule |
 |---|---|
@@ -107,7 +107,7 @@ The bundled [TOML table](../../src/entanglix/engines/selection.toml) has `format
 | No gradients, declared CUDA device | cuDensityMat |
 | Gradients | dynamiqs on the declared CPU or CUDA device |
 | Schrödinger evolution | As above; every built-in engine declares `kets`, and a plugin must |
-| Batching | Refuse until an engine advertises it |
+| Batching | As above, on a declared CUDA device; refused unless the engine is `batched`, as dynamiqs is |
 
 Plugin engines are discovered through the `entanglix.integrators` entry-point group; each entry loads a factory returning an object with the `Integrator` interface (`capabilities()` and `evolve(system, request)`). Plugin names must differ from the built-in names and from each other. A plugin's declared device, open-system support and `kets` (false when omitted) are checked; plugin engines serve runs without gradients or batching, whatever they declare.
 

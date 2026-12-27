@@ -73,6 +73,12 @@ class EvolutionResult:
 
 
 class Integrator(Protocol):
+    """An engine; one that is ``batched`` also has ``evolve_batch``.
+
+    It takes pairs of a system and a request that differ only in values, and returns a result for
+    each.
+    """
+
     def capabilities(self) -> EngineCapabilities: ...
 
     def evolve(self, system: ConstructedSystem, request: EvolutionInput) -> EvolutionResult: ...
