@@ -180,7 +180,10 @@ def check_labels(system: ConstructedSystem, labels: Labels | None, levels: int) 
         raise ValueError("labels: only a composite or a hierarchical circuit has product states")
     dimension = math.prod(system.dimensions)
     if labels.method == "LX" and levels != dimension:
-        raise ValueError(f"labels: LX needs every state; set levels = {dimension} on device cpu")
+        raise ValueError(
+            f"labels: LX needs every state; set levels = {dimension} on device cpu or with "
+            "engine jax"
+        )
     if labels.order is not None and sorted(labels.order) != sorted(system.subsystem_ids):
         raise ValueError(f"labels.order must name each of {list(system.subsystem_ids)} once")
 
@@ -347,10 +350,14 @@ def solve_spectrum(
     levels: int,
     labels: Labels | None = None,
     solver: str | None = None,
+    solved=None,
 ) -> Spectrum:
-    """The model's lowest ``levels`` states, solved once, and their labels."""
+    """The model's lowest ``levels`` states, solved once, and their labels.
+
+    ``solved`` is what `eigensystem` gives, where JAX has solved the model.
+    """
     check_labels(system, labels, levels)
-    energies, vectors, method = eigensystem(system, levels, solver=solver)
+    energies, vectors, method = solved or eigensystem(system, levels, solver=solver)
     assigned = None
     if labels is not None and labels.method == "LX":
         children = system.provenance.get("subsystems", {})

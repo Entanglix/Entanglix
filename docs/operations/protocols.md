@@ -42,19 +42,36 @@ estimate. CUDA requests require exactly one visible GPU, selected automatically;
 `CUDA_VISIBLE_DEVICES` can restrict visibility. Its UUID is recorded in the attempt,
 not the portable protocol.
 
-A spectrum takes no `engine` and no gradients, and default engines do not apply to it.
-Its device chooses what finds the `levels` lowest states:
+A spectrum takes no gradients. It has engines of its own, to which default engines do not
+apply. They find the `levels` lowest states:
 
-- **CPU:** SciPy, recorded as the engine `scipy`: `eigsh` where the Hamiltonian is stored
-  sparse, its dimension is at least 1000 and `levels` is below 5% of it, and `eigh`
-  otherwise. A sweep uses the solver chosen for its base model at every point.
-- **CUDA:** cuDensityMat's Krylov eigensolver, recorded as `cudensitymat`. It works on the
-  model's tensor terms, without its full matrix. It finds at most about a tenth of the
-  states: the launch refuses more `levels`, and so `LX` labels, which need every state. A
-  run, or a point of a sweep, fails when the solver does not converge.
+| Device | Engine | Used for |
+|---|---|---|
+| CPU | `scipy` | Every spectrum |
+| CUDA | `cudensitymat` | A single spectrum, unless its spec names `jax` |
+| CUDA | `jax` | A single spectrum that names it, and every sweep |
 
-A circuit with one coordinate is not solved again after its construction, on either
-device. The result's `method` names the solver.
+- **`scipy`** uses `eigsh` where the Hamiltonian is stored sparse, its dimension is at least
+  1000 and `levels` is below 5% of it, and `eigh` otherwise.
+- **`cudensitymat`** is cuDensityMat's Krylov eigensolver. It works on the model's tensor
+  terms, without the full matrix, and holds larger models than `jax`. It finds at most
+  about a tenth of the states: the launch refuses more `levels`, and so `LX` labels, which
+  need every state.
+- **`jax`** takes any number of `levels`, so `LX` labels work too. For up to 128 states,
+  or when `levels` is 5% of the states or more, `jax-eigh` diagonalizes the full matrix,
+  which JAX could not do above about 11,580 states. Otherwise `jax-chebyshev` finds the
+  lowest states from the tensor terms, until every residual is at most `1e-8 GHz`.
+
+The result's `method` names the solver. A sweep uses the one chosen for its base model at
+every point. A run, or a point of a sweep, fails when its solver does not converge. A
+circuit with one coordinate is not solved again after its construction, on either device.
+
+Two states whose energies are very close can come out of a successful `jax-chebyshev` solve
+mixed, or one in place of the other, because its residuals cannot tell them apart. Their
+labels and quantities are then wrong too. This was seen for energies up to about `1e-7 GHz`
+apart, which is not a guaranteed limit. If `levels` cuts through a larger group of
+such states than its block holds, `levels + max(8, levels // 2)`, it may not converge.
+Neither applies from 5% of the states on, where the full matrix is diagonalized.
 
 For `"lindblad"` and `"schrodinger"`, `[evolution]` supplies:
 
@@ -388,26 +405,33 @@ additional threads. A worker that ends unexpectedly, as when memory runs out, en
 sweep `failed`. After an error that ends the sweep, points already given to a worker
 finish and no other starts.
 
-With `batch = N`, the GPU solves the next N points in grid order in one call. This is for
-dynamics on dynamiqs, so the base names `engine = "dynamiqs"`; the launch refuses other
-engines, and spectra. Small models gain most. Each point keeps its own adaptive steps, and
-values agree with separate solves within numerical precision. Points where a loss rate is
-zero are solved apart from those where it is not. JAX compiles once for a batch size, so a
-smaller batch is filled up with copies of a point, whose results are dropped.
+With `batch = N`, the GPU solves the next N points in grid order in one call. Spectra need
+nothing more. Dynamics need dynamiqs, so the base names `engine = "dynamiqs"`; the launch
+refuses other engines. Small models gain most. Each point takes its own number of steps,
+and values agree with separate solves within numerical precision. In dynamics, points where
+a loss rate is zero are solved apart from those where it is not. JAX compiles once for a
+batch size, so a smaller batch is filled up with copies of a point, whose results are
+dropped. `batch` has no effect where construction has already solved every point.
 
 With `batch = "auto"`, the engine chooses N when the job starts: enough points to keep the
-GPU busy, as far as they should fit in its memory, in equal batches. For density matrices
-this is about 1,000 points with 30 states and 44 with 150. Above about 350 states one point
-nearly fills the GPU, so points run one at a time. The choice rests on estimates from the
-base, so give a number where another one works better. A large ket model needs one if its
-base has a coupling at zero: the operators of the other points then take more memory than
-the base shows.
+GPU busy, as far as they should fit in its memory, in equal batches. It gives about:
 
-A batch is solved once. A point that does not finish within `max_steps` is recorded as
-failed, and the others keep their results. A batch ends with its slowest point, so a
-failing point holds up the others until it reaches that limit. Where points may fail, a
-lower `max_steps` in the base shortens the wait, but it must leave enough steps for the
-good points. If the whole batch fails, as when memory runs out, the sweep ends `failed`
+| Points | 30 states | 150 states | 1,000 states | 10,000 states |
+|---|---|---|---|---|
+| Density matrices | 1,100 | 44 | 1 | 1 |
+| Kets | 33,000 | 6,700 | 1,000 | 100 |
+| Spectra | 8,300 | 1,700 | 250 | 25 |
+
+The choice rests on estimates from the base, so give a number where another one works
+better. A large ket model needs one if its base has a coupling at zero: the operators of the
+other points then take more memory than the base shows.
+
+A batch is solved once. A point whose spectrum does not converge, or whose evolution does
+not finish within `max_steps`, is recorded as failed, and the others keep their results. A
+batch ends with its slowest point, so a failing point holds up the others until it reaches
+its limit. Where points of a dynamics sweep may fail, a lower `max_steps` in the base
+shortens the wait, but it must leave enough steps for the good points. If the whole batch
+fails, as when memory runs out, the sweep ends `failed`
 with its finished points readable, and a smaller N may fit. The sweep's `result.toml`
 records N as `batch`, and each point's record how many of the sweep's points were solved in
 its call.

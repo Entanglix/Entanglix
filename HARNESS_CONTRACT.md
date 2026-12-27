@@ -43,7 +43,7 @@ A control spec may request CPU or CUDA through `needs.device`, with CPU as the d
 
 ## 2. Execution and artifacts
 
-A `simulate` spec for dynamics may name an engine. Otherwise the user's default for the declared device applies, and without one the runner selects from a versioned table, the built-in rule below, using declared protocol needs (`gradients` and `device`). Research agents name an engine only at the user's request. A chosen engine that is not installed or cannot meet the declared needs refuses the run, and no other engine replaces it. Reruns use their source run's engine. A spectrum takes no engine: its device chooses the solver, SciPy on CPU and cuDensityMat on CUDA. The table records needs, not performance.
+A `simulate` spec for dynamics may name an engine. Otherwise the user's default for the declared device applies, and without one the runner selects from a versioned table, the built-in rule below, using declared protocol needs (`gradients` and `device`). Research agents name an engine only at the user's request. A chosen engine that is not installed or cannot meet the declared needs refuses the run, and no other engine replaces it. Reruns use their source run's engine. Spectra have engines of their own: SciPy on CPU, and on CUDA cuDensityMat, or JAX where a spec names it and for every sweep. The table records needs, not performance.
 
 | Gradients | Declared device | Engine |
 |---|---|---|

@@ -279,26 +279,26 @@ def test_complex_array_state_and_parameter_override_compile(tmp_path):
     assert plan.system.hamiltonian_ghz[2, 2] == pytest.approx(0.3)
 
 
-def test_a_spectrum_ignores_default_engines_and_takes_none(tmp_path, monkeypatch):
+def test_a_spectrum_ignores_default_engines_and_takes_its_devices(tmp_path, monkeypatch):
     monkeypatch.setenv("ENTANGLIX_ENGINES", "cpu=absent-engine")
     path, spec = protocol_files(tmp_path / "spectrum", kind="spectrum")
     for name in ("default", "named", "lindblad"):
         (tmp_path / name).mkdir()
     assert compile_simulation(path, tmp_path / "default", [], ROOT)["engine"] == "scipy"
-    path.write_text(tomli_w.dumps({**spec, "engine": "scipy"}))
-    with pytest.raises(ValueError, match="engine applies to dynamics"):
+    path.write_text(tomli_w.dumps({**spec, "engine": "qutip-cpu"}))
+    with pytest.raises(ValueError, match="spectrum requires engine scipy on device cpu"):
         compile_simulation(path, tmp_path / "named", [], ROOT)
     lindblad, _ = protocol_files(tmp_path / "evolution")
     with pytest.raises(ValueError, match="'absent-engine' is not installed"):
         compile_simulation(lindblad, tmp_path / "lindblad", [], ROOT)
 
 
-def test_a_gpu_spectrum_needs_cudensitymat(tmp_path, monkeypatch):
+def test_a_gpu_spectrum_needs_its_engine(tmp_path, monkeypatch):
     path, spec = protocol_files(tmp_path, kind="spectrum", device="cuda")
     document = _load_record(tmp_path / "system.toml")
     document["model"]["subsystems"][0]["retained_levels"] = 12
     (tmp_path / "system.toml").write_text(tomli_w.dumps(document))
-    for name in ("cuda", "gradients"):
+    for name in ("cuda", "jax", "gradients"):
         (tmp_path / name).mkdir()
 
     def missing(package):
@@ -307,6 +307,9 @@ def test_a_gpu_spectrum_needs_cudensitymat(tmp_path, monkeypatch):
     monkeypatch.setattr("entanglix.protocols.simulate.version", missing)
     with pytest.raises(EngineSelectionError, match="needs cuDensityMat; install the cuquantum"):
         compile_simulation(path, tmp_path / "cuda", [], ROOT)
+    path.write_text(tomli_w.dumps({**spec, "engine": "jax"}))
+    with pytest.raises(EngineSelectionError, match="needs JAX's CUDA plugin; install the diff"):
+        compile_simulation(path, tmp_path / "jax", [], ROOT)
     path.write_text(tomli_w.dumps({**spec, "needs": {"gradients": True}}))
     with pytest.raises(ValueError, match="a spectrum has no gradients"):
         compile_simulation(path, tmp_path / "gradients", [], ROOT)
@@ -359,13 +362,20 @@ def test_gpu_simulation_verifies_after_execution_and_replays(tmp_path, gpu_repos
 
 
 @pytest.mark.gpu
-def test_gpu_spectrum_is_checked_on_cpu_and_replayed(tmp_path, gpu_repository):
+@pytest.mark.parametrize(
+    ("chosen", "engine", "method"),
+    [({}, "cudensitymat", "cudensitymat-krylov"), ({"engine": "jax"}, "jax", "jax-eigh")],
+)
+def test_gpu_spectrum_is_checked_on_cpu_and_replayed(
+    tmp_path, gpu_repository, chosen, engine, method
+):
     document = _load_record(ROOT / "examples/readout/system.toml")
     (tmp_path / "system.toml").write_text(tomli_w.dumps(document))
     spec = {
         "format_version": "0.2.0",
         "system": "system.toml",
         "kind": "spectrum",
+        **chosen,
         "needs": {"device": "cuda"},
         "levels": 2,
         "quantities": {"labels": {"kind": "dressed_labels"}},
@@ -381,7 +391,7 @@ def test_gpu_spectrum_is_checked_on_cpu_and_replayed(tmp_path, gpu_repository):
     record = read_run(run)
     assert job["exit_code"] == 0, record["log_tail"]
     result = record["result"]
-    assert (result["engine"], result["method"]) == ("cudensitymat", "cudensitymat-krylov")
+    assert (result["engine"], result["method"]) == (engine, method)
     assert record["finished"]["usage"]["gpu_seconds"] > 0
     system = load_system(tmp_path / "system.toml")
     with np.load(run / "artifacts/output.npz") as arrays:
@@ -394,7 +404,7 @@ def test_gpu_spectrum_is_checked_on_cpu_and_replayed(tmp_path, gpu_repository):
     [listed] = record["check_listing"]["checks"]
     assert item["outcome"] == "pass" and item["engine"] == listed["engine"] == "scipy"
     replay = read_run(Path(rerun(run, repository=gpu_repository)["path"]))
-    assert replay["result"]["method"] == "cudensitymat-krylov"
+    assert replay["result"]["method"] == method
 
 
 def wait_for(predicate, timeout=45):

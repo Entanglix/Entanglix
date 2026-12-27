@@ -20,6 +20,7 @@ from entanglix.protocols._plan_job import (
     compute,
     create_engine,
     point_values,
+    solve_together,
     wanted_evolution,
 )
 from entanglix.protocols.sweep import load_sweep
@@ -68,7 +69,7 @@ def draw_metric(axes, grid_axes, values, name):
 def compute_point(points, kept, run, store, solver, entry, frozen, batch=None):
     """Compute and publish one point; returns its index, values, what it lacks, and files.
 
-    ``kept`` holds the built-in engine that a process uses for all its points, or the result of
+    ``kept`` holds the engine that a process uses for all its points, or the result of
     a point that a batch has solved. In a sweep with batches, ``batch`` is how many points were
     solved with this one, itself included. A point that has already failed is given as its error.
     """
@@ -82,7 +83,8 @@ def compute_point(points, kept, run, store, solver, entry, frozen, batch=None):
         if isinstance(point, Exception):
             raise point
         # A plugin's engine may hold on to its first model, so every point gets a new one.
-        if point.request is not None and point.definition.engine in BUILT_IN and not kept:
+        shared = solver.startswith("jax") if solver else point.definition.engine in BUILT_IN
+        if shared and not kept:
             kept["engine"] = create_engine(point.definition)
         arrays, details = compute(point, store, solver, **kept)
         values = point_values(point, arrays)
@@ -140,41 +142,45 @@ def compute_point(points, kept, run, store, solver, entry, frozen, batch=None):
     return index, values, unavailable, error, artifacts
 
 
-def choose_batch(loaded):
+def choose_batch(loaded, solver):
     """The sweep with its number of points a batch, which its engine chooses for "auto"."""
-    if loaded.batch != "auto":
+    if solver == "scqubits-circuit":
+        batch = None  # Construction has already solved every point.
+    elif loaded.batch == "auto":
+        base, count = loaded.base, len(loaded.points)
+        engine = create_engine(base.definition)
+        if base.request is None:
+            most = engine.batch_size(base.system, base.definition.levels, solver)
+        else:
+            most = engine.batch_size(base.system, wanted_evolution(base, loaded.store))
+        # Equal batches, since a smaller last one would be filled up.
+        batch = math.ceil(count / math.ceil(count / most))
+    else:
         return loaded
-    base, count = loaded.base, len(loaded.points)
-    engine = create_engine(base.definition)
-    most = engine.batch_size(base.system, wanted_evolution(base, loaded.store))
-    # Equal batches, since a smaller last one would be filled up.
-    batch = math.ceil(count / math.ceil(count / most))
     definition = loaded.definition.model_copy(update={"batch": batch})
     return replace(loaded, definition=definition)
 
 
 def compute_batch(points, engine, tasks):
-    """Solve points together and publish each. Only points with the same losses share a call.
+    """Solve points together and publish each. Dynamics share a call only with the same losses.
 
     A point that cannot be built, or whose own solve fails, fails alone. An error of the whole
     call ends the sweep.
     """
     groups = {}
     for task in tasks:
-        _, store, _, entry, _ = task
+        _, store, solver, entry, _ = task
         try:
             point = points[entry["index"]]
         except Exception as exc:
             yield compute_point({entry["index"]: exc}, {}, *task, batch=1)
             continue
-        rates = point.system.dissipator_terms.items()
+        rates = point.system.dissipator_terms.items() if point.request is not None else ()
         losses = tuple(name for name, (_, rate) in rates if rate > 0)
         groups.setdefault(losses, []).append((task, point))
     for members in groups.values():
         try:
-            results = engine.evolve_batch(
-                [(point.system, wanted_evolution(point, store)) for _, point in members]
-            )
+            results = solve_together([point for _, point in members], store, solver, engine)
         except Exception as exc:
             message = failure_message(exc)
             advice = "; a smaller batch may fit" if "out of memory" in message.lower() else ""
@@ -183,7 +189,7 @@ def compute_batch(points, engine, tasks):
             ) from exc
         for (task, point), result in zip(members, results, strict=True):
             given = result if isinstance(result, Exception) else point
-            own = {"evolved": result}
+            own = {"solved": result}
             yield compute_point({task[3]["index"]: given}, own, *task, batch=len(members))
 
 
@@ -260,7 +266,6 @@ def execute(path):
     manifest = _load_record(run / "run.toml")
     if loaded.digest != manifest["launch"]["plan_sha256"]:
         raise ValueError("frozen sweep digest changed")
-    loaded = choose_batch(loaded)
     frozen = {}
     for name, digest in manifest["spec_sha256"].items():
         frozen.setdefault(str(Path(name).parent), {})[name] = digest
@@ -269,7 +274,8 @@ def execute(path):
     definition = loaded.base.definition
     solver = None
     if definition.kind == "spectrum":
-        solver = choose_solver(loaded.system, definition.levels, definition.device)
+        solver = choose_solver(loaded.system, definition.levels, definition.engine)
+    loaded = choose_batch(loaded, solver)
     tasks = [
         (run, loaded.store, solver, entry, frozen[f"points/{index:06d}"])
         for index, entry in enumerate(entries)

@@ -126,7 +126,8 @@ def write_refined_system(inputs, refinement, directory: Path) -> Path:
 def refinement_engine(definition) -> str:
     """The CPU engine that solves the refined model of a computation."""
     if definition.kind == "spectrum":
-        return SPECTRUM_ENGINES["cpu"]
+        [engine] = SPECTRUM_ENGINES["cpu"]
+        return engine
     # Only a built-in CPU engine refines its own run, so no check needs a plugin.
     kept = definition.device == "cpu" and definition.engine in BUILT_IN
     return definition.engine if kept else "qutip-cpu"

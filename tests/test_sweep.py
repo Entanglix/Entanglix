@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import replace
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ from test_simulate import ROOT, protocol_files, wait_for
 from test_simulate import gpu_repository as gpu_repository
 
 from entanglix.corrector.verification import check_run
+from entanglix.engines.selection import EngineSelectionError
 from entanglix.models import choose_solver, load_system
 from entanglix.protocols.sweep import _set_target, compile_sweep, load_sweep, sweep
 from entanglix.runner import _digest, _load_record, publish_toml, read_run, rerun
@@ -262,57 +264,35 @@ def spectral_points(root, device="cpu"):
 
 @pytest.mark.gpu
 def test_gpu_spectral_sweep_agrees_with_cpu(tmp_path, gpu_repository):
-    results = {}
-    for device in ("cpu", "cuda"):
-        path = spectral_points(tmp_path / device, device)
+    """JAX solves the points one at a time, in batches of two, or in a batch that it chooses."""
+    results = []
+    for device, batch, sizes in (
+        ("cpu", {}, [None] * 3),
+        ("cuda", {}, [None] * 3),
+        ("cuda", {"batch": 2}, [2, 2, 1]),
+        ("cuda", {"batch": "auto"}, [3, 3, 3]),
+    ):
+        path = spectral_points(tmp_path / str(len(results)), device)
+        path.write_text(tomli_w.dumps(_load_record(path) | batch))
         job = sweep(path, runs_root=tmp_path / "runs", repository=gpu_repository)
         record = read_run(Path(job["path"]))
         assert job["exit_code"] == 0, record["log_tail"]
-        assert record["result"]["engine"] == {"cpu": "scipy", "cuda": "cudensitymat"}[device]
-        results[device] = [
-            dict(np.load(Path(job["path"]) / f"artifacts/points/{index:06d}/output.npz"))
-            for index in range(3)
-        ]
-    for expected, found in zip(results["cpu"], results["cuda"], strict=True):
-        for name in expected:
-            np.testing.assert_allclose(found[name], expected[name], rtol=0, atol=1e-9)
+        engine, method = {"cpu": ("scipy", "scipy-eigh"), "cuda": ("jax", "jax-eigh")}[device]
+        assert record["result"]["engine"] == engine
+        assert record["result"].get("batch") == sizes[0]
+        points = [Path(job["path"]) / f"artifacts/points/{index:06d}" for index in range(3)]
+        for point, size in zip(points, sizes, strict=True):
+            found = _load_record(point / "result.toml")
+            assert (found["method"], found.get("batch")) == (method, size)
+        results.append([dict(np.load(point / "output.npz")) for point in points])
+    for other in results[1:]:
+        for expected, found in zip(results[0], other, strict=True):
+            for name in expected:
+                np.testing.assert_allclose(found[name], expected[name], rtol=0, atol=1e-9)
     checks = check_report(Path(job["path"]), ("spectral_refinement",), gpu_repository)
     assert all(item["outcome"] == "pass" for item in checks)
-
-
-@pytest.mark.gpu
-def test_an_unconverged_point_fails_and_leaves_the_others(tmp_path, monkeypatch):
-    from scqubits import settings
-    from scqubits.core import diag
-
-    from entanglix.models import choose_solver
-    from entanglix.protocols import _sweep_job
-
-    target = tmp_path / "compiled"
-    target.mkdir()
-    compile_sweep(spectral_points(tmp_path), target, [], ROOT)
-    loaded, solves, solve = load_sweep(target), [], diag.esys_cuquantum
-
-    def starved(hamiltonian, levels):
-        solves.append(settings.CUQUANTUM_MAX_RESTARTS)
-        if len(solves) == 2:
-            settings.CUQUANTUM_MAX_BUFFER_RATIO, settings.CUQUANTUM_MAX_RESTARTS = 2, 1
-        return solve(hamiltonian, levels)
-
-    monkeypatch.setattr(diag, "esys_cuquantum", starved)
-    monkeypatch.setattr(_sweep_job, "check_frozen", lambda *args: None)
-    solver = choose_solver(loaded.system, 5, "cuda")
-    tasks = [
-        (tmp_path / "run", "energies", solver, entry, {}) for entry in loaded.manifest["points"]
-    ]
-    errors = [error for *_, error, _ in _sweep_job.computed(loaded, tasks)]
-    assert solves == [1000, 1000, 1000]
-    assert [bool(error) for error in errors] == [False, True, False]
-    assert "ran out of restarts" in errors[1]
-    for index, frequency in ((0, 0.3), (2, 0.35)):
-        with np.load(tmp_path / f"run/artifacts/points/{index:06d}/output.npz") as arrays:
-            expected = np.sort(np.add.outer(frequency * np.arange(12), 0.5 * np.arange(10)).ravel())
-            np.testing.assert_allclose(arrays["energies_ghz"], expected[:5], rtol=0, atol=1e-10)
+    replay = rerun(Path(job["path"]), repository=gpu_repository)
+    assert read_run(Path(replay["path"]))["result"]["batch"] == 3
 
 
 def test_readout_coherence_and_dressed_frequency_conventions():
@@ -836,8 +816,8 @@ def test_an_automatic_batch_divides_the_points_evenly(tmp_path, monkeypatch, mos
     monkeypatch.setattr(_sweep_job, "create_engine", lambda definition: engine)
     automatic = replace(loaded, definition=loaded.definition.model_copy(update={"batch": "auto"}))
     assert sweep_listing(automatic)["execution"]["batch"] == "auto"
-    assert _sweep_job.choose_batch(automatic).batch == batch
-    assert _sweep_job.choose_batch(loaded) is loaded
+    assert _sweep_job.choose_batch(automatic, None).batch == batch
+    assert _sweep_job.choose_batch(loaded, None) is loaded
 
 
 def test_a_point_that_cannot_be_built_leaves_its_batch(tmp_path, monkeypatch):
@@ -846,6 +826,128 @@ def test_a_point_that_cannot_be_built_leaves_its_batch(tmp_path, monkeypatch):
     assert sizes == [3, 1, 3, 3]
     [failure] = tmp_path.rglob("failure.toml")
     assert failure.parent.name == "000001" and _load_record(failure)["error"] == "injected"
+
+
+@pytest.fixture
+def launched_gpu(tmp_path, monkeypatch):
+    """Lets a sweep for a GPU compile without one, with every package installed."""
+    monkeypatch.setattr("entanglix.protocols.simulate.version", lambda package: "installed")
+    monkeypatch.setattr(
+        "entanglix.protocols.simulate.check_gpu_environment",
+        lambda *args, **kwargs: {"gpu": {"driver": "0", "cuda": "0", "cuquantum": "0"}},
+    )
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-0")
+    with (tmp_path / "gpu.lock").open("w") as lock:
+        monkeypatch.setenv("ENTANGLIX_GPU_LOCK_FD", str(lock.fileno()))
+        yield
+
+
+def spectra_in_jax(path, root, monkeypatch, batch):
+    """What a spectral sweep asks of JAX, and its points' records; SciPy solves them here.
+
+    A point at 0.32 GHz does not converge.
+    """
+    from entanglix.models import eigensystem
+    from entanglix.protocols import _sweep_job
+
+    path.write_text(tomli_w.dumps(_load_record(path) | ({"batch": batch} if batch else {})))
+    (root / "compiled").mkdir()
+    gate = compile_sweep(path, root / "compiled", [], ROOT)
+    loaded, calls = load_sweep(root / "compiled"), []
+    assert gate["engine"] == loaded.base.definition.engine == "jax"
+
+    class Engine:
+        def batch_size(self, system, levels, method):
+            calls.append((levels, method))
+            return 2
+
+        def lowest_states(self, systems, levels, states, method):
+            calls.append(len(systems))
+            return [
+                RuntimeError("injected")
+                if system.bare_energies_ghz[0][1] == pytest.approx(0.32)
+                else (*eigensystem(system, levels, states, "scipy-eigh")[:2], method)
+                for system in systems
+            ]
+
+    monkeypatch.setattr(_sweep_job, "create_engine", lambda definition: Engine())
+    monkeypatch.setattr(_sweep_job, "check_frozen", lambda *args: None)
+    solver = choose_solver(loaded.system, loaded.base.definition.levels, "jax")
+    loaded = _sweep_job.choose_batch(loaded, solver)
+    tasks = [(root / "run", "energies", solver, entry, {}) for entry in loaded.manifest["points"]]
+    outcomes = {index: error for index, _, _, error, _ in _sweep_job.computed(loaded, tasks)}
+    return calls, [
+        _load_record(
+            root / f"run/artifacts/points/{index:06d}" / f"{'failure' if error else 'result'}.toml"
+        )
+        for index, error in sorted(outcomes.items())
+    ]
+
+
+@pytest.mark.parametrize(
+    ("batch", "calls", "sizes"),
+    [
+        (None, [1, 1, 1], [None] * 3),
+        (2, [2, 1], [2, 2, 1]),
+        ("auto", [(5, "jax-eigh"), 2, 1], [2, 2, 1]),
+    ],
+)
+def test_a_spectrum_that_fails_leaves_the_other_points(
+    tmp_path, monkeypatch, launched_gpu, batch, calls, sizes
+):
+    path = spectral_points(tmp_path, "cuda")
+    found, records = spectra_in_jax(path, tmp_path, monkeypatch, batch)
+    assert found == calls and [record.get("batch") for record in records] == sizes
+    assert records[1]["error"] == "injected"
+    for index, frequency in ((0, 0.3), (2, 0.35)):
+        assert (records[index]["engine"], records[index]["method"]) == ("jax", "jax-eigh")
+        assert records[index]["metrics"] == {"chi": pytest.approx(0, abs=1e-12)}
+        with np.load(tmp_path / f"run/artifacts/points/{index:06d}/output.npz") as arrays:
+            expected = np.sort(np.add.outer(frequency * np.arange(12), 0.5 * np.arange(10)).ravel())
+            np.testing.assert_allclose(arrays["energies_ghz"], expected[:5], rtol=0, atol=1e-10)
+
+
+@pytest.mark.parametrize("batch", [2, "auto"])
+def test_a_batch_does_not_solve_what_construction_did(tmp_path, monkeypatch, launched_gpu, batch):
+    document = _load_record(ROOT / "examples/fluxonium/system.toml")
+    document["parameters"] = {"phi": {"value": 0.25, "unit": "Phi0"}}
+    document["model"]["external_fluxes"] = [{"branch": "inductor", "value": {"parameter": "phi"}}]
+    (tmp_path / "system.toml").write_text(tomli_w.dumps(document))
+    base = {"format_version": "0.2.0", "kind": "spectrum", "system": "system.toml", "levels": 3}
+    base |= {"parameters": {"phi": 0.25}, "needs": {"device": "cuda"}}
+    (tmp_path / "simulate.toml").write_text(tomli_w.dumps(base))
+    axis = {"id": "phi", "target": "parameters.phi", "values": [0.1, 0.2]}
+    grid = {"format_version": "0.2.0", "base": "simulate.toml", "axes": [axis]}
+    (tmp_path / "sweep.toml").write_text(tomli_w.dumps(grid))
+    calls, records = spectra_in_jax(tmp_path / "sweep.toml", tmp_path, monkeypatch, batch)
+    assert calls == [] and [record.get("batch") for record in records] == [None, None]
+    assert {record["method"] for record in records} == {"scqubits-circuit"}
+
+
+def test_a_spectral_sweep_on_a_gpu_needs_jax(tmp_path, monkeypatch, launched_gpu):
+    path = spectral_points(tmp_path, "cuda")
+    base = path.with_name("simulate.toml")
+    base.write_text(tomli_w.dumps(_load_record(base) | {"engine": "cudensitymat"}))
+    for name in ("named", "rerun", "missing"):
+        (tmp_path / name).mkdir()
+    with pytest.raises(EngineSelectionError, match="cudensitymat solves single spectra"):
+        compile_sweep(path, tmp_path / "named", [], ROOT)
+    base.write_text(tomli_w.dumps({k: v for k, v in _load_record(base).items() if k != "engine"}))
+    # A rerun keeps its source run's engine, which no longer solves a sweep.
+    (tmp_path / "source").mkdir()
+    (tmp_path / "source/run.toml").write_text(tomli_w.dumps({"engine": "cudensitymat"}))
+    with pytest.raises(EngineSelectionError, match="cudensitymat solves single spectra"):
+        compile_sweep(path, tmp_path / "rerun", [], ROOT, replay_source=tmp_path / "source")
+    base.write_text(tomli_w.dumps(_load_record(base) | {"engine": "jax"}))
+
+    def installed(package):
+        if package == "jax-cuda13-plugin":
+            raise PackageNotFoundError(package)
+        return "installed"
+
+    monkeypatch.setattr("entanglix.protocols.simulate.version", installed)
+    with pytest.raises(EngineSelectionError, match="needs JAX's CUDA plugin; install the diff"):
+        compile_sweep(path, tmp_path / "missing", [], ROOT)
 
 
 def test_batches_are_declared_for_a_gpu(tmp_path):

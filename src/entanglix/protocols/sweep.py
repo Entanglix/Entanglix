@@ -224,6 +224,7 @@ def compile_sweep(
         runs_root=runs_root,
         replay_source=replay_source,
         loader=loader,
+        sweep=True,
         batched=spec.batch is not None,
     )
     if (spec.workers or 1) > 1 and gate["device"] == "cuda":

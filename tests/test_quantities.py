@@ -1084,7 +1084,7 @@ def test_a_gpu_finds_the_states_of_a_dense_diagonalization(tmp_path, monkeypatch
     ):
         with monkeypatch.context() as patch:
             patch.setattr(models, "full_matrix", None)  # The solver keeps the tensor terms.
-            solver = choose_solver(system, levels, "cuda")
+            solver = choose_solver(system, levels, "cudensitymat")
             energies, vectors, method = eigensystem(system, levels, solver=solver)
             alone, states, _ = eigensystem(system, levels, states=False, solver=solver)
         assert method == "cudensitymat-krylov" and states is None
@@ -1094,6 +1094,29 @@ def test_a_gpu_finds_the_states_of_a_dense_diagonalization(tmp_path, monkeypatch
         np.testing.assert_allclose(alone, expected, rtol=0, atol=1e-10)
         assert np.linalg.norm(full @ vectors - vectors * energies, axis=0).max() < 2e-8
         np.testing.assert_allclose(vectors.conj().T @ vectors, np.eye(levels), atol=1e-8)
+
+
+@pytest.mark.gpu
+def test_an_unconverged_gpu_spectrum_fails(tmp_path, monkeypatch):
+    from scqubits import settings
+    from scqubits.core import diag
+
+    system, restarts = oscillators(tmp_path, (12, 10), (0.3, 0.5), coupling=0.0), []
+    solve = diag.esys_cuquantum
+
+    def starved(hamiltonian, levels):
+        restarts.append(settings.CUQUANTUM_MAX_RESTARTS)
+        if len(restarts) == 1:
+            settings.CUQUANTUM_MAX_BUFFER_RATIO, settings.CUQUANTUM_MAX_RESTARTS = 2, 1
+        return solve(hamiltonian, levels)
+
+    monkeypatch.setattr(diag, "esys_cuquantum", starved)
+    with pytest.raises(RuntimeError, match="ran out of restarts"):
+        eigensystem(system, 5, solver="cudensitymat-krylov")
+    energies, *_ = eigensystem(system, 5, solver="cudensitymat-krylov")
+    expected = np.sort(np.add.outer(0.3 * np.arange(12), 0.5 * np.arange(10)).ravel())[:5]
+    np.testing.assert_allclose(energies, expected, rtol=0, atol=1e-10)
+    assert restarts == [1000, 1000]
 
 
 def test_a_solved_circuit_is_not_solved_again(monkeypatch):
@@ -1109,8 +1132,8 @@ def test_a_solved_circuit_is_not_solved_again(monkeypatch):
     lines = Spectrum(path, {"parameters": {}}, [Member("0-2", 0, 2, 1)], [], [0.0])
     np.testing.assert_allclose(lines._lines(system), [expected[2] - expected[0]], atol=1e-12)
     assert calls == [] and spectrum.method == "scqubits-circuit"
-    for device in ("cpu", "cuda"):
-        assert choose_solver(system, 3, device) == spectrum.method
+    for engine in ("scipy", "cudensitymat", "jax"):
+        assert choose_solver(system, 3, engine) == spectrum.method
 
 
 def test_a_built_in_quantity_uses_only_the_runs_levels():

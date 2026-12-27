@@ -352,19 +352,23 @@ class ConstructedSystem:
         return Formed(lambda item: (self._full(item[0]), item[1]), self.dissipator_terms)
 
 
-def choose_solver(system: ConstructedSystem, levels: int, device: str = "cpu") -> str:
-    """The solver for the lowest ``levels``: cuDensityMat's on a GPU, or SciPy's.
+def choose_solver(system: ConstructedSystem, levels: int, engine: str = "scipy") -> str:
+    """The solver of an engine for the lowest ``levels``, which the result records as its method.
 
-    SciPy's is the sparse one for few levels of a large sparse model. A circuit that construction
-    solved needs none.
+    SciPy's is the sparse one for few levels of a large sparse model, and JAX's the filter for few
+    levels of a model that is not small. A circuit that construction solved needs none.
     """
     from qutip.core.data import Dense
 
     if system.solved:
         return "scqubits-circuit"
-    if device == "cuda":
-        return "cudensitymat-krylov"
     dimension = math.prod(system.dimensions)
+    if engine == "jax":
+        # Where the two take about as long on a GPU.
+        few = dimension > 128 and levels < 0.05 * dimension
+        return "jax-chebyshev" if few else "jax-eigh"
+    if engine == "cudensitymat":
+        return "cudensitymat-krylov"
     few = dimension >= 1000 and levels < 0.05 * dimension
     if few and not isinstance(system.hamiltonian_ghz.data, Dense):
         return "scipy-eigsh"
@@ -395,14 +399,16 @@ def eigensystem(
     matrix = system.hamiltonian_ghz
     if solver == "scipy-eigh":
         full, lowest = matrix.full(), [0, count - 1]
-        if _is_real(full):
+        if is_real(full):
             full = full.real
         if states:
             energies, vectors = eigh(full, subset_by_index=lowest)
             return energies, vectors.astype(complex, copy=False), "scipy-eigh"
         return eigh(full, subset_by_index=lowest, eigvals_only=True), None, "scipy-eigh"
+    if solver != "scipy-eigsh":
+        raise ValueError(f"eigensystem has no solver {solver}")
     matrix = matrix.to("CSR").data.as_scipy()
-    if _is_real(matrix.data):
+    if is_real(matrix.data):
         matrix = matrix.real
     energies, vectors = eigsh(matrix, k=count, which="SA")
     order = np.argsort(energies)
@@ -411,7 +417,7 @@ def eigensystem(
     return energies[order], vectors, "scipy-eigsh"
 
 
-def _is_real(entries: np.ndarray) -> bool:
+def is_real(entries: np.ndarray) -> bool:
     """Whether a Hamiltonian's imaginary part is only rounding.
 
     SciPy chooses its algorithm by type, and the real ones are faster. Dropping a part this

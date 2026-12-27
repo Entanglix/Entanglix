@@ -24,7 +24,11 @@ from entanglix.runner import _digest, _load_record, publish_toml
 
 
 def create_engine(definition):
-    """The engine that a dynamics computation was launched with."""
+    """The engine that dynamics, or a spectrum in JAX, were launched with."""
+    if definition.kind == "spectrum":
+        from entanglix.engines.spectrum_jax import JaxEigensolver
+
+        return JaxEigensolver()
     if definition.engine == "cudensitymat":
         from entanglix.engines.cudensitymat import CuQuantumIntegrator
 
@@ -53,21 +57,38 @@ def wanted_evolution(loaded, store):
     return replace(loaded.request, final_only=store == "final" and not python)
 
 
-def compute(loaded, store=None, solver=None, engine=None, evolved=None):
+def solve_together(points, store, solver, engine):
+    """Several points' evolutions or lowest states from one call, or a point's own error."""
+    if points[0].request is not None:
+        return engine.evolve_batch(
+            [(point.system, wanted_evolution(point, store)) for point in points]
+        )
+    definition = points[0].definition
+    states = bool(definition.quantities) or store == "eigenvectors"
+    systems = [point.system for point in points]
+    return engine.lowest_states(systems, definition.levels, states, solver)
+
+
+def compute(loaded, store=None, solver=None, engine=None, solved=None):
     """One computation's arrays to keep, as ``store`` names them, and how it was done.
 
     ``solver`` is the one a sweep chose for the spectra of all its points, and ``engine`` the one
-    it keeps for their dynamics. ``evolved`` is the result where a batch has solved the point.
+    it keeps for them. ``solved`` is what `solve_together` gave the point in a batch.
     """
     definition, system = loaded.definition, loaded.system
     if loaded.definition.kind == "spectrum":
         arrays, data = {}, None
-        solver = solver or choose_solver(system, definition.levels, definition.device)
+        solver = solver or choose_solver(system, definition.levels, definition.engine)
+        if solved is None and solver.startswith("jax"):
+            engine = engine or create_engine(definition)
+            [solved] = solve_together([loaded], store, solver, engine)
+            if isinstance(solved, Exception):
+                raise solved
         if definition.quantities:
-            data = solve_spectrum(system, definition.levels, definition.labels, solver)
+            data = solve_spectrum(system, definition.levels, definition.labels, solver, solved)
             energies, vectors, method = data.energies_ghz, data.vectors, data.method
         else:
-            energies, vectors, method = eigensystem(
+            energies, vectors, method = solved or eigensystem(
                 system, definition.levels, states=store == "eigenvectors", solver=solver
             )
         details = {"engine": definition.engine, "diagnostics": {}, "method": method}
@@ -82,7 +103,7 @@ def compute(loaded, store=None, solver=None, engine=None, evolved=None):
                     np.add.outer, system.bare_energies_ghz
                 )
     else:
-        result = evolved or (engine or create_engine(definition)).evolve(
+        result = solved or (engine or create_engine(definition)).evolve(
             system, wanted_evolution(loaded, store)
         )
         states = np.asarray(result.states)

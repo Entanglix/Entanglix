@@ -41,6 +41,9 @@ def test_a_gpu_spectrum_is_limited_in_its_levels(tmp_path):
             spectral_plan(tmp_path, "readout", **fields)
     with pytest.raises(ValueError, match="set levels = 30 on device cpu"):
         spectral_plan(tmp_path, "readout", levels=2, labels={"method": "LX"})
+    # JAX can give every state.
+    every = {"levels": 30, "labels": {"method": "LX"}}
+    assert spectral_plan(tmp_path, "readout", engine="jax", **every).definition.levels == 30
     # Construction has every state of a circuit with one coordinate.
     [dimension] = load_system(ROOT / "examples/fluxonium/system.toml").dimensions
     spectral_plan(tmp_path, "fluxonium", levels=dimension)

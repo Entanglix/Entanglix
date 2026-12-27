@@ -1,4 +1,4 @@
-"""The JAX settings that the dynamiqs engine and the GRAPE solver share."""
+"""The JAX settings that the engines and the GRAPE solver share."""
 
 import os
 from pathlib import Path

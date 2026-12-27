@@ -5,16 +5,20 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import tomli_w
 
 from entanglix.engines import EngineCapabilities, EvolutionInput, QuTiPIntegrator
 from entanglix.engines.cudensitymat import CuQuantumIntegrator
 from entanglix.engines.dynamiqs_jax import DynamiqsIntegrator
 from entanglix.engines.selection import (
     EngineSelectionError,
+    load_engine,
     select_engine,
     selection_table,
 )
 from entanglix.models import load_system
+from entanglix.protocols._plan_job import create_engine
+from entanglix.protocols.plans import SPECTRUM_ENGINES
 from entanglix.runner import engine_defaults
 
 ROOT = Path(__file__).resolve().parents[1] / "examples"
@@ -118,6 +122,16 @@ def plugin(monkeypatch):
     entries = [SimpleNamespace(name="mine", load=lambda: Engine, dist=dist)]
     monkeypatch.setattr("entanglix.engines.selection.entry_points", lambda group: entries)
     return capabilities, entries
+
+
+def test_a_plugin_may_share_its_name_with_a_spectral_engine(plugin, tmp_path, monkeypatch):
+    _, [entry] = plugin
+    entry.name = SPECTRUM_ENGINES["cuda"][-1]
+    launch = {"selection": {"record_sha256": load_engine(entry.name)[1]["record_sha256"]}}
+    (tmp_path / "run.toml").write_text(tomli_w.dumps({"launch": launch}))
+    monkeypatch.setenv("ENTANGLIX_RUN_DIR", str(tmp_path))
+    engine = create_engine(SimpleNamespace(kind="lindblad", engine=entry.name, device="cuda"))
+    assert isinstance(engine, entry.load())
 
 
 def test_plugin_engines_are_named_and_refused_when_incapable(plugin):

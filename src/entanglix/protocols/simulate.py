@@ -120,11 +120,12 @@ def compile_base(
     runs_root=Path("research_runs"),
     replay_source=None,
     loader: SystemLoader,
+    sweep=False,
     batched=False,
 ):
     """The launch record of a simulation and its loaded plan, which a sweep's points vary.
 
-    ``batched`` asks for an engine that solves several points in one call.
+    ``sweep`` tells that points will vary it, and ``batched`` that several share one call.
     """
     content = protocol.read_bytes()
     raw = tomllib.loads(content.decode())
@@ -174,9 +175,15 @@ def compile_base(
     }
     if spec.segment_tolerance is not None:
         definition["segment_tolerance"] = spec.segment_tolerance
+    # A replay keeps its source run's engine, whatever the current default.
+    pinned_engine = None
+    if replay_source is not None:
+        pinned_engine = _load_record(replay_source / "run.toml")["engine"]
     if spec.kind == "spectrum":
         device = spec.needs.device
-        definition.update(engine=SPECTRUM_ENGINES[device], device=device)
+        engines = SPECTRUM_ENGINES[device]
+        default = pinned_engine if pinned_engine in engines else engines[-1 if sweep else 0]
+        definition.update(engine=spec.engine or default, device=device)
     if spec.levels is not None:
         definition["levels"] = spec.levels
     if spec.labels is not None:
@@ -216,25 +223,27 @@ def compile_base(
     if spec.kind == "spectrum":
         if spec.needs.gradients:
             raise ValueError("a spectrum has no gradients")
-        if spec.engine is not None:
-            raise ValueError("engine applies to dynamics; a spectrum's device chooses its solver")
-        if batched:
-            raise EngineSelectionError("a spectral sweep does not support batching")
+        if batched and spec.needs.device != "cuda":
+            raise EngineSelectionError("a spectral sweep does not support batching on a CPU")
+        engine = loaded.definition.engine
+        needed = SPECTRUM_ENGINES[spec.needs.device][-1]
+        if sweep and engine != needed:
+            raise EngineSelectionError(
+                f"engine {engine} solves single spectra; a new sweep would use {needed}"
+            )
         if spec.needs.device == "cuda":
+            package, needed, component = {
+                "jax": ("jax-cuda13-plugin", "JAX's CUDA plugin", "dynamiqs-cuda"),
+                "cudensitymat": ("qutip-cuquantum", "cuDensityMat", "cudensitymat"),
+            }[engine]
             try:
-                version("qutip-cuquantum")
+                version(package)
             except PackageNotFoundError as exc:
                 raise EngineSelectionError(
-                    "a spectrum on device cuda needs cuDensityMat" + missing_hint("cudensitymat")
+                    f"a spectrum with engine {engine} needs {needed}" + missing_hint(component)
                 ) from exc
         selection = None
     else:
-        # A replay keeps its source run's engine, whatever the current default.
-        pinned_engine = (
-            _load_record(replay_source / "run.toml")["engine"]
-            if replay_source is not None
-            else None
-        )
         available = {"qutip-cpu"}
         for engine, package in (("dynamiqs", "dynamiqs"), ("cudensitymat", "qutip-cuquantum")):
             try:
