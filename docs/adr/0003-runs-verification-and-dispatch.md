@@ -122,9 +122,10 @@ Measurements: [verification feasibility probe](../../tests/probes/m2_verificatio
   - A job killed by a signal the runner did not send is reported as that signal, with exhausted memory as a possible cause only.
   - If the runner dies as well, the interruption and reconciliation rules of §2.1 and §2.2 apply.
 - A launch shows the model's dimensions and output count. These are known inputs, not an estimate.
-- Automatic performance-based dispatch requires measured CPU/GPU crossover and peak memory, together with a review of cuDensityMat open-system usage.
+- The user chooses the device and may choose the engine. No measurement of speed changes either.
+- A CUDA sweep solves several points in one call when the user declares how many, on an engine that declares support; another engine refuses the launch. Processes that share a sweep's points are for CPU, and the two are never combined. A batch takes the next points in grid order. When it fails, its points run again one at a time, so a failure is recorded only for a point that also fails alone. After a batch runs out of memory, the rest of the sweep runs one at a time.
 
-**Rationale:** a declared device exercises the GPU path without an unmeasured performance claim, and dispatch remains a recorded property of the run. The earlier caps, dimension 30 for dispatch and 48 for refined solves, marked how far exact references had been tested. With no reference check, they would only restrict what a user can model. A memory estimate refuses a run on a prediction; the failure itself is reported when it happens. A default switches engines for all new work without editing specs, and a named engine records an explicit request. Substituting an engine would report a computation the user did not choose. A plan that required its engine would make history unreadable once a plugin is removed. Pinning a rerun to its source engine keeps a changed default from changing what the replay computes. Shared device checks keep a CUDA plugin from requiring the cuQuantum stack. Naming the component gives the user the fix, and a component gate would make a user's own CUDA engine depend on the bundled GPU stack.
+**Rationale:** a declared device exercises the GPU path without an unmeasured performance claim, and dispatch remains a recorded property of the run. The earlier caps, dimension 30 for dispatch and 48 for refined solves, marked how far exact references had been tested. With no reference check, they would only restrict what a user can model. A memory estimate refuses a run on a prediction; the failure itself is reported when it happens. A default switches engines for all new work without editing specs, and a named engine records an explicit request. Substituting an engine would report a computation the user did not choose. A plan that required its engine would make history unreadable once a plugin is removed. Pinning a rerun to its source engine keeps a changed default from changing what the replay computes. Shared device checks keep a CUDA plugin from requiring the cuQuantum stack. Naming the component gives the user the fix, and a component gate would make a user's own CUDA engine depend on the bundled GPU stack. A failed batch does not show which point is at fault, and a second batch of the same size would run out of memory as the first did.
 
 ### 2.6 Drives and frames
 
@@ -167,7 +168,7 @@ Measurements: [verification feasibility probe](../../tests/probes/m2_verificatio
 | A dimension cap on dispatch or on refined solves | The caps marked how far exact references had been tested; with no reference check they only restrict what a user can model |
 | A memory estimate checked before launch | Refuses a run on a prediction that counts only the arrays known in advance; the failure is reported when it happens |
 | GPU lock held only by the runner | Released when the runner dies while its job still uses the GPU |
-| Automatic GPU selection | No measured crossover supports it |
+| Automatic GPU selection | The device is the user's choice |
 | Rotating frames in the system specification | A frame is a computation choice, and one device model serves both frames |
 | A separate corrector distribution | The policy digest provides the needed tamper evidence under the cooperative trust model |
 | Exact sync of the runner environment | Removes user-installed plugins at each launch |

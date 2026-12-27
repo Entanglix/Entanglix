@@ -376,8 +376,10 @@ one varying axis, heatmaps for two, and point-order plots for larger grids or a 
 point; a complex grid is plotted by magnitude. No scientific diagnostic runs unless
 requested.
 
-Points run one at a time unless the sweep declares `workers = N`, for device `cpu`
-only. Then N processes compute points, or one per point if there are fewer, each with
+Points run one at a time unless the sweep declares `workers = N`, for device `cpu`, or
+`batch = N`, for device `cuda`. A sweep declares only one of them.
+
+With `workers`, N processes compute points, or one per point if there are fewer, each with
 its own model. Points finish in any order, and values agree within numerical precision.
 Each worker adds memory, and more workers can be slower than fewer, so try a modest
 number first. `result.toml` records `workers`, and `threads_per_worker` when there are
@@ -385,6 +387,19 @@ several: the limit set for BLAS and OpenMP libraries in each worker. JAX can cre
 additional threads. A worker that ends unexpectedly, as when memory runs out, ends the
 sweep `failed`. After an error that ends the sweep, points already given to a worker
 finish and no other starts.
+
+With `batch`, the GPU solves the next N points in grid order in one call. This is for
+dynamics on dynamiqs, so the base names `engine = "dynamiqs"`; the launch refuses other
+engines, and spectra. Small models gain most. Each point keeps its own adaptive steps, a
+batch ends with its slowest point, and values agree with separate solves within numerical
+precision. Points where a loss rate is zero are solved apart from those where it is not.
+JAX compiles once for a batch size, so a smaller batch is filled up with copies of a point,
+whose results are dropped.
+
+If a batch fails, its points run again one at a time, and only those that fail alone are
+recorded as failed. If it runs out of memory, the rest of the sweep also runs one at a
+time; a smaller N may fit. The log names either case. The sweep's `result.toml` records
+`batch`, and each point's record how many of the sweep's points were solved in its call.
 
 A point that fails in building or solving is recorded and the sweep continues. Its
 grid entry is `nan` in `result.toml` and the array archive, and `null` in `read-run`

@@ -14,7 +14,12 @@ import numpy as np
 from entanglix.engines.selection import BUILT_IN, EngineSelectionError
 from entanglix.models import choose_solver
 from entanglix.protocols import handed_over
-from entanglix.protocols._plan_job import compute, create_engine, point_values
+from entanglix.protocols._plan_job import (
+    compute,
+    create_engine,
+    point_values,
+    wanted_evolution,
+)
 from entanglix.protocols.sweep import load_sweep
 from entanglix.quantities import (
     archived_only,
@@ -58,10 +63,12 @@ def draw_metric(axes, grid_axes, values, name):
         axes.set(xlabel="Point index (last axis varies fastest)", ylabel=name)
 
 
-def compute_point(points, kept, run, store, solver, entry, frozen):
+def compute_point(points, kept, run, store, solver, entry, frozen, batch=None):
     """Compute and publish one point; returns its index, values, what it lacks, and files.
 
-    ``kept`` holds the built-in engine that a process uses for all its points.
+    ``kept`` holds the built-in engine that a process uses for all its points, or the result of
+    a point that a batch has solved. In a sweep with batches, ``batch`` is how many points were
+    solved with this one, itself included.
     """
     index = entry["index"]
     target = run / "artifacts/points" / f"{index:06d}"
@@ -85,6 +92,7 @@ def compute_point(points, kept, run, store, solver, entry, frozen):
         kept.clear()
     # A failure is the point's own only on its frozen inputs; a changed one ends the sweep.
     check_frozen(run, frozen)
+    batched = {} if batch is None else {"batch": batch}
     if error is not None:
         files = ("failure.toml",)
         publish_toml(
@@ -95,6 +103,7 @@ def compute_point(points, kept, run, store, solver, entry, frozen):
                 "coordinate": entry["coordinate"],
                 "error": error,
                 "plan_sha256": entry["plan_sha256"],
+                **batched,
             },
         )
     else:
@@ -113,6 +122,7 @@ def compute_point(points, kept, run, store, solver, entry, frozen):
             "dimensions": list(point.system.dimensions),
             "device": point.definition.device,
             "output_sha256": _digest(output.read_bytes()),
+            **batched,
             **details,
         }
         publish_toml(target / "result.toml", record)
@@ -124,6 +134,49 @@ def compute_point(points, kept, run, store, solver, entry, frozen):
         for name in files
     }
     return index, values, unavailable, error, artifacts
+
+
+def compute_batch(points, kept, tasks):
+    """Solve points together and publish each; returns whether they fitted in memory.
+
+    Only points with the same losses share a call. When a call fails, its points run again one at
+    a time, so that a failure is recorded only for a point that also fails alone.
+    """
+    groups, fitted = {}, True
+    for task in tasks:
+        _, store, _, entry, _ = task
+        try:
+            point = points[entry["index"]]
+        except Exception:
+            # Building it again records the failure.
+            yield compute_point(points, kept, *task, batch=1)
+            continue
+        rates = point.system.dissipator_terms.items()
+        losses = tuple(name for name, (_, rate) in rates if rate > 0)
+        groups.setdefault(losses, []).append((task, point))
+    for members in groups.values():
+        results = None
+        if fitted and (len(members) > 1 or len(tasks) == 1):
+            if not kept:
+                kept["engine"] = create_engine(members[0][1].definition)
+            try:
+                results = kept["engine"].evolve_batch(
+                    [(point.system, wanted_evolution(point, store)) for _, point in members]
+                )
+            except Exception as exc:
+                traceback.print_exc()
+                fitted = not failure_message(exc).startswith("out of memory")
+                if fitted:
+                    outcome = "failed, so its points run one at a time"
+                else:
+                    outcome = "ran out of memory, so the rest of the sweep runs one at a time"
+                print(f"a batch of {len(members)} points {outcome}", flush=True)
+                kept.clear()
+        for position, (task, point) in enumerate(members):
+            own = {"evolved": results[position]} if results else kept
+            size = len(members) if results else 1
+            yield compute_point({task[3]["index"]: point}, own, *task, batch=size)
+    return fitted
 
 
 def start_worker(points):
@@ -146,9 +199,12 @@ def work(*task):
 def computed(loaded, tasks):
     """Each point's outcome as it finishes, from this process or from the workers."""
     if loaded.workers == 1:
-        kept = {}
-        for task in tasks:
-            yield compute_point(loaded.points, kept, *task)
+        kept, remaining = {}, iter(tasks)
+        together = (loaded.batch or 1) > 1
+        while together and (batch := list(itertools.islice(remaining, loaded.batch))):
+            together = yield from compute_batch(loaded.points, kept, batch)
+        for task in remaining:
+            yield compute_point(loaded.points, kept, *task, batch=loaded.batch and 1)
         return
     # Workers share the cores, so each one's numerical libraries use a single thread.
     os.environ.update(dict.fromkeys(THREAD_VARIABLES, "1"))
@@ -271,6 +327,7 @@ def execute(path):
             **({"basis": named_basis(loaded.system)} if vectors else {}),
             "workers": loaded.workers,
             **({"threads_per_worker": 1} if loaded.workers > 1 else {}),
+            **({"batch": loaded.batch} if loaded.batch else {}),
             "failed_points": failed,
             "unavailable": unavailable,
             "metrics": {name: values.tolist() for name, values in numbers.items()},

@@ -46,11 +46,18 @@ def create_engine(definition):
     return integrator
 
 
-def compute(loaded, store=None, solver=None, engine=None):
+def wanted_evolution(loaded, store):
+    """A computation's request, for every state only where ``store`` or a quantity needs them."""
+    # A quantity receives the whole trajectory, so it stays in memory until then.
+    python = any(isinstance(item, PythonQuantity) for item in loaded.definition.quantities.values())
+    return replace(loaded.request, final_only=store == "final" and not python)
+
+
+def compute(loaded, store=None, solver=None, engine=None, evolved=None):
     """One computation's arrays to keep, as ``store`` names them, and how it was done.
 
     ``solver`` is the one a sweep chose for the spectra of all its points, and ``engine`` the one
-    it keeps for their dynamics.
+    it keeps for their dynamics. ``evolved`` is the result where a batch has solved the point.
     """
     definition, system = loaded.definition, loaded.system
     if loaded.definition.kind == "spectrum":
@@ -75,11 +82,9 @@ def compute(loaded, store=None, solver=None, engine=None):
                     np.add.outer, system.bare_energies_ghz
                 )
     else:
-        # A quantity receives the whole trajectory, so it stays in memory until then.
-        python = any(isinstance(item, PythonQuantity) for item in definition.quantities.values())
-        final_only = store == "final" and not python
-        engine = engine or create_engine(definition)
-        result = engine.evolve(system, replace(loaded.request, final_only=final_only))
+        result = evolved or (engine or create_engine(definition)).evolve(
+            system, wanted_evolution(loaded, store)
+        )
         states = np.asarray(result.states)
         arrays = {"times_ns": result.times_ns}
         if store == "final":

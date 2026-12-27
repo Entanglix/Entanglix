@@ -105,7 +105,8 @@ varying fastest. `artifacts/points/<index>/` contains `output.npz` and an atomic
 `result.toml` (`record_version = 2`) with its plan digest, metrics, unavailable quantities,
 dimensions, engine, solver and diagnostics. The archive holds what the sweep's `store` names.
 A point result is published only after its archive is complete. A failed point's
-directory holds `failure.toml` instead, with its coordinate, plan digest and error.
+directory holds `failure.toml` instead, with its coordinate, plan digest and error. In a
+sweep that declares `batch`, both give the number of points solved in the same call.
 `read_run.sweep_progress` shows completed points, archive errors and failed points even
 after interruption. The final `artifacts/output.npz` contains the grids; aggregate
 `result.toml` (`record_version = 2`) lists `failed_points` and `unavailable` quantities and

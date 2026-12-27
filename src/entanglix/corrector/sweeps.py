@@ -46,6 +46,8 @@ def sweep_listing(loaded):
     listing["execution"].update(
         point_count=len(loaded.points), workers=loaded.workers, store=loaded.store
     )
+    if loaded.batch:
+        listing["execution"]["batch"] = loaded.batch
     if loaded.definition.timeout_seconds:
         listing["execution"]["timeout_seconds"] = loaded.definition.timeout_seconds
     listing["grid"] = {

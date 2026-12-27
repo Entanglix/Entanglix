@@ -120,8 +120,12 @@ def compile_base(
     runs_root=Path("research_runs"),
     replay_source=None,
     loader: SystemLoader,
+    batched=False,
 ):
-    """The launch record of a simulation and its loaded plan, which a sweep's points vary."""
+    """The launch record of a simulation and its loaded plan, which a sweep's points vary.
+
+    ``batched`` asks for an engine that solves several points in one call.
+    """
     content = protocol.read_bytes()
     raw = tomllib.loads(content.decode())
     if values:
@@ -214,6 +218,8 @@ def compile_base(
             raise ValueError("a spectrum has no gradients")
         if spec.engine is not None:
             raise ValueError("engine applies to dynamics; a spectrum's device chooses its solver")
+        if batched:
+            raise EngineSelectionError("a spectral sweep does not support batching")
         if spec.needs.device == "cuda":
             try:
                 version("qutip-cuquantum")
@@ -242,6 +248,7 @@ def compile_base(
             available_engines=available,
             needs_gradients=spec.needs.gradients,
             device=spec.needs.device,
+            batched=batched,
             engine=spec.engine,
             pinned=pinned_engine,
             defaults=engine_defaults(),

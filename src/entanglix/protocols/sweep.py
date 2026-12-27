@@ -61,8 +61,10 @@ class SweepSpec(StrictModel):
     axes: list[Axis] = Field(min_length=1)
     store: Literal["quantities", "energies", "eigenvectors", "final", "all"] | None = None
     timeout_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
-    # Processes that compute points; omitted, one.
+    # Processes that compute points on a CPU; omitted, one.
     workers: int | None = Field(default=None, strict=True, gt=0)
+    # Points that a GPU solves in one call; omitted, they run one at a time.
+    batch: int | None = Field(default=None, strict=True, gt=0)
 
     @property
     def varied(self) -> frozenset[str]:
@@ -81,6 +83,12 @@ class SweepSpec(StrictModel):
         targets = [target for axis in self.axes for target in [axis.target, *axis.linked_values]]
         if len(set(targets)) != len(targets):
             raise ValueError("each sweep target belongs to exactly one axis")
+        return self
+
+    @model_validator(mode="after")
+    def workers_or_batch(self):
+        if self.workers and self.batch:
+            raise ValueError("workers applies to device cpu and batch to device cuda; declare one")
         return self
 
 
@@ -150,6 +158,10 @@ class LoadedSweep:
         return min(self.definition.workers or 1, len(self.points))
 
     @property
+    def batch(self):
+        return self.definition.batch and min(self.definition.batch, len(self.points))
+
+    @property
     def store(self):
         return self.definition.store
 
@@ -211,9 +223,13 @@ def compile_sweep(
         runs_root=runs_root,
         replay_source=replay_source,
         loader=loader,
+        batched=spec.batch is not None,
     )
     if (spec.workers or 1) > 1 and gate["device"] == "cuda":
-        raise ValueError("more than one worker requires device cpu; CUDA points run one at a time")
+        raise ValueError(
+            "more than one worker requires device cpu; CUDA points run one at a time, or together "
+            "with batch"
+        )
     base = _load_record(directory / "simulate.toml")
     stores = STORES[gate["kind"]]
     if spec.store not in {None, *stores}:

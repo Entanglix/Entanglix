@@ -5,6 +5,8 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -675,10 +677,17 @@ def test_a_point_the_selected_engine_cannot_run_refuses_the_sweep(tmp_path, monk
         compile_sweep(path, target, [], ROOT)
 
 
-def four_points(root, **fields):
+def four_points(root, rates=None, **fields):
     """A compiled sweep of four points, with ``fields`` in its base spec, and its tasks."""
     path, grid = sweep_files(root, axes=1)
     grid["axes"][0]["values"] = [0.2, 0.25, 0.3, 0.35]
+    if rates:
+        document = _load_record(root / "system.toml")
+        document["parameters"]["rate"] = {"value": 0.1, "unit": "1/ns"}
+        document["dissipators"][0]["rate"] = {"parameter": "rate"}
+        (root / "system.toml").write_text(tomli_w.dumps(document))
+        fields["parameters"] = {"f0": 0.2, "rate": 0.1}
+        grid["axes"][0]["linked_values"] = {"parameters.rate": rates}
     path.write_text(tomli_w.dumps(grid))
     base = root / grid["base"]
     base.write_text(tomli_w.dumps(_load_record(base) | fields))
@@ -710,6 +719,182 @@ def test_a_sweep_keeps_its_engine_until_a_point_fails(tmp_path, monkeypatch):
     errors = [error for *_, error, _ in _sweep_job.computed(loaded, tasks)]
     assert used == [0, 0, 1, 1]
     assert [bool(error) for error in errors] == [False, True, False, False]
+
+
+def batched_points(root, monkeypatch, batch, *, rates=None, together=(), alone=(), built=()):
+    """What a sweep of four points in batches did, in order, and its outcomes.
+
+    QuTiP solves them. ``together`` holds the errors of its first calls with several points,
+    ``alone`` the points it cannot solve, and ``built`` those that cannot be built.
+    """
+    from entanglix.engines import QuTiPIntegrator
+    from entanglix.protocols import _sweep_job
+    from entanglix.protocols.sweep import Points
+
+    (loaded, tasks), events, errors = four_points(root, rates), [], iter(together)
+    definition = loaded.definition.model_copy(update={"batch": batch})
+    loaded, build = replace(loaded, definition=definition), Points.__getitem__
+
+    def index_of(system):
+        return round((system.bare_energies_ghz[0][1] - 0.2) / 0.05)
+
+    class Engine(QuTiPIntegrator):
+        def evolve(self, system, request):
+            events.append(("alone", index_of(system)))
+            if index_of(system) in alone:
+                raise RuntimeError("injected")
+            return super().evolve(system, request)
+
+        def evolve_batch(self, members):
+            events.append(("together", *(index_of(system) for system, _ in members)))
+            if error := next(errors, None):
+                raise error
+            return [super(Engine, self).evolve(*member) for member in members]
+
+    def logged(points, index):
+        events.append(("build", index))
+        if index in built:
+            raise ValueError("injected")
+        return build(points, index)
+
+    monkeypatch.setattr(_sweep_job, "create_engine", lambda definition: Engine())
+    monkeypatch.setattr(_sweep_job, "check_frozen", lambda *args: None)
+    monkeypatch.setattr(Points, "__getitem__", logged)
+    outcomes = {index: error for index, _, _, error, _ in _sweep_job.computed(loaded, tasks)}
+    records = [
+        _load_record(root / f"run/artifacts/points/{index:06d}" / name)
+        for index in range(4)
+        for name in ["failure.toml" if outcomes[index] else "result.toml"]
+    ]
+    for index, record in enumerate(records):
+        if not outcomes[index]:
+            rate = rates[index] if rates else 0.1
+            assert record["metrics"]["excited"] == pytest.approx(np.exp(-rate), abs=1e-9)
+    return events, [record["batch"] for record in records], loaded
+
+
+def test_batches_take_the_next_points_and_build_only_those(tmp_path, monkeypatch):
+    from entanglix.corrector.sweeps import sweep_listing
+
+    events, sizes, loaded = batched_points(tmp_path, monkeypatch, 3)
+    assert events == [
+        ("build", 0),
+        ("build", 1),
+        ("build", 2),
+        ("together", 0, 1, 2),
+        ("build", 3),
+        ("together", 3),
+    ]
+    assert sizes == [3, 3, 3, 1]
+    assert sweep_listing(loaded)["execution"]["batch"] == 3
+
+
+def test_points_with_other_losses_run_apart(tmp_path, monkeypatch):
+    events, sizes, _ = batched_points(tmp_path, monkeypatch, 4, rates=[0.1, 0.0, 0.2, 0.3])
+    assert events[4:] == [("together", 0, 2, 3), ("alone", 1)]
+    assert sizes == [3, 1, 3, 3]
+
+
+def test_a_failed_batch_fails_only_the_points_that_fail_alone(tmp_path, monkeypatch, capsys):
+    events, sizes, _ = batched_points(
+        tmp_path, monkeypatch, 3, together=[RuntimeError("one of them")], alone=(1,)
+    )
+    # No point is built again, and later points still run together.
+    assert events[3:] == [
+        ("together", 0, 1, 2),
+        ("alone", 0),
+        ("alone", 1),
+        ("alone", 2),
+        ("build", 3),
+        ("together", 3),
+    ]
+    assert sizes == [1, 1, 1, 1]
+    assert sorted(path.parent.name for path in tmp_path.rglob("failure.toml")) == ["000001"]
+    log = capsys.readouterr()
+    assert "a batch of 3 points failed, so its points run one at a time" in log.out
+    assert "RuntimeError: one of them" in log.err
+
+
+def test_a_batch_that_runs_out_of_memory_ends_batching(tmp_path, monkeypatch, capsys):
+    events, sizes, _ = batched_points(tmp_path, monkeypatch, 2, together=[MemoryError("injected")])
+    assert events[2:] == [
+        ("together", 0, 1),
+        ("alone", 0),
+        ("alone", 1),
+        ("build", 2),
+        ("alone", 2),
+        ("build", 3),
+        ("alone", 3),
+    ]
+    assert sizes == [1, 1, 1, 1] and not list(tmp_path.rglob("failure.toml"))
+    log = capsys.readouterr().out
+    assert "a batch of 2 points ran out of memory, so the rest of the sweep runs one at" in log
+
+
+def test_a_point_that_cannot_be_built_leaves_its_batch(tmp_path, monkeypatch):
+    events, sizes, _ = batched_points(tmp_path, monkeypatch, 4, built=(1,))
+    assert events[-1] == ("together", 0, 2, 3) and sizes == [3, 1, 3, 3]
+    assert [path.parent.name for path in tmp_path.rglob("failure.toml")] == ["000001"]
+
+
+def test_batches_are_declared_for_a_gpu(tmp_path):
+    path, grid = sweep_files(tmp_path, axes=1)
+    spectral, other = sweep_files(tmp_path / "spectral", kind="spectrum", axes=1)
+    for source, content, changes, message in (
+        (path, grid, {"batch": 2}, "does not support batching on a CPU"),
+        (path, grid, {"batch": 2, "workers": 2}, "workers applies to device cpu and batch to"),
+        (path, grid, {"batch": 0}, "batch"),
+        (path, grid, {"batch": True}, "batch"),
+        (path, grid, {"batch": "auto"}, "batch"),
+        (spectral, other, {"batch": 2}, "a spectral sweep does not support batching"),
+    ):
+        source.write_text(tomli_w.dumps(content | changes))
+        target = Path(tempfile.mkdtemp(dir=tmp_path))
+        with pytest.raises(ValueError, match=message):
+            compile_sweep(source, target, [], ROOT)
+
+
+@pytest.mark.gpu
+def test_gpu_batches_agree_with_separate_points(tmp_path, gpu_repository):
+    """Five drives in batches of two, where the fourth alone cannot be solved."""
+    path, grid = sweep_files(tmp_path, axes=1, device="cuda")
+    document = _load_record(tmp_path / "system.toml")
+    document["drives"] = [{"id": "x", "factors": ["r.position"]}]
+    (tmp_path / "system.toml").write_text(tomli_w.dumps(document))
+    base = _load_record(tmp_path / "simulate.toml")
+    base["engine"] = "dynamiqs"
+    base["evolution"] |= {"drive_amplitudes_ghz": {"x": 0.0}, "max_steps": 2000}
+    (tmp_path / "simulate.toml").write_text(tomli_w.dumps(base))
+    grid["axes"][0].update(
+        target="evolution.drive_amplitudes_ghz.x", values=[0.0, 2e-4, 4e-4, 1e4, 6e-4]
+    )
+    runs = []
+    for batch in ({}, {"batch": 2}):
+        path.write_text(tomli_w.dumps(grid | batch))
+        launched = sweep(path, runs_root=tmp_path / "runs", repository=gpu_repository)
+        runs.append(Path(launched["path"]))
+        record = read_run(runs[-1])
+        assert launched["status"] == "completed", record["log_tail"]
+        assert [item["index"] for item in record["result"]["failed_points"]] == [3]
+        assert record["result"].get("batch") == batch.get("batch")
+    points = "artifacts/points/{:06d}"
+    for index in (0, 1, 2, 4):
+        place = points.format(index) + "/output.npz"
+        with np.load(runs[0] / place) as alone, np.load(runs[1] / place) as together:
+            assert alone.files == together.files
+            for name in alone.files:
+                np.testing.assert_allclose(together[name], alone[name], rtol=0, atol=1e-9)
+        found = _load_record(runs[1] / points.format(index) / "result.toml")
+        assert found["batch"] == (2 if index < 2 else 1)
+    assert _load_record(runs[1] / points.format(3) / "failure.toml")["batch"] == 1
+    assert (runs[1] / "run.log").read_text().count("a batch of 2 points failed") == 1
+    names = ("integrity", "segments", "diagnostics")
+    assert all(
+        item.get("outcome", "pass") == "pass"
+        for item in check_report(runs[1], names, gpu_repository)
+    )
+    replay = rerun(runs[1], repository=gpu_repository)
+    assert read_run(Path(replay["path"]))["result"]["batch"] == 2
 
 
 def test_every_point_makes_and_checks_a_plugin_engine(tmp_path, monkeypatch):
