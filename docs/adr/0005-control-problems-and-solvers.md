@@ -12,7 +12,7 @@ The [harness contract](../../HARNESS_CONTRACT.md) states control problems in ami
 
 [ADR-0003](0003-runs-verification-and-dispatch.md) made checks a separate request with no run-level verdict, put the frame in the computation's input, and has the runner stop a job by signalling its process group, with a fixed grace before forced termination.
 
-The [control probe](../../tests/probes/m4_control.py) measured the boundaries on the workstation, on one transmon with three retained levels and an X gate on the lowest two:
+A probe measured the boundaries on the workstation, on one transmon with three retained levels and an X gate on the lowest two:
 
 - ProblemSpec OSS accepts only `"ipopt"` as `solver.backend`. Another name fails the schema and is refused by Piccolo. Piccolo reads `problem.options` as its own options.
 - A system exported from an Entanglix model as explicit matrices solves under Piccolo. The returned pulse, replayed on the QuTiP reference engine, agrees with Piccolo's reported fidelity to 2.5e-9.
@@ -123,8 +123,6 @@ The harness does only what the user requests.
 - The MCP server offers `control` in the form of the existing job tools.
 
 **Rationale:** exact matching uses the digests that admission already checks. A second solver is a second approved base.
-
-Measurements: [control probe results](../../tests/probes/m4_control_results.json), [compile probe results](../../tests/probes/solver_compile_results.json).
 
 ## 3. Alternatives not adopted
 

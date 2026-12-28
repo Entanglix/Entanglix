@@ -124,7 +124,7 @@ Each step is one commit on a local branch, and the block is reviewed as a whole.
 
 ## 4. Settled on a cluster
 
-A prototype in a separate copy ran on a Slurm cluster whose login nodes allow 6 GB of memory per user. It confirmed the approach of §2. It did not yet cover failed submissions, commands that wait for their job, the subsystems passed to the job, or the comparison of GPU records in a replay. Their evidence comes with 9-1 and 9-2.
+A prototype in a separate copy ran on a Slurm cluster whose login nodes allow 6 GB of memory per user. It confirmed the approach of §2. The tests of 9-1 and 9-2 and the smoke run of 9-3 cover what it left out: failed submissions, commands that wait for their job, the subsystems passed to the job, and GPU records in a replay.
 
 | Question | Answer |
 |---|---|

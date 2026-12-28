@@ -16,12 +16,11 @@ Operational entry points are the root README, the harness contract, and the rese
 - [operations/mcp.md](operations/mcp.md) — Stdio research tools, project setup and runtime settings, explicit server configuration, bounded waiting, launch recovery, and connection/call audit records.
 - [operations/calibration.md](operations/calibration.md) — Calibration from spectroscopy: the uniform measurement format, validation, digests, raw-file checks, holdout splits, peak extraction, the calibrate protocol, the holdout, identifiability and refinement checks, device-update proposals and their application, and calibration in investigations and research tools.
 - [operations/catalog.md](operations/catalog.md) — Results catalog: the designs a completed run can supply, staging with `register-result`, the staged record and its evidence digests, operator promotion with its check scope, device reuse, starting pulses, reads with source lineage and reuses, and the research tools.
-- [environment.md](environment.md) — Observed GPU compatibility, tested package versions, limitations, and reproduction commands.
 
 ## Decision records
 
 - [adr/](adr/) — Public decision records, kept current and retained during operation.
-- [adr/0001-mandate.md](adr/0001-mandate.md) — Accepted foundation mandate and constraints. Future decisions add records as implementation proceeds.
+- [adr/0001-mandate.md](adr/0001-mandate.md) — Accepted foundation mandate and constraints.
 - [adr/0002-system-model-representation.md](adr/0002-system-model-representation.md) — Accepted system model representation: model kinds, units, circuit coordinates, cutoffs and hierarchical diagonalization, biases, operator names, composite basis and construction, and dressed-state labels.
 - [adr/0003-runs-verification-and-dispatch.md](adr/0003-runs-verification-and-dispatch.md) — Accepted run records, verification checks on request, engine dispatch by declared needs, and drives and frames.
 - [adr/0004-investigations-and-agent-sessions.md](adr/0004-investigations-and-agent-sessions.md) — Accepted investigation records, revision authority and user decisions, admission and stopping, checkpoints and reviews, the evaluation protocol, and the user's own agent runtime.

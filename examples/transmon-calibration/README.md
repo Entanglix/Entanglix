@@ -1,6 +1,6 @@
 # Transmon calibration example
 
-This example calibrates a flux-tunable transmon's junction energies and shunt capacitance from two-tone spectroscopy, as a standalone calibration with no control or investigation. It runs through the CLI or a scripted MCP client and ends with a device-update proposal, which the operator applies to a copy of the system file. Known parameters generate the data, so the fitted values can be compared with them. It is one noise realisation: it reports each parameter's error in units of its reported uncertainty and asserts no interval. Coverage over many realisations is in the [calibration probe](../../tests/probes/s2_calibration_results.json).
+This example calibrates a flux-tunable transmon's junction energies and shunt capacitance from two-tone spectroscopy, as a standalone calibration with no control or investigation. It runs through the CLI or a scripted MCP client and ends with a device-update proposal, which the operator applies to a copy of the system file. Known parameters generate the data, so the fitted values can be compared with them. It is one noise realisation: it reports each parameter's error in units of its reported uncertainty and asserts no interval.
 
 ## Inputs
 
@@ -55,7 +55,7 @@ To regenerate the datasets, run `generate.py --output DIR`.
 
 ## Results
 
-Both paths give the same numbers ([CLI](../../tests/probes/s2_example_cli.json), [MCP](../../tests/probes/s2_example_mcp.json)):
+Both paths give the same numbers:
 - **Outcome:** `solution`. Both starts reached it and merged.
 - **Assignment:** each start's anchor phase assigned the strongest peak in all 21 columns. The full family then assigned all 63 extracted peaks, with none unexplained or unresolved.
 - **Fit:** χ² is 75.3 over 63 peaks and 5 parameters, a reduced χ² of 1.30. The rank is 5, and no bound was hit.
@@ -70,7 +70,7 @@ Both paths give the same numbers ([CLI](../../tests/probes/s2_example_cli.json),
 | offset | 0.1 mA | 0.0999973 mA | 1.3e-6 mA | −2.09 | 1.3e-6 |
 | period | 1.0 mA | 1.000022 mA | 3.6e-5 mA | 0.62 | 2.4e-5 |
 
-The uncertainties are local, along the determined directions, and conditional on the assignment and on the extracted centres' uncertainties. `EJ1` and `Csh` are positively correlated (0.60), and the period is strongly correlated with each junction energy (−0.83 and 0.85). The offset lies 2.1 uncertainties from its known value. This is one realisation, and the [probe](../../tests/probes/s2_calibration_results.json) gives coverage over many.
+The uncertainties are local, along the determined directions, and conditional on the assignment and on the extracted centres' uncertainties. `EJ1` and `Csh` are positively correlated (0.60), and the period is strongly correlated with each junction energy (−0.83 and 0.85). The offset lies 2.1 uncertainties from its known value. This is one realisation.
 
 **Checks**, requested together as one verification run with the holdout measurement:
 

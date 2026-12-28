@@ -86,7 +86,7 @@ The runner is outside its job's process group, so an empty group does not show t
 - If the runner dies, no process writes `FINISHED` and the job may still be running. Reconciliation acquires the attempt lock without waiting and writes its record while holding it, so it never acts on an attempt whose runner or inheriting job is alive and cannot race `FINISHED`. With the lock held, a live recorded process group keeps the GPU blocked; otherwise the attempt receives `runner/reconciled.toml`. An attempt without `started.toml` has no recorded group, and the lock alone decides. Test a runner paused between its job's exit and `FINISHED`: reconciliation must not run.
 - The GPU lock is per device and lives outside any runs root, so it excludes across runner instances. The job inherits the lock, which stays held while any inheriting process keeps it open ([`flock` semantics](https://man7.org/linux/man-pages/man2/flock.2.html)); the lock record also names the run and process group, and reconciliation checks that group before reuse. Test a runner killed with `SIGKILL` while its job survives: GPU dispatch is refused until the job exits and reconciliation is recorded.
 
-The lock is a file lock, so lifecycle tests use short CPU jobs and real signals and run in CPU CI.
+The lock is a file lock, so lifecycle tests use short CPU jobs and real signals and run with the CPU tests.
 
 ## 4. Block 4 — corrector
 
@@ -150,7 +150,7 @@ GPU launches follow the contract's cheap-to-expensive funnel. No scientific chec
 
 ### Checks on request (5V)
 
-Step 5V implements [ADR-0003 §2.3–§2.5](adr/0003-runs-verification-and-dispatch.md#23-verification-runs-and-checks-on-request). The [protocol reference](operations/protocols.md#requested-checks-and-segment-tolerances) and the [run reference](operations/runs.md#corrector-policy-and-verification-records) describe the implemented interface, and the checklist links the acceptance evidence. The [probe](../tests/probes/m2_verification.py) and its [measurements](../tests/probes/m2_verification_results.json) supply the measured basis and the regression cases.
+Step 5V implements [ADR-0003 §2.3–§2.5](adr/0003-runs-verification-and-dispatch.md#23-verification-runs-and-checks-on-request). The [protocol reference](operations/protocols.md#requested-checks-and-segment-tolerances) and the [run reference](operations/runs.md#corrector-policy-and-verification-records) describe the implemented interface, and the checklist links the acceptance evidence. The probe's [measurements](../tests/probes/m2_verification_results.json) supply the measured basis and the regression cases.
 
 - **Requests:** a run computes and stores its results. `check` lists the relevant checks, or runs named ones as one linked verification run with per-check outcomes and no verdict.
 - **Checks:** integrity, same-frame refined segments on the run's own CPU engine, diagnostics, and spectral refinement. No built-in check measures whole-window error or the rotating-wave approximation; a user compares two runs.
@@ -182,7 +182,7 @@ src/entanglix/corrector/         # definitions, checks, thresholds.toml, verific
 src/entanglix/protocols/         # internal plans, shared computation, simulate, sweep
 src/entanglix/evolution.py       # carrier drives and frames in the evolution input
 tests/probes/m2_feasibility.py   # disposable 5A probe and its retained results
-tests/probes/m2_verification.py  # 5V verification probe and its retained results
+tests/probes/m2_verification_results.json  # results of the 5V verification probe
 docs/operations/runs.md          # run directory, records, exit codes, recovery
 examples/readout/                # first example specs
 ```
@@ -225,6 +225,6 @@ Run records and implemented plans are documented in [the operational run referen
 
 [Checklist M2](checklist.md#m2--local-sweep-with-checks-blocks-35) is the sole acceptance list; this guide adds no completion gates. Acceptance runs are themselves Entanglix run directories: retain the cited runs and their verification runs, and link them with test commands and results, as M1 retained its acceptance results. Publish run records, exit codes, and recovery in `docs/operations/runs.md`, frames and carrier drives in `system-spec.md`, protocol usage in an operational protocol reference, and available commands in the root README. Operational documents stand alone without linking to planning docs.
 
-The investigation decisions after M2 build on the runner, run history, verification, and sweep outputs. Block 6a adds investigation revisions to run records and admission checks before launch; Block 6b wraps the backing operations in MCP. The cuDensityMat usage study can proceed once M2 runs exist and updates the selection table only from its measurements.
+The investigation decisions after M2 build on the runner, run history, verification, and sweep outputs. Block 6a adds investigation revisions to run records and admission checks before launch; Block 6b wraps the backing operations in MCP. The cuDensityMat usage study belongs to the [0.2.0 GPU guide](0.2.0-gpu-guide.md).
 
 Before retiring this guide, retain consequential design rationale in ADRs and necessary conventions and instructions in operational docs.

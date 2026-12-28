@@ -3,9 +3,6 @@
 [system.toml](system.toml) is a validated transmon–resonator model. Carrier drives
 and explicit rotating-wave frames are available through the
 [Python evolution interface](../../docs/operations/system-spec.md#carriers-and-rotating-frames).
-The [CPU feasibility probe](../../tests/probes/m2_feasibility.py) evaluates
-these cases directly in QuTiP; its [retained measurements](../../tests/probes/m2_feasibility_results.json)
-include solver times, accepted steps, physicality, spectra, and convergence comparisons.
 
 ```sh
 uv run --locked --exact entanglix validate examples/readout/system.toml
@@ -77,14 +74,11 @@ uv run --locked --exact entanglix simulate examples/readout/purcell-cuda.toml
 ```
 
 See the [protocol reference](../../docs/operations/protocols.md) for results, plots,
-requested checks, cancellation, and replay. CUDA execution makes no performance
-claim; the engine's crossover and workspace costs remain unmeasured.
+requested checks, cancellation, and replay. The user
+picks the device; Entanglix makes no performance claim for either.
 
-The retained [CPU](../../tests/probes/m2_simulation_cpu.json) and
-[CUDA](../../tests/probes/m2_simulation_cuda.json) runs from the
-[acceptance probe](../../tests/probes/m2_simulation.py) pass their requested
-integrity, local segments and diagnostics, and replay with identical numerical
-outputs. Lab CPU and RWA CUDA outputs are two different models: passing local
+Both runs pass their requested integrity, local segments and diagnostics, and
+replay with identical numerical outputs. Lab CPU and RWA CUDA outputs are two different models: passing local
 checks establishes neither their whole-window error nor RWA accuracy.
 
 ## Closed-system Floquet quasienergies
@@ -162,12 +156,12 @@ readout integration from `rtol/atol = 1e-10/1e-12` to `1e-11/1e-13` changes norm
 coherence by less than `9e-9`. Halving output spacing agrees at common timestamps.
 These are same-engine QuTiP refinement checks at the sampled evidence points, not
 independent-engine acceptance of the grid or arbitrary models and windows. An
-[independent-engine study](../../tests/probes/m2_frames.py) compares this QuTiP
+independent-engine study compared this QuTiP
 5 × 6 lab-frame fixture, including Purcell, with CPU dynamiqs at 6 × 8 levels and
 `rtol/atol = 1e-11/1e-13` over the complete output window. It covers the four
 readout corners, `EJ = 13.5` at maximum drive, the `EJ = 12` intermediate-drive
 point and the Purcell case: every sampled observable agrees within `1e-6` and
-physicality passes ([results](../../tests/probes/m2_frames_results.json)). The
+physicality passes. The
 truncation warning and the narrow numerical margin above remain applicable.
 Another model or window needs its own lab-frame comparison run; no built-in check
 supplies one.
@@ -274,15 +268,8 @@ static companion's requested spectral refinement passes. Passing segments applie
 selected points and sampled local windows; no run-level verdict, whole-window error bound,
 or RWA certification is produced.
 
-The [acceptance probe](../../tests/probes/m2_sweep.py) runs CPU/CUDA grid replay,
-requested checks, a static companion and a linked narrower CPU grid. Its retained
-[CPU summary](../../tests/probes/m2_sweep_cpu.json) and
-[CUDA summary](../../tests/probes/m2_sweep_cuda.json) were recorded in sweep format 1, whose
-checks chose other evidence points and included a declared expectation. In them the same
-grid's CUDA endpoints agree with CPU within `4.82e-8`, comparing two engines on one RWA
-declaration, and CUDA replay differs by less than `1e-7`. The sweep took about 5 s on CPU
-and 8 min on CUDA, excluding validation and checks; the timings describe this small fixture,
-not a general crossover, and CUDA carries no performance claim.
+On CUDA, the same grid's endpoints agree with CPU within `4.82e-8`, comparing two engines
+on one RWA declaration, and a replay differs by less than `1e-7`.
 
 ## Threshold characterization
 
@@ -292,10 +279,7 @@ produces an additional endpoint-coherence loss of `0.01` at 100 ns. The loss is
 model; coherence alone does not establish readout quality or an optimal setting.
 
 The [scripted client](investigate.py) runs this question as a human-started CPU
-investigation with scoped admission, assessments, and a retained report. The
-[retained probe](../../tests/probes/m3_readout.py) ran the plan on CPU with the
-existing `sweep`, `simulate`, and `check` operations, in sweep format 1, and its
-[results](../../tests/probes/m3_readout_results.json) name every run.
+investigation with scoped admission, assessments, and a retained report.
 
 - **Fixed:** the model, initial state, 100 ns window, and tolerances above, and
   `EJ = 12, 13.5, 15 GHz`, each with its paired carrier and frame frequency.
@@ -386,14 +370,10 @@ points and coarse lab runs are retained without additional checks; findings list
 relevant checks not run. Loss differences and brackets are client interpretations,
 not quantities of a run: reports retain baseline and endpoint values with source IDs.
 
-The retained [normal](../../tests/probes/m3_investigation_normal.json) and
-[early-stop](../../tests/probes/m3_investigation_early_stop.json) runs, with the
-[acceptance driver](../../tests/probes/m3_investigation.py) acting as operator,
-record the investigation IDs, source runs, checks and costs: 30 jobs for the normal
-case and 41 for the early stop, with no decisions after start. Both reproduce the
-probe's normal brackets. The tighter `EJ = 13.5` confirmation fails because the
-refined lab loss at the lower end is `3.6e-6` above the target; `EJ = 15`'s tighter
-case stays unattempted. All requested checks with pass/fail outcomes passed, and
+With a script acting as operator, the normal case took 30 jobs and the early stop 41,
+with no decisions after start. Both give the normal-width brackets above. The tighter
+`EJ = 13.5` confirmation fails because the refined lab loss at the lower end is `3.6e-6`
+above the target; `EJ = 15`'s tighter case stays unattempted. All requested checks with pass/fail outcomes passed, and
 diagnostics are retained.
 
 Continue with the same `run` command after a session ends. The workspace stores

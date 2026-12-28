@@ -12,7 +12,7 @@ The [harness contract](../../HARNESS_CONTRACT.md) fixes the investigation lifecy
 
 [ADR-0003](0003-runs-verification-and-dispatch.md) made run directories the attempt history and checks a separate request. Two of its properties matter here. An attempt exists from its manifest, but `abort_run` acts only on an attempt with a start record, and the timeout clock starts at that record. A sweep is one job that evaluates many points.
 
-The [readout threshold probe](../../tests/probes/m3_readout.py) ran the first investigation's plan with the existing operations: 52 jobs and 301 s of job time for 41 evaluated points. A checkpoint after every computation and its check run would have required 26 assessments. A lab-frame run cost six times a rotating-frame run. The refined initial state differed between parameter values, because it is embedded in a basis that depends on them.
+A trial ran the first investigation's plan with the existing operations: 52 jobs and 301 s of job time for 41 evaluated points. A checkpoint after every computation and its check run would have required 26 assessments. A lab-frame run cost six times a rotating-frame run. The refined initial state differed between parameter values, because it is embedded in a basis that depends on them.
 
 The harness does only what the user requests. For an investigation it supplies no default checkpoint and no default resource limit.
 
@@ -108,8 +108,6 @@ The harness does only what the user requests. For an investigation it supplies n
 - The early-stop case shows a client recognizing a limit of its permitted method and stopping with the evidence it has. It does not show that further work would be uneconomic.
 - On a smooth one-dimensional crossing a midpoint policy is close to optimal, so the expected result is the same outcome at a higher elapsed time. ADR-0001 requires the comparison, not an advantage.
 
-Measurements: [readout threshold probe](../../tests/probes/m3_readout_results.json).
-
 ### 2.7 Agent runtime
 
 - The runtime is the user's own. The harness holds no model backend and no API key, and it does not limit the runtime: any runtime that speaks MCP over stdio can drive it.
@@ -169,8 +167,6 @@ Measurements: [readout threshold probe](../../tests/probes/m3_readout_results.js
 - A launch can be admitted after its connection is lost, so the absence of a run cannot be read as refusal until the launch is resolved.
 - A server sees a connection and its requests, not an agent session or a model. Recording what the client reports, labelled as such, is the most the server can state.
 
-Measurements: [agent-session probe](../../tests/probes/m3_agent_session_results.json).
-
 ## 3. Alternatives not adopted
 
 | Alternative | Reason |
@@ -185,7 +181,7 @@ Measurements: [agent-session probe](../../tests/probes/m3_agent_session_results.
 | A timeout fixed at admission as the deadline's enforcement | Setup time before the start record would carry the job past the deadline |
 | Checking only the investigation's current state before a job computes | A stop followed by a resume would revive a pending attempt |
 | A default checkpoint interval | The right interval depends on the investigation; the user declares it |
-| A checkpoint after every computation and its check run | 26 assessments in the 52-job probe |
+| A checkpoint after every computation and its check run | 26 assessments in the 52-job trial |
 | Default limits or a mandatory budget | Cost is unknown in advance; a limit exists only when the user declares one |
 | The runner launching requested checks itself | Their scheduling and admission would be implicit; each check is a job that counts toward the checkpoint and limits |
 | An approved revision applied to attempts already admitted | Needs reconfiguration of jobs in flight; stop, revise, and resume withdraws permission with existing mechanisms |

@@ -1,6 +1,5 @@
 """Same-engine failure and false-alarm fixtures from the feasibility probe."""
 
-import json
 import tomllib
 from pathlib import Path
 
@@ -211,12 +210,8 @@ def test_same_frame_readout_false_alarm_cases(tmp_path, ej, amplitude):
     path, spec = protocol_files(tmp_path)
     document = tomllib.loads((ROOT / "examples/readout/system.toml").read_text())
     (tmp_path / "system.toml").write_text(tomli_w.dumps(document))
-    frame_cases = json.loads((ROOT / "tests/probes/m2_frames_results.json").read_text())["cases"]
-    frequency = next(
-        item["frequency_ghz"]
-        for item in frame_cases
-        if item["kind"] == "readout" and item["ej_ghz"] == ej
-    )
+    # The drive frequencies of the readout example, midway between the two dressed resonator lines.
+    frequency = {12.0: 7.0017536727417085, 13.5: 7.002206406997239, 15.0: 7.002760675881172}[ej]
     state = np.zeros(30, complex)
     state[0] = state[6] = 1 / np.sqrt(2)
     np.savez(tmp_path / "state.npz", initial=state)

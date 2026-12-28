@@ -41,7 +41,7 @@ Every milestone must demonstrate these qualities for the capabilities it introdu
 ### Substrate decisions (fixed)
 
 - **Python-first, single substrate.** Modeling with `scqubits`; dynamics on cuQuantum's cuDensityMat through `qutip-cuquantum`; differentiable dynamics with `dynamiqs` (JAX); QuTiP CPU as the exact small-size reference.
-- **Two engines that do not compose through autodiff.** cuDensityMat is large-scale, batched, non-differentiable. JAX (dynamiqs) is differentiable and moderate-size. When a workflow needs direct cross-engine array exchange, use DLPack / CuPy with measured copy/zero-copy behavior; gradients do not cross. Build that boundary with its first consumer, potentially control or co-design. An engine is the one the spec names, otherwise the user's default for the device, otherwise a built-in rule on declared needs ("needs gradients?" × declared device); agents name an engine only at the user's request.
+- **Two engines that do not compose through autodiff.** cuDensityMat is large-scale and non-differentiable, and solves one system at a time. JAX (dynamiqs) is differentiable, moderate-size, and batches the points of a sweep. When a workflow needs direct cross-engine array exchange, use DLPack / CuPy with measured copy/zero-copy behavior; gradients do not cross. Build that boundary with its first consumer, potentially control or co-design. An engine is the one the spec names, otherwise the user's default for the device, otherwise a built-in rule on declared needs ("needs gradients?" × declared device); agents name an engine only at the user's request.
 - **Solver-agnostic control spec.** A control problem is one generated file in amicode's ProblemSpec OSS schema (`system`, `goal`, `pulse`, `problem`), shared unchanged by every solver. The solver is named in Entanglix's `control` spec; which solver ran is recorded, never assumed.
 - **Private solver and engine plugins.** High-performance solvers and engines may be proprietary. They attach through the `SolverBackend` and `Integrator` protocols via `entanglix.solvers` and `entanglix.integrators` entry points, are installed by the user in the runner environment, and are never imported by this repo. The repo's tests run with open implementations only. Verification never depends on a private plugin (contract §1, §3).
 - **amicode's role is a format and an open solver, not substrate.** The generated ProblemSpec follows ProblemSpec OSS, and run directories follow amicode's layout convention; Piccolo, run through its ProblemSpec runner, is an open second-opinion control solver. Dynamics never route through Julia.
@@ -62,14 +62,14 @@ Every milestone must demonstrate these qualities for the capabilities it introdu
 
 ```text
 Model plane      system.toml ──► scqubits circuit ──► truncated operators, dissipators, parameter priors
-Engine plane     QuTiP CPU (reference) │ cuDensityMat via qutip-cuquantum (large, batched) │ dynamiqs (JAX, differentiable)
+Engine plane     QuTiP CPU (reference) │ cuDensityMat via qutip-cuquantum (large) │ dynamiqs (JAX, differentiable, batched)
 Protocol plane   simulate │ sweep │ calibrate │ control        (each: spec in, run dir out)
 Workflow plane   problem formulation │ bounded sweep/search │ device–control co-design
 Solver plane     open GRAPE baseline │ Piccolo (Julia) │ private plugins (entry points)
 Run plane        research_runs/<system_id>/<run_id>/ … FINISHED   (amicode run-dir shape)
 Verify plane     corrector, on request: integrity, convergence, pulse replay, holdout    (versioned, outside candidate workspace)
 Evidence plane   run ledger (all attempts, lineage, attempt counts) + human-promoted results catalog
-Harness plane    entanglix CLI  ⇄  MCP server  ⇄  skills + research instructions  ⇄  Codex (or any runtime)
+Harness plane    entanglix CLI  ⇄  MCP server  ⇄  skills + research instructions  ⇄  Claude Code, Codex, Cursor (or any MCP runtime)
 Executors        local │ Slurm   (run directories on storage that login and compute nodes share)
 ```
 
@@ -96,9 +96,9 @@ The core capability progression is **foundation → local sweep with checks → 
 ### Block 0 — Repo Foundation
 
 - **Depends on:** Decision 0.
-- Layout: one installable project with `src/entanglix/` (library and the `entanglix` command), `docs/`, and `tests/`; root `pyproject.toml`, `uv.lock`, `.python-version`, and `.gitignore`. CLI help/version, CPU importability, and development checks establish the foundation. Schemas arrive in Block 1, GPU environment validation in Block 2, run environment identity in Block 3, and MCP/skills in Block 6b.
+- Layout: one installable project with `src/entanglix/` (library and the `entanglix` command), `docs/`, and `tests/`; root `pyproject.toml`, `uv.lock`, `.python-version`, and `.gitignore`. CLI help/version, CPU importability, and development checks establish the foundation. Schemas belong to Block 1, GPU environment validation to Block 2, run environment identity to Block 3, and MCP/skills to Block 6b.
 - Tests: unit tests on CPU (no GPU required) and a `gpu` marker for GPU tests.
-- Foundation documentation: operational `README.md` and `HARNESS_CONTRACT.md`; repository `AGENTS.md` and `CLAUDE.md` are one-line pointers to internal `docs/development.md`; research conduct is a draft in `docs/research-agent.md` until Block 6b; planning index `docs/README.md`; decision records in `docs/adr/`. Operational docs state capability availability and work without the plans ([documentation boundary](development.md#documentation-boundary)).
+- Foundation documentation: operational `README.md` and `HARNESS_CONTRACT.md`; repository `AGENTS.md` and `CLAUDE.md` are one-line pointers to internal `docs/development.md`; research conduct in `docs/research-agent.md`; planning index `docs/README.md`; decision records in `docs/adr/`. Operational docs state capability availability and work without the plans ([documentation boundary](development.md#documentation-boundary)).
 - The root README covers setup, available commands, and an initial versioning and compatibility policy; the development instructions define the checks.
 - **Done when:** clone → `uv sync` → `pytest` green on a machine without a GPU.
 
@@ -117,10 +117,10 @@ The [M1 guide](m1-guide.md) covers the joint implementation of Blocks 1–2. Its
 
 - **Depends on:** Block 1.
 - QuTiP CPU reference engine; cuDensityMat engine via `qutip-cuquantum`; dynamiqs engine; each behind the `Integrator` protocol with `capabilities()`.
-- GPU wrapping and Dense/Dia storage selection inside the cuDensityMat adapter; reimplement the small rule from the unreleased scqubits GPU work and check its threshold of 16 on the RTX 5090. Reuse the rule, not unreleased code or a branch dependency.
-- Cross-engine agreement tests at reference size (closed and open system, time-dependent drive), integration refinement, and a nonzero gradient checked against an analytic/finite-difference reference. Defer batching to Block 5 and advertise only implemented, tested capabilities.
+- GPU wrapping inside the cuDensityMat adapter; qutip-cuquantum chooses how each factor is stored.
+- Cross-engine agreement tests at reference size (closed and open system, time-dependent drive), integration refinement, and a nonzero gradient checked against an analytic/finite-difference reference. Advertise only implemented, tested capabilities; batching came with the [0.2.0 GPU upgrade](0.2.0-gpu-guide.md).
 - Verify the target GPU environment; pin compatible dependencies in `uv.lock` and record GPU, driver, CUDA, cuQuantum, Python, and engine-package observations in `docs/environment.md`. Run environment identity is introduced with the runner in Block 3.
-- **Done when:** the engine-selection table (contract §2) is a versioned file, and required cross-engine, gradient, storage, and refinement checks pass, with GPU evidence from CI or a documented manual run. The checklist owns the detailed M1 acceptance requirements.
+- **Done when:** the engine-selection table (contract §2) is a versioned file, and required cross-engine, gradient, storage, and refinement checks pass, with GPU evidence from a documented run. The checklist owns the detailed M1 acceptance requirements.
 
 ### Block 3 — Runner and Run Contract
 
@@ -149,7 +149,7 @@ The [M2 guide](m2-guide.md) covers the joint implementation of Blocks 3–5. [AD
 
 - **Depends on:** Blocks 1–4.
 - Standalone simulation and static and dynamic grid sweeps over scqubits parameters against declared observables or a simulated metric (for example dispersive shift, T1 limit from a noise model, gate error under a fixed pulse).
-- The first end-to-end example exercises open-system dynamics on the local GPU; this class of metric is settled. The CPU feasibility probe settles the exact observable, drive, parameter region, and candidate evidence thresholds; these are recorded in the [readout example](../examples/readout/README.md). Independent-engine acceptance of the candidate frame bounds belongs to 5B. Spectral-only studies remain useful supported workflows.
+- The first end-to-end example exercises open-system dynamics on the local GPU; this class of metric is settled. The CPU feasibility probe settles the exact observable, drive, parameter region, and candidate evidence thresholds; these are recorded in the [readout example](../examples/readout/README.md). An independent engine confirmed the frame bounds in 5B. Spectral-only studies remain useful supported workflows.
 - Lab-frame carrier drives and rotating frames with an explicit rotating-wave approximation; no built-in check measures the approximation, and a user compares against a lab-frame run. A declared `device = "cuda"` runs non-gradient work on cuDensityMat without a performance claim. The harness imposes no dimension cap: Block 5 removes the caps and the pre-launch memory estimates. An allocation failure is reported as out of memory, and an unexplained signal death as its signal.
 - Verification on request, before the first sweep. A run computes and stores its results, and checks run only when the user asks: integrity of stored states, refined segments in the source run's frame as local evidence, diagnostics, and spectral refinement. Each check reports its own outcome, and there is no verdict. A check's prerequisites, such as a refinement declaration, never restrict a run. A launch, its dry-run preview, and `read_run` list the relevant checks. Segment tolerances replace declared rotating-wave bounds.
 - Built-in protocols integrate the runner's gate, environment identity, GPU ownership, usage, and recovery facilities. Freeze protocol/plan inputs, record seeds and solver settings, and validate reproduction and interrupted-attempt history on CPU and GPU.
@@ -180,7 +180,7 @@ The evaluation protocol names a scripted experiment-selection policy, comparable
 
 - **Depends on:** Block 6a and the local runtime integration decision.
 - Support expert–agent formulation and bounded execution once the next investigation is defined. Broad ambitions are refined before expensive work.
-- Introduce `entanglix.mcp` behind an optional `mcp` dependency extra and add `skills/`; MCP over stdio exposing available CLI capabilities; tool-call audit and per-connection session records; initial skills (`system-modeler`, `simulate`, `design-sweep`, `gpu-budget`); refresh the research-agent draft and deliver its conduct and workflow entry points through the selected mechanism in the user's research workspace, independently of repository development instructions. The resource skill covers measured usage and optional limits. Control and calibration tools and skills arrive with their capabilities.
+- Introduce `entanglix.mcp` behind an optional `mcp` dependency extra and add `skills/`; MCP over stdio exposing available CLI capabilities; tool-call audit and per-connection session records; initial skills (`system-modeler`, `simulate`, `design-sweep`, `gpu-budget`); deliver the research conduct and workflow entry points through the selected mechanism in the user's research workspace, independently of repository development instructions. The resource skill covers measured usage and optional limits. Control and calibration tools and skills arrive with their capabilities.
 - One coordinating agent uses the local runner: separate run directories, frozen inputs, controlled history writes, one GPU job at a time by default, and cancellation of owned jobs. Human actions remain separate in the supported workflow. Where the runtime can restrict commands, its settings deny human-action commands for the agent, and an instruction-only session is recorded as such; the agent session sees no CUDA device. A launch on a busy GPU is refused before an attempt exists. Document the cooperative trust assumption.
 - Verify research instructions reach the user's runtime in a research workspace without repository development guidance. Tests reject agent-supplied approval claims, out-of-scope tool requests, and changes to configured ceilings through research tools. The runtime is the user's own; each session's audit records the client name and version the runtime reports. OS-level escape resistance and device/credential isolation are deferred deployment work.
 - **Done when:** the agent completes the declared sweep/search investigation through logged tools with evidence-driven refinement, recorded continuation decisions, and a supported final report or review handoff; the declared evidence/reporting criteria and independent usability pass. A stagnation case produces a supported early report with available results and next experiments. Execution protections and any configured limits hold through supported interfaces.
@@ -207,7 +207,7 @@ The evaluation protocol names a scripted experiment-selection policy, comparable
 - **Depends on:** Blocks 3–5. Build when remote compute is needed; it does not gate local exploration or control.
 - Jobs go to Slurm from the user's session on a login node, with the same commands, MCP tools, input files and records as on a workstation. Checks and admission stay in the session, and the same runner computes on a compute node. The site's options are one settings file; no site is named in code.
 - Use Slurm's queue, time limits, GPU allocation, and cancellation rather than Entanglix equivalents; the runner measures usage. Define any stronger access/isolation guarantees required by the deployment before claiming them.
-- Development and tests stay on the workstation, with stand-in Slurm commands. Acceptance adds one documented smoke run on a real cluster.
+- The tests use stand-in Slurm commands and need no cluster. Acceptance adds one documented smoke run on a real cluster.
 - **Done when:** every kind of launch gives the same result on the cluster and locally; status, waiting, abort, and recovery cover queued and running jobs; a lost job is never read as `completed`; the tests pass locally with the stand-ins, and the smoke run passes.
 
 ### Block 10 — Protocol `calibrate`
@@ -229,7 +229,7 @@ The evaluation protocol names a scripted experiment-selection policy, comparable
 
 Multi-GPU cuDensityMat; cuTensorNet engine for lattice-scale systems; multistart and continuation for control; longer scheduled unattended campaigns after bounded workflows demonstrate reliability; hardware-in-the-loop via an external device bridge behind the same run contract.
 
-The [0.2.0 GPU guide](0.2.0-gpu-guide.md) covers how Entanglix uses cuDensityMat, spectra on CUDA, and batched GPU sweeps; the [checklist](checklist.md#020--upgrades-after-the-first-release) tracks them. A step that would hold up the release moves to this list. The user picks the engine: Entanglix measures no CPU/GPU crossover and has no automatic performance-based dispatch.
+The [0.2.0 GPU guide](0.2.0-gpu-guide.md) covers how Entanglix uses cuDensityMat, spectra on CUDA, and batched GPU sweeps; the [checklist](checklist.md#020--upgrades-after-the-first-release) tracks them. The user picks the engine: Entanglix measures no CPU/GPU crossover and has no automatic performance-based dispatch.
 
 Stronger authorization and isolation are conditional deployment work. Before a deployment requires containment of untrusted code, resistance to shell bypass, or stronger separation between users, define its threat model and reuse suitable runtime/OS controls. Grant issuers, isolated administrative credentials, restricted filesystem/network/device access, and adversarial escape tests belong to that scope; they do not gate M3. Parallel development or batching alone does not require that security model.
 
@@ -239,7 +239,7 @@ Stronger authorization and isolation are conditional deployment work. Before a d
 
 [`../HARNESS_CONTRACT.md`](../HARNESS_CONTRACT.md) defines bounded investigations (§4), tools and permissions (§5), history/audit/promotion (§6), execution environments and trust boundaries (§7), and versioning/conformance (§8). Quality standards and open decisions remain in this roadmap (§4 and §7); the checklist tracks acceptance evidence. Document classes and lifecycles are in the [documentation boundary](development.md#documentation-boundary).
 
-Block 6a adds investigation execution to the runner and ledger from Block 3 and corrector from Block 4; Block 6b adds cooperative agent access through MCP and evidence-based continuation/stopping. Blocks 7 and 10 extend agent access to control and calibration when both capabilities are present; Block 11 adds the promoted catalog.
+Block 6a adds investigation execution to the runner and ledger from Block 3 and corrector from Block 4; Block 6b adds cooperative agent access through MCP and evidence-based continuation/stopping. Blocks 7 and 10 extend agent access to control and calibration; Block 11 adds the promoted catalog.
 
 ---
 
@@ -259,7 +259,7 @@ Apply these criteria to each block's scope: foundation proves installation and d
 - Pin CUDA, cuQuantum, driver, and Python package versions; record an environment hash in every `run.toml`.
 - Seeds recorded; determinism tests for engines where the vendor guarantees it, tolerance tests where it does not.
 - Units and time-grid conventions from Decision 0 everywhere; no implicit unit conversion.
-- Every run reports truncation levels and a convergence check; every `control` run reports constraint satisfaction outside the solver.
+- Every run records its truncation levels. Convergence, and whether a pulse meets its constraints, are checked on request, outside the solver.
 - Tests on anything touching money-equivalents: GPU hours, cluster submission, catalog promotion.
 
 ---
@@ -304,10 +304,10 @@ Supporting milestones are scheduled by their dependencies and research need:
 
 ## 7. Open Decisions
 
-Settled: project name Entanglix; command `entanglix`; runner in Python (`uv`), same substrate as the engines. Expert-guided problem formulation and bounded autonomous investigations; independently useful entry points; the core milestone progression in §5; supporting capabilities scheduled by dependency and need; enterprise-grade quality across every milestone. The initial agent harness supports sweep/search; control and calibration extend it as those capabilities become available. The first end-to-end sweep exercises open-system GPU dynamics; 5A has settled its coherence metric and feasibility choices in the readout example.
+Settled: project name Entanglix; command `entanglix`; runner in Python (`uv`), same substrate as the engines. Expert-guided problem formulation and bounded autonomous investigations; independently useful entry points; the core milestone progression in §5; supporting capabilities scheduled by dependency and need; enterprise-grade quality across every milestone. Agents use every capability through the MCP server and skills. The first end-to-end sweep exercises open-system GPU dynamics.
 
-- **During Block 1:** concrete modeling schemas/APIs, supported representation details, and validation fixtures/parameters implementing the accepted mandate in ADR §3.1. Decision 0 is closed; the RTX 5090 target/environment policy, numerical conventions/convergence policy, and the license are accepted in ADR §3.2–§3.4.
-- **Settled in 5A:** dynamics metric, drive, parameter region, windows, grids, refinement, and candidate frame bounds for the first GPU sweep ([readout example](../examples/readout/README.md)); independent-engine acceptance of the frame bounds remains in 5B.
+- **Settled in [ADR-0001](adr/0001-mandate.md) and [ADR-0002](adr/0002-system-model-representation.md):** the environment policy, numerical conventions, convergence policy and license; the system model's kinds, units, bases, truncation and operator names.
+- **Settled in 5A and 5B:** dynamics metric, drive, parameter region, windows, grids, refinement, and frame bounds for the first GPU sweep ([readout example](../examples/readout/README.md)).
 - **Settled in [ADR-0004](adr/0004-investigations-and-agent-sessions.md):** user-decision recording, progress-assessment fields, a checkpoint the user declares with no default, resume behaviour, the evaluation protocol with its scripted selection policy and user-declared allowances, and the user's own agent runtime. The first investigation is recorded in the [readout example](../examples/readout/README.md#threshold-characterization). Usage recording and optional limits are fixed by contract §4; ordinary investigations do not require preallocated budgets.
 - **Settled in [ADR-0004 §2.8](adr/0004-investigations-and-agent-sessions.md#28-agent-sessions):** instruction delivery, the operator CLI as the decision path, job tools with a wait and recoverable launches, the permission settings and what holds in a runtime without them, session audit per connection, and busy-device admission ([probe results](../tests/probes/m3_agent_session_results.json)).
 - **Settled in [ADR-0005](adr/0005-control-problems-and-solvers.md):** the control spec and the generated ProblemSpec, where the solver is named, the shared problem subset, solver options and termination reports, the direct Piccolo adapter, and the control checks ([probe results](../tests/probes/m4_control_results.json)).

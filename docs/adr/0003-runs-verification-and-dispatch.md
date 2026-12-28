@@ -10,7 +10,7 @@
 
 The [harness contract](../../HARNESS_CONTRACT.md) requires a run directory with `run.toml` first and `FINISHED` last (§2), an independent corrector whose checks cover physicality and convergence (§3), an append-only history of every attempt (§6), and GPU exclusivity, cancellation, and reconciliation of unknown process state on the workstation (§7). [ADR-0001](0001-mandate.md) sets a cooperative trust model and a lean design that reuses process and platform facilities rather than building services.
 
-Engine integration established agreement across QuTiP CPU, cuDensityMat, and dynamiqs on reference fixtures, a validated dispatch cap of dimension 30, and a selection policy that sends every non-gradient request to CPU. No measurement yet shows where the GPU is faster. Production runs may take hours, so verification that repeats a run on several engines or refines every sweep point would multiply its cost. On the first example, a refined full-window reference cost 12× to about 210× the run it checked, and the cheaper checks that could follow every run could not certify a result. Drives are constant within each output interval and evolution uses the lab frame, which makes resonant GHz drives impractical.
+Engine integration established agreement across QuTiP CPU, cuDensityMat, and dynamiqs on reference fixtures, and a selection policy that sends every non-gradient request to CPU unless it declares CUDA. Production runs may take hours, so verification that repeats a run on several engines or refines every sweep point would multiply its cost. On the first example, a refined full-window reference cost 12× to about 210× the run it checked, and the cheaper checks that could follow every run could not certify a result. Drives are constant within each output interval and evolution uses the lab frame, which makes resonant GHz drives impractical.
 
 amicode's run-directory contract supplies the layout, terminal marker, atomic result, and exit codes. Its frozen validators also require a Julia table and control fields (`fidelity`, `iterations`) that do not describe Python simulations or sweeps.
 
@@ -102,8 +102,6 @@ Users may also supply their own engines and solvers as installed plugins.
 - Lab-frame evolution restarted from a rotating-wave state shows local differences between the full and RWA dynamics, not the approximation's accumulated error. On the readout cases those differences exceeded the full-window error, so segments stay in the source run's frame.
 - Static quantities without a demonstrated metric conversion missed every driven failure in the probe, so they are diagnostics.
 - Refined solves on CPU never wait for the GPU lock.
-
-Measurements: [verification feasibility probe](../../tests/probes/m2_verification_results.json).
 
 ### 2.5 Engine dispatch
 
@@ -220,10 +218,10 @@ Measurements: [verification feasibility probe](../../tests/probes/m2_verificatio
   - §7's launch checks include no scientific check.
 - Tests cover runner loss while the job survives, lock inheritance, reconciliation, a job refusing a changed frozen file, a launch building its circuits once, the evidence-point bound, and refinement-step minimums. They also cover a run above dimension 30 launching and completing, an allocation failure reported as out of memory, a signal death reported as its signal, engine agreement at dimension 64, a run completing with no verification run and with no refinement declared, a malformed refinement rejected, a replacement refinement on a check request and a tampered one rejected, per-check outcomes and inapplicable requests, a terminated verification run reporting no outcome, a wrong initial state failing integrity, segment failures on the run's own engine and selection at drive changes, and the top-Fock diagnostic case.
 - A result's standing rests on the checks its user requested. Findings and promoted entries state which checks ran, their outcomes, and which relevant checks did not run.
-- The checks planned for `control` and `calibrate` follow the same rule when those protocols are built.
+- The checks of `control` and `calibrate` follow the same rule.
 - A research agent may request either device through a supported protocol; within an investigation the device belongs to a base the user approved ([ADR-0004 §2.8](0004-investigations-and-agent-sessions.md#28-agent-sessions)).
-- The selection table and the corrector policy drop their dimension caps, and engine selection and the launch gate drop their memory estimates.
-- Batching and performance-based dispatch follow the cuDensityMat usage study. Tolerances and segment limits are set with the implementation.
+- The selection table and the corrector policy have no dimension caps, and engine selection and the launch gate make no memory estimates.
+- Batching is requested in the sweep's spec, and no engine is chosen for its speed.
 - The contract's §1 states that private implementations are distributions the user installs in the runner environment, and §2 states the engine order, the user default, the refusal of a chosen engine that cannot run, rerun pinning, and the installed-distribution record.
 - The research conduct asks agents to leave `engine` unset unless the user asks for one.
 - Tests cover engine precedence, refusals without fallback, spectrum handling, a plugin run read and checked without its plugin with segments on QuTiP, reruns keeping their engine, a local plugin distribution recorded with version and digest, `entanglix plugins` refreshing a code-only edit at an unchanged version and refused while a launch or job runs, the consistency and editable refusals, and CUDA admission without cuQuantum for another engine with the busy-device refusal unchanged.

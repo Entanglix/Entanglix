@@ -17,7 +17,7 @@ This example runs one device–control co-design investigation over the shunt ca
 ## Declared conditions
 
 - **Compared quantity:** the worst fidelity over the nine samples, taken from a candidate's best pulse that passes replay and constraints. It was fixed before the duration or bound was varied.
-- **Regime:** chosen by an exploratory [pilot](../../tests/probes/m5_pilot.py) ([results](../../tests/probes/m5_pilot_results.json)), which solved six capacitances with three seeds in three regimes, at three and five levels. The 6 ns, 0.15 GHz regime was selected because it exercises the workflow with distinguishable outcomes. It is not a preferred-regime finding: the order of the leading candidates differs between regimes.
+- **Regime:** chosen by an exploratory pilot, which solved six capacitances with three seeds in three regimes, at three and five levels. The 6 ns, 0.15 GHz regime was selected because it exercises the workflow with distinguishable outcomes. It is not a preferred-regime finding: the order of the leading candidates differs between regimes.
 
   | Best worst-sample fidelity, five levels | 10 fF | 20 fF | 30 fF | 45 fF | 60 fF | 90 fF |
   |---|---|---|---|---|---|---|
@@ -78,7 +78,7 @@ entanglix report-investigation <investigation> --output report.md
 
 ## Results
 
-Both paths give the same numbers ([CLI](../../tests/probes/m5_example_cli.json), [MCP](../../tests/probes/m5_example_mcp.json)). Each used 25 jobs and about 32 job-seconds. Every seed converged; replay and constraints pass on all 12 pulses; every control run's parent is the screening sweep.
+Both paths give the same numbers. Each used 25 jobs and about 32 job-seconds. Every seed converged; replay and constraints pass on all 12 pulses; every control run's parent is the screening sweep.
 
 | `Csh` | f01 | Anharmonicity | Best worst-sample fidelity (seed) | Seed spread | Refinement change |
 |---|---|---|---|---|---|

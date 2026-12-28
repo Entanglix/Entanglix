@@ -14,7 +14,7 @@ The gate is a closed rotating-wave model, and its uncertainty samples are the so
 
 ## Recorded results
 
-On 2026-10-25, the operator promoted a copy of the 60 fF candidate in each runs root. The [CLI summary](../../tests/probes/s3_catalog_cli.json) and [scripted MCP summary](../../tests/probes/s3_catalog_mcp.json) record the promoted entries, the promoter, the comparison claim, source checks and ancestry, and each entry's sweep and warm-start reuse.
+On 2026-10-25, the operator promoted a copy of the 60 fF candidate in each runs root.
 
 Both paths preserved `Csh = 60 fF` and returned identical spectra:
 

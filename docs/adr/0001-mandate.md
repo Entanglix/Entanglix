@@ -43,7 +43,7 @@ Entanglix supports expert-guided superconducting-circuit research through indepe
 
 - **Binds:** supported development environment and where GPU validation runs. Local execution is settled; a scheduler is not required for foundation.
 - **Decision — agreed 2026-09-28:** use the owner's current Linux workstation with an NVIDIA RTX 5090 (owner-confirmed) as the initial verification environment. Support one documented local GPU environment and CPU-only installation; checks run on this workstation. Cluster execution uses Slurm ([ADR-0003 §2.7](0003-runs-verification-and-dispatch.md#27-jobs-in-slurm)). GPU identity is supplied by the owner; sandbox access is not a prerequisite for selecting this target.
-- Actual GPU/driver/toolkit compatibility and package versions are verified with engine integration: compatible package versions are pinned in `uv.lock`, and GPU, driver, CUDA, cuQuantum, Python, and engine-package observations are recorded in `docs/environment.md`. The hashed run environment record is introduced with the runner. Hardware observations do not block scaffolding; GPU agreement tests must pass before engine integration completes.
+- Actual GPU/driver/toolkit compatibility and package versions are verified with engine integration: compatible package versions are pinned in `uv.lock`. The hashed run environment record is introduced with the runner. Hardware observations do not block scaffolding; GPU agreement tests must pass before engine integration completes.
 
 ### 3.3 Units, time grid, and truncation defaults
 
@@ -80,7 +80,7 @@ These do not block acceptance of this foundation ADR:
 | Decision or evidence | Status |
 |---|---|
 | Concrete model schemas/APIs, supported representation details, and fixtures/parameters exercising component, composition, and explicit-operator paths; these do not reopen the foundation mandate | Decided in [ADR-0002](0002-system-model-representation.md) |
-| Environment compatibility and actual GPU, driver, CUDA, cuQuantum, Python, and engine-package pins | Recorded in the [GPU environment](../environment.md) and `uv.lock` |
+| Environment compatibility and actual GPU, driver, CUDA, cuQuantum, Python, and engine-package pins | Packages in `uv.lock`; the GPU and driver that users need in the [GPU configuration](../operations/protocols.md#gpu-configuration-and-checks); the environment of each run in its record |
 | Exact dynamics metric/observable, parameter region, and evidence thresholds for the first GPU dynamics sweep | Recorded with the [readout example](../../examples/readout/README.md) |
 | First investigation's scope, assumptions, evidence requirements, progress checkpoints, review/stop criteria, and any requested limits; a baseline evaluation with a scripted selection policy and comparable allowances, including an early-stop case | Decided in [ADR-0004](0004-investigations-and-agent-sessions.md) |
 | What the harness contract leaves open: how user decisions are recorded, progress-assessment fields, checkpoints, resume behaviour, and the evaluation protocol; ordinary investigations remain research records | Decided in [ADR-0004](0004-investigations-and-agent-sessions.md) |

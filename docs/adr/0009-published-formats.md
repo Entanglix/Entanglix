@@ -16,7 +16,7 @@ The files differ in who writes them:
 - **Inputs:** the system, simulation, sweep, control, calibration, dataset and investigation files that a user or their agent writes. Strict models read them and reject unknown fields. Their formats grow with the capabilities they describe. A run freezes the inputs it used, with the plan and sweep manifest generated from them.
 - **Records:** what Entanglix writes: run records, results, arrays, check reports, and investigation and catalog records. Check reports and catalog records bind the digests of the files they cite.
 
-The [probe](../../tests/probes/s4_formats.py) inventoried retained runs and the code that writes and reads each file ([results](../../tests/probes/s4_formats_results.json)).
+A survey inventoried retained runs and the code that writes and reads each file.
 
 ## 2. Decisions
 

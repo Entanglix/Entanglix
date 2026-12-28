@@ -6,7 +6,7 @@ Initial compatibility was demonstrated on 2026-09-29 with Python 3.13.12 and bot
 
 | Component | Observed value |
 |---|---|
-| OS / architecture / kernel | Linux / x86_64 / `7.0.0-48-generic` |
+| OS / architecture / kernel | Linux / x86_64 / `7.0.0-56-generic` |
 | GPU | NVIDIA GeForce RTX 5090, compute capability 12.0 |
 | GPU memory reported by NVIDIA-SMI | 32607 MiB |
 | NVIDIA driver | 595.112.07 |

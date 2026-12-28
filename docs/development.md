@@ -24,6 +24,7 @@ For maintainers and coding agents working on Entanglix. Root `AGENTS.md` and `CL
 
 - [roadmap.md](roadmap.md) — Research direction, scope, milestones, dependencies, quality criteria, and open choices.
 - [checklist.md](checklist.md) — Completion status and links to acceptance evidence; progress narratives stay in conversation.
+- [environment.md](environment.md) — The GPU, driver and package versions tested on the workstation, and the commands that repeat those tests.
 - [m1-guide.md](m1-guide.md) — Completed implementation guide for M1 (Blocks 1–2): model representation, engine integration, scientific fixtures, and acceptance evidence.
 - [m2-guide.md](m2-guide.md) — Implementation guide for M2 (Blocks 3–5): run records, verification, drives and frames, and the first simulation and sweep.
 - [m3-guide.md](m3-guide.md) — Implementation guide for M3 (Blocks 6a–6b): the first investigation and its evaluation, investigation records, admission, checkpoints and reviews, and agent integration.
@@ -57,14 +58,14 @@ Run `uv sync --locked --exact`, `uv run --locked --exact pytest`, `uv run --lock
 
 - All branches and release tags live in the public repository.
 - `development` holds the full history and every document. Work and pull requests go here.
-- `main` holds the release history without the development history; each release adds one commit. It omits `docs/roadmap.md`, `docs/checklist.md`, `docs/development.md`, and `docs/*-guide.md`, and its own `AGENTS.md` and `CLAUDE.md` point to setup and the research workspace.
+- `main` holds the release history without the development history; each release adds one commit. It omits `docs/roadmap.md`, `docs/checklist.md`, `docs/development.md`, `docs/environment.md`, `docs/*-guide.md`, `tests/probes`, and the test that reads a probe, and its own `AGENTS.md` and `CLAUDE.md` point to setup and the research workspace.
 - `checkpoint` holds each release's source without the development history: one commit per release, whose tree is that release's `development` commit before the omissions and `AGENTS.md` changes for `main`.
-- Never merge `development` into `main`. Before a release, `pyproject.toml` and the README release notes name the version, `pyproject.toml` names a PyPI release of scqubits in place of the `nvidia-test` branch that development follows, and the worktree is clean. Release `X.Y.Z` from `development` commit `C`:
+- Never merge `development` into `main`. Before a release, `pyproject.toml` and the README release notes name the version, `pyproject.toml` names a PyPI release or a fixed commit of scqubits and qutip-cuquantum, never a branch, and the worktree is clean. Release `X.Y.Z` from `development` commit `C`:
 
   ```
   git switch main                           # first release: git switch --orphan main
   git rm -rq --ignore-unmatch . && git checkout C -- .
-  git rm -rfq --ignore-unmatch docs/roadmap.md docs/checklist.md docs/development.md 'docs/*-guide.md'
+  git rm -rfq --ignore-unmatch docs/roadmap.md docs/checklist.md docs/development.md docs/environment.md 'docs/*-guide.md' tests/probes tests/test_agent_evaluation.py
   git checkout HEAD -- AGENTS.md CLAUDE.md  # first release: write them instead
   git add AGENTS.md CLAUDE.md
   git commit -m "Entanglix X.Y.Z (development C)"

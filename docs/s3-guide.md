@@ -99,7 +99,7 @@ uv run --locked --exact ruff check .
 uv run --locked --exact ruff format --check .
 ```
 
-Each step runs the tests its changes can reach and adds its tests to the existing CI jobs.
+Each step runs the tests its changes can reach and adds its tests to the suite.
 
 ## 6. Exit evidence and handoff
 

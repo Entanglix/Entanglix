@@ -11,7 +11,7 @@ dependencies = [
     "pydantic>=2.12,<3",
     "qutip>=5.4,<6",
     "scipy>=1.15,<2",
-    "scqubits @ git+https://github.com/scqubits/scqubits@nvidia-test",
+    "scqubits @ git+https://github.com/scqubits/scqubits@a5e44b4dd717868624f8cc524e5b28202ec29d31",
     "sympy>=1.14,<2",
     "tomli-w>=1.2,<2",
 ]

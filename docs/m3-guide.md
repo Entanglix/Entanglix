@@ -81,7 +81,7 @@ The runner does not enforce the difference between lab-frame confirmation and a 
 
 ### Measured basis
 
-The [probe](../tests/probes/m3_readout.py) ran this plan with the existing `sweep`, `simulate`, and `check` operations and no investigation API. Its [results](../tests/probes/m3_readout_results.json) name every run.
+The D1 probe ran this plan with the existing `sweep`, `simulate`, and `check` operations and no investigation API. Its [results](../tests/probes/m3_readout_results.json) name every run.
 
 | `EJ` (GHz) | Width (GHz) | RWA bracket (GHz) | Refined lab minus RWA loss | Lab-frame confirmation |
 |---|---|---|---|---|
@@ -174,7 +174,7 @@ An admitted run still freezes its inputs and passes the launch gate before it co
 
 Usage comes from each run's `FINISHED`. A timeout is optional on every job, CPU or GPU, and no limit requires one. The `job_seconds` limit counts each job's execution time on the clock its timeout uses, whatever its device. Under that limit, an admitted run without a `FINISHED` counts at its maximum: its timeout, or, without one, the allowance remaining when it was admitted. A reconciled attempt stays at that maximum. The supervisor ends a job without a timeout when that allowance is used up. It also carries the absolute deadline into execution and ends the job at expiry, whatever its timeout; the local executor has no queue.
 
-Limit accounting is tested in CPU CI with short CPU jobs and crafted records. One workstation GPU job inside an investigation confirms that its GPU-seconds are recorded as usage and that it counts toward a `job_seconds` limit like a CPU job.
+Limit accounting is tested on CPU with short CPU jobs and crafted records. One workstation GPU job inside an investigation confirms that its GPU-seconds are recorded as usage and that it counts toward a `job_seconds` limit like a CPU job.
 
 ### Checkpoints, assessments, and reviews
 
@@ -285,7 +285,7 @@ A launch remains unresolved from its initial audit record until recovery establi
 - **Formulation:** from a broad request about readout drive and qubit coherence, in its own session the agent proposes a bounded investigation and the decisions it needs from the user, and launches nothing. For the comparison the user fixes the terms of §3 in advance; each agent run drafts them unchanged and the user starts it.
 - **Execution:** the agent runs both cases through logged tools, more than once each, under the evaluation protocol.
 - **Refusals:** tests reject approval claims in tool arguments, out-of-scope requests, and limit changes through research tools.
-- **CI and workstation:** CI tests the harness side with a scripted MCP client and needs no runtime: advertised tools, refusals, audit records, the server's instructions, and skill metadata. Checks that need a session run on the workstation in the user's logged-in runtime and are retained: instruction delivery, the command restriction, CUDA visibility, and the agent runs.
+- **Test suite and workstation:** the test suite covers the harness side with a scripted MCP client and needs no runtime: advertised tools, refusals, audit records, the server's instructions, and skill metadata. Checks that need a session run on the workstation in the user's logged-in runtime and are retained: instruction delivery, the command restriction, CUDA visibility, and the agent runs.
 - **Usability:** a user following only the operational docs can start, read, and stop the example investigation.
 
 ## 6. Dependencies, layout, and validation
@@ -301,7 +301,7 @@ src/entanglix/mcp.py                # optional extra: stdio server over the back
 skills/                             # system-modeler, simulate, design-sweep, gpu-budget
 examples/readout/investigate.py     # scripted client and M3 baseline
 docs/operations/investigations.md   # records, commands, limits, recovery
-tests/probes/m3_readout.py          # D1 probe and its retained results
+tests/probes/m3_readout_results.json  # results of the D1 probe
 tests/probes/m3_agent_session.py    # D3 probe and its retained results
 ```
 
@@ -329,7 +329,7 @@ Recorded in [ADR-0004](adr/0004-investigations-and-agent-sessions.md), with matc
 8. Resume derives state from records. Completed results are reused, a stopped investigation needs a resume decision, and M3 adds no restart files.
 9. The evaluation protocol compares a documented scripted policy and the agent under the same scope, checks, checkpoint, and allowance, with the measures in §3 and an early-stop case. The readout numbers stay in the example.
 10. The harness supplies no default checkpoint or limit. The user declares the checkpoint, and any limit, when starting an investigation.
-11. The runtime is the user's own and is not limited by the harness. Each session's audit records the client name and version the runtime reports, CI covers the harness side with a scripted MCP client, and the roadmap, checklist, and contract §8 say so.
+11. The runtime is the user's own and is not limited by the harness. Each session's audit records the client name and version the runtime reports, the test suite covers the harness side with a scripted MCP client, and the roadmap, checklist, and contract §8 say so.
 12. Agent sessions: one conduct text in the session's initial context and as server instructions, procedures as skills usable as plain text, the operator CLI as the only decision path, a job tool that returns at admission with a wait on `read_run` that MCP caps, launches recorded before their supervisor starts, command restriction claimed only where shown, CUDA visibility for the session, one audit entry per connection, and no attempt for a launch on a busy device (ADR-0004 §2.3 and §2.8).
 
 ## 8. Exit evidence and handoff

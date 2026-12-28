@@ -30,7 +30,7 @@ A multi-node circuit's full construction basis is the product of its coordinates
 
 - The unit vocabulary is fixed: `GHz`, `ns`, `1/ns`, `fF`, `nH`, `Phi0`, and `dimensionless`. There is no general units library. Unsupported units, or quantities incompatible with a field, are rejected.
 - Every parameter carries its unit. A circuit branch takes either a physical quantity or the corresponding energy, never both. The supplied quantity and its conversion are kept as provenance.
-- `[units]` declares the units of unlabelled numerical array data and of reported outputs. At present only `energy = "GHz"` and `time = "ns"` are supported.
+- `[units]` declares the units of unlabelled numerical array data and of reported outputs. Only `energy = "GHz"` and `time = "ns"` are supported.
 - Dissipators are a dimensionless operator `A` with a nonnegative rate `γ` in `1/ns`. Engines receive `L = sqrt(γ) A`, and rates receive no angular-frequency conversion.
 
 **Rationale:** a closed vocabulary covers every quantity the supported models need, and it keeps conversion auditable. Physical-to-energy conversions use the same constants as scqubits, so references agree.

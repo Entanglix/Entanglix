@@ -26,7 +26,7 @@ Before this record:
 
 Interactive tools already serve a person fitting spectra at a screen. Entanglix serves automated workflows that the user or their agent drives, so the first workflow takes raw measurements without required human preprocessing.
 
-The [calibration probe](../../tests/probes/s2_calibration.py) exercised the pipeline below on synthetic two-tone maps of a two-junction transmon. The harness does only what the user requests.
+A probe exercised the pipeline below on synthetic two-tone maps of a two-junction transmon. The harness does only what the user requests.
 
 ## 2. Decisions
 
@@ -201,8 +201,6 @@ The [calibration probe](../../tests/probes/s2_calibration.py) exercised the pipe
   - interactive tools.
 
 **Rationale:** each of these is a design of its own, scheduled with the workflow that needs it.
-
-Measurements: [calibration probe results](../../tests/probes/s2_calibration_results.json).
 
 ## 3. Alternatives not adopted
 
