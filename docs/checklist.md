@@ -33,7 +33,7 @@ Upgrades after the first release:
 
 | Release | Subsections | Status |
 |---|---|---|
-| 0.2.0 | Modeling, sweeps, and setup; GPU upgrade | GPU upgrade in progress |
+| 0.2.0 | Modeling, sweeps, and setup; GPU upgrade | **complete** |
 
 ## Acceptance Evidence for Every Block
 

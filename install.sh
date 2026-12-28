@@ -6,7 +6,7 @@
 
 main() {
   set -eu
-  version=0.1.0
+  version=0.2.0
   uv_version=0.12.0
   repository=${ENTANGLIX_INSTALL_REPOSITORY:-https://github.com/Entanglix/Entanglix.git}
   ref=${ENTANGLIX_INSTALL_REF:-v$version}

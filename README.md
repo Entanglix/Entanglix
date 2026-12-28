@@ -17,10 +17,10 @@ New here? The [introduction](docs/introduction.md) follows one study from questi
 You need Linux on x86_64 or aarch64 with git, curl, tar, sha256sum and flock, or macOS on Apple Silicon with git. You need no root access and no Python: the installer brings its own.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Entanglix/Entanglix/v0.1.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Entanglix/Entanglix/v0.2.0/install.sh | bash
 ```
 
-This installs into `~/.local/share/entanglix/0.1.0` and puts the `entanglix` command into `~/.local/bin`. If that folder is not on your `PATH`, the installer shows the line to add. The CPU engines and the GRAPE pulse solver are included. Two components are optional:
+This installs into `~/.local/share/entanglix/0.2.0` and puts the `entanglix` command into `~/.local/bin`. If that folder is not on your `PATH`, the installer shows the line to add. The CPU engines and the GRAPE pulse solver are included. Two components are optional:
 
 | Command | Adds | Size |
 |---|---|---|
@@ -52,7 +52,7 @@ It should fall from about 6.06 to 3.73 GHz.
 
 **Or let your agent do the setup.** Paste this, then start a fresh session yourself:
 
-> Install Entanglix with `curl -fsSL https://raw.githubusercontent.com/Entanglix/Entanglix/v0.1.0/install.sh | bash`, run `~/.local/bin/entanglix setup-project <project-dir> --runtime <runtime>`, then tell me the launch instruction it prints.
+> Install Entanglix with `curl -fsSL https://raw.githubusercontent.com/Entanglix/Entanglix/v0.2.0/install.sh | bash`, run `~/.local/bin/entanglix setup-project <project-dir> --runtime <runtime>`, then tell me the launch instruction it prints.
 
 ## What stays with you
 
@@ -72,7 +72,7 @@ The [documentation index](docs/README.md) lists the pages for each task, and the
 
 Before 1.0, a minor version may change input formats and interfaces.
 
-### 0.2.0 (not yet released)
+### 0.2.0
 
 **Upgrading a project.** Install the new version, then run `entanglix setup-project DIR --refresh` and start a fresh session. The refresh stops before any change if you edited a file that setup wrote. Skills, reference pages and examples are now links to the installation instead of copies. Projects that are not refreshed stay on 0.1.0.
 

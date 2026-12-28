@@ -22,6 +22,7 @@ from entanglix.runner import _cpu_job_context, acquire_gpu, list_capabilities
 from entanglix.solvers import piccolo
 
 REPOSITORY = Path(__file__).resolve().parents[1]
+VERSION = tomllib.loads((REPOSITORY / "pyproject.toml").read_text())["project"]["version"]
 GPU = [{"uuid": "GPU-1", "name": "Test", "driver": "595.112.07", "capability": "12.0"}]
 HOSTILE = {
     "UV": "/elsewhere/uv",
@@ -888,7 +889,7 @@ def test_dependency_output_is_quiet_on_success_and_available_on_failure(exit_cod
 def test_install_script_fetches_annotated_tags_without_warnings(tmp_path):
     source = tmp_path / "source"
     source.mkdir()
-    (source / "pyproject.toml").write_text('version = "0.1.0"\n')
+    (source / "pyproject.toml").write_text(f'version = "{VERSION}"\n')
     (source / ".python-version").write_text("3.13.12\n")
     # Finish the shell bootstrap without downloads or dependency installation.
     uv = source / ".installation/bin/uv"
@@ -906,16 +907,16 @@ def test_install_script_fetches_annotated_tags_without_warnings(tmp_path):
         ["init", "-q"],
         ["add", "."],
         ["commit", "-qm", "fixture"],
-        ["tag", "-a", "v0.1.0", "-m", "release"],
+        ["tag", "-a", f"v{VERSION}", "-m", "release"],
     ):
         subprocess.run([*git, *arguments], check=True, capture_output=True)
     environment = {
         **os.environ,
         "XDG_DATA_HOME": str(tmp_path / "data"),
         "ENTANGLIX_INSTALL_REPOSITORY": source.as_uri(),
-        "ENTANGLIX_INSTALL_REF": "v0.1.0",
+        "ENTANGLIX_INSTALL_REF": f"v{VERSION}",
     }
-    target = tmp_path / "data/entanglix/0.1.0"
+    target = tmp_path / f"data/entanglix/{VERSION}"
     done = subprocess.run(
         ["bash", str(REPOSITORY / "install.sh")],
         env=environment,
@@ -925,7 +926,9 @@ def test_install_script_fetches_annotated_tags_without_warnings(tmp_path):
     )
     assert done.returncode == 0, done.stderr
     assert "warning:" not in done.stderr and "detached HEAD" not in done.stderr
-    revision = subprocess.check_output([*git, "rev-parse", "v0.1.0^{commit}"], text=True).strip()
+    revision = subprocess.check_output(
+        [*git, "rev-parse", f"v{VERSION}^{{commit}}"], text=True
+    ).strip()
     assert (
         subprocess.check_output(["git", "-C", str(target), "rev-parse", "HEAD"], text=True).strip()
         == revision
@@ -974,10 +977,10 @@ def test_the_install_script_refuses_an_unsupported_platform(tmp_path):
 def test_the_install_script_locks_and_checks_its_download_on_macos(tmp_path):
     tools = as_macos(tmp_path)
     data = tmp_path / "data/entanglix"
-    target = data / "0.1.0"
+    target = data / VERSION
     # A clone is present, so the step after the lock is the uv download.
     (target / ".git").mkdir(parents=True)
-    (target / "pyproject.toml").write_text('version = "0.1.0"\n')
+    (target / "pyproject.toml").write_text(f'version = "{VERSION}"\n')
     (tools / "curl").write_text(
         '#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\necho other > "$2"\n'
     )
