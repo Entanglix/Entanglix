@@ -1,6 +1,6 @@
 # Documentation
 
-New to Entanglix? Start with the [README](../README.md): what it does, how to install it and how to set up a project.
+New to Entanglix? The [introduction](introduction.md) follows one study from question to answer. The [README](../README.md) covers installation, a first project and the release notes. The [examples](../examples/README.md) are complete studies and models to start from.
 
 ## For users
 
@@ -13,7 +13,7 @@ New to Entanglix? Start with the [README](../README.md): what it does, how to in
 | [Runs](operations/runs.md) | Launching, waiting, stopping and recovering jobs, what a run records, Slurm clusters |
 | [Investigations](operations/investigations.md) | Agreed terms, your decisions, limits, checkpoints, reviews, findings |
 | [Catalog](operations/catalog.md) | Staging and promoting designs, and reusing them |
-| [Agent sessions](operations/mcp.md) | Project setup, the research tools, runtimes and their settings |
+| [Agent sessions](operations/mcp.md) | Project setup, your three commands, runtimes, the research tools |
 | [Python interface](operations/python.md) | Loading a model, evolving a state, derivatives, adding your own engine or solver |
 
 ## For agents

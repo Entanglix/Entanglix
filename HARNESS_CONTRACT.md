@@ -1,10 +1,10 @@
 # Entanglix — Harness Contract
 
-**Date:** 2026-09-28 · **Status:** v0. Normative for each capability when available. See [README.md](README.md) for current usage and availability.
+**Date:** 2026-09-28 · **Status:** v0, normative. See [README.md](README.md) for current usage.
 
-**Audience:** research users, agents, and integrators. This contract is a retained operational part of the harness: it defines shared interfaces and execution guarantees. [Research-agent guidance](docs/research-agent.md) is a draft pending runtime integration; [ADRs](docs/adr/) retain decision history for optional consultation.
+**Audience:** research users, agents, and integrators. This contract is a retained operational part of the harness: it defines shared interfaces and execution guarantees. The [research-agent conduct](docs/research-agent.md) tells an agent how to work, and the [ADRs](docs/adr/) retain decision history for optional consultation.
 
-This contract defines required interfaces and guarantees enforced through supported execution paths under the cooperative trust model (§7). Task-specific research procedures belong in operational skills when available. Required configuration must be explicit; draft recommendations do not supply defaults.
+This contract defines required interfaces and guarantees enforced through supported execution paths under the cooperative trust model (§7). Task-specific research procedures belong in the [skills](skills/). Required configuration must be explicit.
 
 ## 1. Objects and interfaces
 
