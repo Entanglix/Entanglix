@@ -16,6 +16,15 @@ levels = 4
 
 Launch it with the `simulate` tool, or in a terminal with `entanglix simulate spectrum.toml`. Add `--dry-run` to see the model's dimensions, the engine and the available checks without starting a job.
 
+The energies are in the run's `artifacts/output.npz`, in GHz and in rising order. The 0–1 transition is a difference of two:
+
+```python
+import numpy as np
+
+energies = np.load("research_runs/transmon/<run_id>/artifacts/output.npz")["energies_ghz"]
+f01 = energies[1] - energies[0]
+```
+
 ## An evolution
 
 This drives the readout resonator of `readout.toml` for 100 ns, in a rotating frame:
@@ -77,7 +86,7 @@ Files that a simulation names must lie beside it.
 
 | Field of `[evolution]` | Meaning |
 |---|---|
-| `initial_state` | One level per subsystem, such as `[1, 0]`, in tensor order. Or the name of an array, with `array_file = "state.npz"` |
+| `initial_state` | One level per subsystem, such as `[1, 0]`, in tensor order. Or the name of an array, [below](#an-initial-state-from-a-file) |
 | `times_ns` | The output times: a list, or `start`, `stop` and `count` with both ends included. They must increase evenly |
 | `observables` | Names of operators, or the two forms below. Their expectations are kept at every output time |
 | `drive_amplitudes_ghz` | One number per drive, or one per output interval. Entry `i` acts from time `i` until time `i + 1` |
@@ -88,6 +97,30 @@ Files that a simulation names must lie beside it.
 
 `max_steps` limits the solver, not the time a job takes. QuTiP and cuDensityMat apply it to each output interval. dynamiqs applies it to the whole evolution, or to each interval if a drive changes between intervals.
 
+### An initial state from a file
+
+```toml
+[evolution]
+initial_state = "psi"
+array_file = "state.npz"
+```
+
+`psi` is an array in that NPZ file, in the kept basis with the subsystems in tensor order. A ket has the shape `(d,)` and norm 1, where `d` is the product of the dimensions. A density matrix has the shape `(d, d)` and trace 1. This prepares the qubit of `readout.toml` in an equal superposition, with an empty resonator:
+
+```python
+# state.py
+import numpy as np
+
+from entanglix.models import load_system
+
+qubit_levels, resonator_levels = load_system("readout.toml").dimensions
+qubit = np.zeros(qubit_levels)
+qubit[:2] = 1 / np.sqrt(2)
+resonator = np.zeros(resonator_levels)
+resonator[0] = 1
+np.savez("state.npz", psi=np.kron(qubit, resonator))
+```
+
 ### Carriers
 
 A drive without a carrier is constant within each interval. With one, its coefficient is `A(t) cos(2π f t + φ)`, where `A` is the amplitude above, `f` is `frequency_ghz` and φ is `phase_rad`, zero by default. The phase runs with absolute time, across intervals too.
@@ -97,7 +130,7 @@ A drive without a carrier is constant within each interval. With one, its coeffi
 `[evolution.frame]` removes fast oscillations by a rotating-wave approximation, so that the solver can take longer steps. It is an approximation, and `rwa = true` states that you accept it; there is no exact rotating frame.
 
 - `frequencies_ghz` gives each subsystem its frame frequency. Subsystems left out have zero. A model with one subsystem is named by its system ID, a circuit's groups by their names.
-- Each kept level of a circuit or constructor counts as one excitation more than the one below. Explicit matrices need `excitation_numbers`, with one whole number per basis state.
+- Each kept level of a circuit or constructor counts as one excitation more than the one below. Explicit matrices need `excitation_numbers`, with one whole number per basis state. For `two-level.toml` that is `excitation_numbers = { two_level = [0, 1] }`, beside `frequencies_ghz = { two_level = 5.0 }`.
 - Terms of the Hamiltonian and of each drive that do not rotate in the frame are kept, and all others are removed. The result records what was removed.
 - Two frequencies count as equal within `1e-10 GHz`. That is a rounding limit, not a resonance width.
 - Every loss operator must change the excitation by a single amount. Others are refused.
@@ -188,14 +221,14 @@ If a quantity cannot be computed, the run still completes. The result lists the 
 ## Results
 
 - **`result.toml`** summarizes the observables and holds every real number under `metrics`: final expectations and scalar quantities.
-- **`artifacts/output.npz`** holds the states, all expectations, and complex or array values, as `observable.<name>` and `quantity.<name>`. `archived_only` lists the values that are only there.
+- **`artifacts/output.npz`** holds the arrays: `energies_ghz` for a spectrum, `states` and `times_ns` for dynamics, and expectations and quantities as `observable.<name>` and `quantity.<name>`. `archived_only` lists the values that are only there.
 - **`artifacts/observables.png`** plots the observables.
 
 `read_run` shows the summary.
 
 ## Engines
 
-### Dynamics
+### Dynamics engines
 
 Leave `engine` out unless you need a specific one. The first of these that applies decides:
 
@@ -206,7 +239,7 @@ Leave `engine` out unless you need a specific one. The first of these that appli
 
 If the chosen engine is not installed or cannot do what the file asks, the launch is refused. No other engine takes its place. The run records the engine, its version and who chose it.
 
-### Spectra
+### Spectrum engines
 
 Spectra have engines of their own, and your defaults do not apply to them. On CPU there is one, `scipy`. On CUDA, `cudensitymat` is the default for a single spectrum and `jax-filter` for a sweep. The fastest one depends on the couplings, so name the one that fits:
 
@@ -329,7 +362,7 @@ Results agree with one point at a time, within numerical precision.
 
 ## Checks
 
-No check runs by itself. `check` with a run and no names lists the relevant checks, and with names it runs them, as a job of its own on CPU:
+No check runs by itself. `read_run` lists the checks that are relevant for a run, and so does `entanglix check` without names in a terminal. `check` with names runs them, as a job of its own on CPU:
 
 ```sh
 entanglix check research_runs/<system_id>/<run_id> integrity segments
@@ -339,7 +372,7 @@ Each reports pass, fail, or inapplicable with the reason. There is no verdict on
 
 | Check | Applies to | What it compares | Limit |
 |---|---|---|---|
-| `integrity` | Dynamics | Trace, Hermiticity and smallest eigenvalue of each stored density matrix, or the norm of each stored ket. The initial state with the declared one. Stored expectations and metrics with the stored states. In a sweep, each point with the grids | Fixed: `1e-8`, and `1e-6` for the norm of a ket |
+| `integrity` | Dynamics | Trace, Hermiticity and smallest eigenvalue of each stored density matrix, or the norm of each stored ket. The initial state with the declared one. Stored expectations and metrics with the stored states. In a sweep, each point with the grids | Fixed: `1e-8` for density matrices and the initial state, `1e-6` for the norm of a ket, expectations and metrics |
 | `segments` | Dynamics | Short pieces of an evolution with a fresh, tighter solve in the same frame, with more levels and finer tolerances | Trace distance `1e-4`, or `segment_tolerance` |
 | `spectral_refinement` | Spectra | The reported excitation energies with those at a larger truncation | `1e-5 GHz` |
 | `diagnostics` | Dynamics | Nothing: it reports population in the highest levels, shifts of static energies with the cutoffs, and shifts due to the frame | None |
@@ -356,16 +389,24 @@ What they do not show:
 
 - `retained_levels_step`, at least 1;
 - `cutoff_steps`, at least 2 for each cutoff: `{ theta1 = 4 }` for a circuit, `{ cutoff = 4 }` for a constructor, and nothing for an oscillator;
-- for a circuit with a hierarchy, `hierarchy_levels_steps` with one step per group instead of `retained_levels_step`. In a composite, the table is named after the circuit's own ID.
+- for a circuit with a hierarchy, `hierarchy_levels_steps` with one step per group instead of `retained_levels_step`. In a composite, the table has the name of the subsystem, as for every other one, also if the circuit's file has another ID.
 
 Explicit matrices cannot be refined. Without a complete declaration the job still runs, and the list of checks says what is missing. `--refinement FILE`, or `refinement` in the `check` tool, supplies or replaces the declaration later.
 
 ### Checks of a sweep
 
-In a sweep of dynamics, `integrity` and `diagnostics` cover every computed point. `segments` and `spectral_refinement` cover at most eight: the corners of the grid first, then points with truncation warnings if `diagnostics` is in the same request. If the corners alone are more than eight, these two do not apply. The report lists the points covered and not covered. A passed check says nothing about the others.
+| Sweep of | Check | Points covered |
+|---|---|---|
+| Dynamics | `integrity`, `diagnostics` | Every computed point |
+| Dynamics | `segments` | At most eight: the corners of the grid, then points with truncation warnings if `diagnostics` is in the same request |
+| Spectra | `spectral_refinement` | The corners of the grid |
+
+If a grid has more than eight corners, `segments` and `spectral_refinement` do not apply. The report lists the points covered and not covered. A passed check says nothing about the others.
 
 ## Repeat a run
 
-`rerun` computes the frozen inputs again, as a new run linked to the first, with today's code and on the same engine. It reports whether code and environment match the first run's. A sweep is computed in full; finished points are not reused. The new run needs its own checks.
+`rerun` computes the frozen inputs again, as a new run linked to the first, with today's code and on the same engine. A sweep is computed in full; finished points are not reused. The new run needs its own checks.
+
+In a terminal, `rerun` waits and reports whether code and environment match the first run's. The tools and `--detach` return before the job runs, so they do not report it. Compare `env_hash` in the two runs then, and `code` with `detail=True`.
 
 To change something, copy the files, edit them, and launch with the earlier run as parent: `parent_run_ids` in the tools, `--parent-run ID` in a terminal.

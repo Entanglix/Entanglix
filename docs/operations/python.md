@@ -2,7 +2,7 @@
 
 Use Python for work that the files do not cover: inspecting a model in a session, a numerical experiment in an [authored script](runs.md#your-own-script), or a derivative with respect to a drive. Results from a session have no run record.
 
-An installation's Python is the one named in a project's Entanglix MCP entry. Session work runs on CPU.
+An installation's Python is the one named in a project's Entanglix MCP entry. Session work runs on CPU, with QuTiP. dynamiqs, JAX and the GPU engines are installed for jobs only, so use them in an authored script.
 
 ## Load a model
 
@@ -73,17 +73,23 @@ The GPU engines work in double precision. If JAX shares a GPU with another libra
 
 ## Differentiate with respect to a drive
 
+JAX is not in the session's Python, so this is a [script that runs as a job](runs.md#your-own-script):
+
 ```python
 # gradient.py
+import os
+from pathlib import Path
+
 import jax
 import numpy as np
 
 from entanglix.engines import EvolutionInput
 from entanglix.engines.dynamiqs_jax import DynamiqsIntegrator
 from entanglix.models import TensorTerm, load_system
+from entanglix.runner import publish_toml
 
 jax.config.update("jax_enable_x64", True)
-system = load_system("two-level.toml")
+system = load_system(os.environ["ENTANGLIX_SYSTEM_SPEC"])
 excited = (TensorTerm(1, (np.diag([0.0, 1.0]),)),)
 request = EvolutionInput(np.array([1, 0]), np.linspace(0, 2, 5), {"excited": excited})
 engine = DynamiqsIntegrator(device_kind="cpu")
@@ -95,6 +101,13 @@ def population(amplitude):
 
 
 value, derivative = jax.value_and_grad(population)(0.1)  # per GHz
+metrics = {"population": float(value), "derivative_per_ghz": float(derivative)}
+result = {"engine": "dynamiqs", "metrics": metrics}
+publish_toml(Path(os.environ["ENTANGLIX_RUN_DIR"]) / "result.toml", result, replace=True)
+```
+
+```sh
+entanglix run-script gradient.py --system two-level.toml
 ```
 
 - Build the model and the request outside the function that you differentiate.

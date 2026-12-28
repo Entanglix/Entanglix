@@ -38,14 +38,25 @@ The tools have the same names as the terminal commands, with underscores: `read_
 | `completed` | The job finished. Its results are not yet checked | Read the results. For a sweep, read `failed_count` too |
 | `failed` | The job ended with an error | Read the end of the log, which `read_run` shows. Correct the cause before launching again |
 | `aborted` | Stopped by a request, a time limit or a deadline | Read the reason in the log |
-| `interrupted` | The job is gone without a recorded end | [Recover it](#recover-an-interrupted-run) |
-| `unknown` | It cannot be told whether the job still exists | Read it again later. Do not launch it again |
+| `interrupted` | The job is gone without a recorded end | [Recover it](#recover-an-interrupted-run), unless it has a `reconciliation` record already |
+| `unknown` | It cannot be told whether the job still exists | Read it again later. Do not launch it again. If it stays `unknown` although Slurm answers, [recover it](#recover-an-interrupted-run) |
 
 A launch path shows `pending`, `admitted` with the run's path, or `refused` with the reason. A refused launch leaves no run and uses no allowance.
 
 ## Waiting and lost replies
 
-`read_run` can wait for a job to end, up to the limit in the tool's description. In a terminal, `entanglix read-run PATH --wait 60` waits for up to 60 seconds. Ending the wait does not stop the job, and neither does closing the terminal or the session.
+`read_run` can wait for a job to end, up to the limit in the tool's description. In a terminal, `entanglix read-run PATH --wait 60` waits for up to 60 seconds. Ending the wait does not stop the job.
+
+What happens to the job when its terminal or session closes depends on how it was launched:
+
+| Launched | When the terminal or session closes |
+|---|---|
+| In a terminal, on this computer | The job stops, as with Ctrl-C |
+| In a terminal with `--detach` | The job continues |
+| By an agent's tools | The job continues |
+| To Slurm, in any way | The job continues |
+
+Use `--detach` for a long computation in a terminal.
 
 If a launch gave no reply, **do not launch again**. Look in `list_runs`: it shows admitted runs and launches that are still open. Read an open launch by its path. It becomes a run, or it is refused.
 
@@ -62,7 +73,11 @@ An agent runtime may run commands in a sandbox that cannot stop jobs. If `abort-
 1. Read the run. The log shows how far it came.
 2. If the state is `active` again, a part of the job is still running. Wait, or stop it with `abort_run`.
 3. If it is `interrupted`, call `reconcile_run` and say what you saw last. This records that the usage is uncertain. It is refused while any part of the job may be alive. In a terminal: `entanglix reconcile-run PATH --state "what you saw last"`.
-4. Call `rerun` to compute the same inputs again, as a new run linked to this one.
+4. Compute it again. For a simulation, sweep, control solve, calibration or script, call `rerun`: it takes the same inputs, as a new run linked to this one. A check cannot be rerun. Request it again with `check` on the original run.
+
+**After step 3 the run still reads `interrupted`.** Its `reconciliation` record shows that it is settled. Do not reconcile it again.
+
+**An unclear Slurm submission.** If the reply to a submission was lost, the run can stay `unknown`, also when Slurm answers again. If Slurm then has no such job, `reconcile_run` accepts it, and refuses otherwise. If the job appears later after all, it does not compute.
 
 Unfinished results are kept for reading, but a rerun starts from the beginning. A GPU whose run was interrupted stays reserved until step 3.
 
@@ -167,7 +182,7 @@ Records are written once and completely, and inputs are read-only. If a frozen i
 
 ## Environment and code
 
-Each run records what computed it: the installed packages with their versions and digests, Python, the operating system, and for CUDA the driver and library versions. `env_hash` identifies all of it, so two runs with the same value used the same environment.
+Each run records what computed it: the installed packages with their versions and digests, Python, the operating system, and for CUDA the driver and library versions. `env_hash` identifies all of it. A Slurm job sees its GPU only when it starts, so the versions there are in `runner/gpu.toml` instead: two such runs used the same environment if both agree.
 
 It also records the code: the Git revision, and any changes that were not committed, as a patch and copies of new files. `rerun` reports whether code and environment still match. To rebuild an earlier state, check out the revision elsewhere, apply `spec/code/changes.patch` with `git apply`, and copy the new files back.
 

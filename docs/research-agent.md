@@ -33,7 +33,7 @@ Approving a research-tool call decides nothing about an investigation. These rul
 
 Do not read the investigation again before each launch. A launch that its terms do not allow is refused with the reason. Read it again after a refusal or a lost reply.
 
-**Lost replies and interrupted runs.** Look for the run in the listings before launching again. If it was interrupted, use `reconcile_run` and then `rerun`, never a fresh job for the same inputs. This recovery needs no decision from the user. See "Recover an interrupted run" in `reference/operations/runs.md`.
+**Lost replies and interrupted runs.** Look for the run in the listings before launching again. Before you recover a run, read "Recover an interrupted run" in `reference/operations/runs.md`: checks, unclear Slurm submissions and runs that are already reconciled each need their own step. Never submit a fresh job for the same inputs. This recovery needs no decision from the user.
 
 ## Planning
 
@@ -49,14 +49,16 @@ A job tool returns as soon as the job is admitted, before it has a result.
 - Each read usually costs a model request. Wait as long per read as the tool allows, or end the turn with the path if the user will come back.
 - The summary names what it left out. Ask for `detail=True` only when you need it.
 - A job in a Slurm queue is also `active`, and can wait for hours. Report the state under `slurm` and end the turn.
-- `unknown` means that the job may still exist. Read it again later; do not launch it again.
+- `unknown` means that the job may still exist. Read it again later; do not launch it again. If it stays, recover it as above.
 - Cancel with `abort_run` or `stop_investigation`.
 
 Keep CUDA hidden in the session, and request it in a job's files. Leave `engine` unset for dynamics, unless the user names one or a batched sweep needs it. For a spectrum on CUDA, recommend an engine and let the user decide.
 
 ## Working in the session
 
-Derivations, model inspection and illustrative plots can be done in the session, on CPU, with the Python named in this project's Entanglix MCP entry. Such results have no run record: say so, and give `entanglix.__version__`. Quantities and plots derived from runs cite those runs.
+Derivations, model inspection, single trial calculations and illustrative plots can be done in the session, on CPU, with the Python named in this project's Entanglix MCP entry. Such results have no run record: say so, and give `entanglix.__version__`.
+
+A numerical study runs as jobs: anything whose numbers support a finding or a decision, or that repeats a computation over parameters. Use the job tools, and `run_script` for your own code. Quantities and plots derived from runs cite those runs.
 
 Keep code short. Use what the installed libraries and Entanglix provide, and add only the bookkeeping that a result depends on.
 
@@ -91,4 +93,4 @@ Read the one that the next action needs. It names the reference sections to read
 | `.agents/skills/calibrate/SKILL.md` | Fit spectroscopy and propose a device update |
 | `.agents/skills/gpu-budget/SKILL.md` | Judge cost, limits and GPU use |
 
-The skills, `reference/operations/` and `reference/examples/` are shared by every project on this installation. Read them there, and copy an example into the project before changing it. A page may link to a repository file that the project does not have: do not search for it.
+Treat `.agents/skills/`, `reference/operations/` and `reference/examples/` as read-only, also if the runtime would allow an edit. They belong to the installation, and every project on it shares them. Copy an example into the project before changing it. A page may link to a repository file that the project does not have: do not search for it.

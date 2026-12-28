@@ -49,18 +49,35 @@ def test_simulations_and_sweeps_compile(written, tmp_path):
         "shift.toml",
         "sweep.toml",
     }
-    for path in files:
+    # The page also shows an initial state from a file, and a frame for explicit matrices.
+    superposition = Path("superposition.toml")
+    superposition.write_text(
+        Path("drive.toml")
+        .read_text()
+        .replace("initial_state = [0, 0]", 'initial_state = "psi"\narray_file = "state.npz"')
+    )
+    matrices = Path("matrices.toml")
+    matrices.write_text(
+        'format_version = "0.2.0"\nsystem = "two-level.toml"\nkind = "lindblad"\n'
+        "[evolution]\ninitial_state = [0]\ntimes_ns = [0.0, 1.0]\n"
+        "drive_amplitudes_ghz = { x_drive = 0.01 }\n"
+        "carriers = { x_drive = { frequency_ghz = 5.0 } }\n[evolution.frame]\nrwa = true\n"
+        "frequencies_ghz = { two_level = 5.0 }\nexcitation_numbers = { two_level = [0, 1] }\n"
+    )
+    for path in [*files, superposition, matrices]:
         compiled = tmp_path / path.stem
         compiled.mkdir()
         compile = compile_sweep if path.name == "sweep.toml" else compile_simulation
         assert compile(path.resolve(), compiled, [], ROOT)["engine"], path
 
 
-def test_python_scripts_run(written):
+def test_python_scripts_run(written, monkeypatch, tmp_path):
     written("system-spec.md")
     written("python.md")
     assert runpy.run_path("evolve.py")["population"] == pytest.approx(0.3678794, abs=1e-6)
-    pytest.importorskip("dynamiqs")
+    pytest.importorskip("dynamiqs")  # Jobs have it; a session's Python does not.
+    monkeypatch.setenv("ENTANGLIX_RUN_DIR", str(tmp_path))
+    monkeypatch.setenv("ENTANGLIX_SYSTEM_SPEC", "two-level.toml")
     from entanglix.engines import EvolutionInput, QuTiPIntegrator
 
     script = runpy.run_path("gradient.py")
@@ -72,7 +89,8 @@ def test_python_scripts_run(written):
         states = QuTiPIntegrator().evolve(system, driven)
         populations.append(states.expectations["excited"][-1].real)
     difference = (populations[0] - populations[1]) / 2e-4
-    assert float(script["derivative"]) == pytest.approx(difference, rel=1e-4)
+    metrics = tomllib.loads(Path("result.toml").read_text())["metrics"]
+    assert metrics["derivative_per_ghz"] == pytest.approx(difference, rel=1e-4)
 
 
 def test_authored_script_publishes_its_result(written, monkeypatch, tmp_path):

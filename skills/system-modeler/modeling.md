@@ -1,18 +1,20 @@
 # Modeling in the session
 
-Modeling in the session runs on CPU, with the Python named in this project's Entanglix MCP entry: `PYTHON script.py`. Start from what the user has: a schematic, a netlist, component values, design targets or an existing model. To evolve a state or take a derivative, see "Evolve a state" and "Differentiate with respect to a drive" in `reference/operations/python.md`.
+Modeling in the session runs on CPU, with the Python named in this project's Entanglix MCP entry: `PYTHON script.py`. Start from what the user has: a schematic, a netlist, component values, design targets or an existing model. To evolve a state, see "Evolve a state" in `reference/operations/python.md`. A derivative needs a script that runs as a job: see "Differentiate with respect to a drive" in `reference/operations/python.md`.
 
 ## Load the model a job would use
+
+This uses `transmon.toml`, the first file in `reference/operations/system-spec.md`:
 
 ```python
 import entanglix
 from entanglix.models import load_system
 from entanglix.quantities import solve_spectrum
 
-system = load_system("system.toml", parameters={"EJ": 14.0})
+system = load_system("transmon.toml", parameters={"EJ": 14.0})
 spectrum = solve_spectrum(system, levels=4)
 energies = spectrum.energies_ghz
-print(entanglix.__version__, energies[1] - energies[0], spectrum.bare_label(1))
+print(entanglix.__version__, energies[1] - energies[0])
 ```
 
 - `parameters` sets parameters the file declares, as a job's `[parameters]` does. To change the truncation or topology, edit a copy of the file.
@@ -44,7 +46,7 @@ In a composite, the capacitive coupling between two circuit or constructor subsy
 
 ## Explore with scqubits and sympy
 
-- **The symbolic Hamiltonian of a circuit:** `load_circuit("system.toml").sym_hamiltonian_expr()`, from `entanglix.models`, gives a sympy expression in GHz with charges, phases, offsets `n_gK` and fluxes `ΦK`. `load_circuit` takes `parameters` like `load_system`.
+- **The symbolic Hamiltonian of a circuit:** `load_circuit("transmon.toml").sym_hamiltonian_expr()`, from `entanglix.models`, gives a sympy expression in GHz with charges, phases, offsets `n_gK` and fluxes `ΦK`. `load_circuit` takes `parameters` like `load_system`.
 - **A few states of a scqubits object:** `circuit.eigensys(evals_count=4)`, or `eigenvals` for energies only. The vectors are in that object's own basis, so do not apply them to the loaded model's matrices.
 - **Derivations:** nothing ties a sympy expression to the model. Evaluate it at one point and compare with the loaded model.
 

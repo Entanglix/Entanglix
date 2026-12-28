@@ -53,7 +53,7 @@ Its operators are `charge`, `cos_phase` and `sin_phase`, and jobs see its 8 lowe
 
 ## Fields every file has
 
-`format_version`, `id`, `[units]` with exactly these two entries, and `[model]`. A file in an earlier format is refused.
+`format_version`, `id`, `[units]` with exactly these two entries, and `[model]`. The `id` names the folder of the runs: use letters, digits, `.`, `_` and `-`, starting with a letter or digit. Validation accepts other names, but no job starts with them. The `id` of a subsystem cannot contain a dot. A file in an earlier format is refused.
 
 **Values.** A physical value is `{ value = 15.0, unit = "GHz" }`, or `{ parameter = "EJ" }`, which names an entry of `[parameters]`. Each field accepts one unit:
 

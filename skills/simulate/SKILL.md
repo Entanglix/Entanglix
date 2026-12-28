@@ -9,9 +9,9 @@ version: 0.2.0
 | Before you | Read |
 |---|---|
 | Write a spectrum | "A spectrum" and "Fields" in `reference/operations/protocols.md` |
-| Write an evolution | "An evolution" and "Dynamics" in `reference/operations/protocols.md` |
+| Write an evolution | "An evolution", "Dynamics" and "Rotating frames" in `reference/operations/protocols.md` |
 | Ask for a shift, a population or your own function | "Quantities" in `reference/operations/protocols.md` |
-| Choose an engine for a spectrum on CUDA | "Spectra" in `reference/operations/protocols.md` |
+| Choose an engine for a spectrum on CUDA | "Spectrum engines" in `reference/operations/protocols.md` |
 | Request a check | "Checks" in `reference/operations/protocols.md` |
 
 ## Write the file
@@ -43,7 +43,7 @@ To test a frame, a truncation or a derived quantity, propose a second simulation
 
 ## Repeat
 
-`rerun` computes the frozen inputs again, with today's code and environment, and records whether they match the first run's. The new run needs its own checks.
+`rerun` computes the frozen inputs again, with today's code and environment. To see whether they match the first run's, compare `env_hash` in the two runs, and `code` with `detail=True`. The new run needs its own checks. A check run cannot be rerun: request the check again on the original run.
 
 ## When to stop and ask
 
