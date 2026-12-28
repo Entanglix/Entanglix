@@ -320,4 +320,4 @@ stopped investigation. A new session reads the same records; it does not recompu
 completed results. Interrupted work is reconciled and rerun with new linked IDs.
 Simulation and sweep runs have no restart files.
 
-Inspection includes each admitted attempt's run ID, base, varied values, dispatch revision, and execution state. Unresolved detached launches are listed separately and consume no allowance before admission; the [run reference](runs.md#detached-launches-and-waiting) describes admission recovery and waits.
+Inspection includes each admitted attempt's run ID, base, varied values, dispatch revision, and execution state. Unresolved detached launches are listed separately and consume no allowance before admission; the [run reference](runs.md#waiting-and-lost-replies) describes admission recovery and waits.

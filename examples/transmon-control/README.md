@@ -75,4 +75,4 @@ entanglix plugins add transmon-control/example-solver
 entanglix control transmon-control/example-solver.toml --runs-root research_runs
 ```
 
-A checkout installs the plugin with `uv pip install`, as the [plugin reference](../../docs/operations/runs.md#plugins-in-the-runner-environment) describes.
+A checkout installs the plugin with `uv pip install`, as the [plugin reference](../../docs/operations/python.md#add-your-own-engine-or-solver) describes.

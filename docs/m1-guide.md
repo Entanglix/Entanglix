@@ -124,7 +124,7 @@ M1 sends shared CPU model inputs independently to each engine; it requires no cu
 
 Batch-versus-serial acceptance belongs with Block 5 sweeps. Until that capability is implemented and tested, the Entanglix adapter reports `batched = false`, and engine selection rejects requirements it cannot meet.
 
-The versioned engine-selection table follows contract §2. M1 tests name adapters to compare them; validated non-gradient selection defaults to CPU. The [operational policy](operations/system-spec.md#engine-selection-policy) sets no size cap and estimates no memory, and the user picks the engine.
+The versioned engine-selection table follows contract §2. M1 tests name adapters to compare them; validated non-gradient selection defaults to CPU. The [operational policy](operations/protocols.md#engines) sets no size cap and estimates no memory, and the user picks the engine.
 
 ## 6. Scientific fixture and acceptance matrix
 
@@ -150,7 +150,7 @@ For the differentiable lane, compare a nonzero derivative of a final expectation
 
 ### Pinned numerical targets
 
-Model and engine limits, refinement requirements, and their rationale are recorded in the [operational reference](operations/system-spec.md#numerical-checks-for-the-bundled-models). The [acceptance matrix](../tests/test_engine_acceptance.py), [gradient checks](../tests/test_engine_dynamiqs.py), and [retained results](../tests/probes/m1_acceptance_results.json) implement and verify them. Diagnose units, bases, dtype, solver settings, or truncation before changing a threshold.
+Model and engine limits, refinement requirements, and their rationale are recorded in the [operational reference](environment.md#numerical-checks-for-the-bundled-models). The [acceptance matrix](../tests/test_engine_acceptance.py), [gradient checks](../tests/test_engine_dynamiqs.py), and [retained results](../tests/probes/m1_acceptance_results.json) implement and verify them. Diagnose units, bases, dtype, solver settings, or truncation before changing a threshold.
 
 Compare physical observables or aligned subspaces when truncation changes dimensions. Eigenvector signs/phases and rotations within degenerate subspaces are not failures; use projectors or phase-invariant quantities. Include at least one deliberately insufficient cutoff and one malformed-unit/rate/dimension case so failure diagnostics are exercised.
 

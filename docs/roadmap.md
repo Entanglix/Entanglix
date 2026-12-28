@@ -321,8 +321,8 @@ Settled: project name Entanglix; command `entanglix`; runner in Python (`uv`), s
 
 ## Appendix A — Private solver and engine plugins
 
-- A private solver or engine stays in its own package outside this repository. Entanglix code and docs never name or import it, and need no change to use it. The user installs the package in the runner environment ([plugins](operations/runs.md#plugins-in-the-runner-environment)).
-- The package registers a backend factory under the `entanglix.solvers` entry-point group, implementing the solver interface in the [control reference](operations/control.md#launch-and-solver-selection), or an engine factory under `entanglix.integrators`, implementing the `Integrator` interface in the [engine selection reference](operations/system-spec.md#engine-selection-policy). It pins the version of the private code it wraps.
+- A private solver or engine stays in its own package outside this repository. Entanglix code and docs never name or import it, and need no change to use it. The user installs the package in the runner environment ([plugins](operations/python.md#add-your-own-engine-or-solver)).
+- The package registers a backend factory under the `entanglix.solvers` entry-point group, implementing the solver interface in the [control reference](operations/control.md#launch-and-solver-selection), or an engine factory under `entanglix.integrators`, implementing the `Integrator` interface in the [engine selection reference](operations/protocols.md#engines). It pins the version of the private code it wraps.
 - Each run records the solver or engine with its distribution version and install-record digest. A spec that names a private solver can declare an open `fallback`, used only where the plugin is not installed. An engine has no fallback: the spec or the user's default names it, and a run whose engine cannot run is refused.
 - A private plugin's results receive the same open checks as any other's, and no check depends on a private plugin; checks of plugin-engine runs use QuTiP.
 

@@ -80,7 +80,7 @@ These do not block acceptance of this foundation ADR:
 | Decision or evidence | Status |
 |---|---|
 | Concrete model schemas/APIs, supported representation details, and fixtures/parameters exercising component, composition, and explicit-operator paths; these do not reopen the foundation mandate | Decided in [ADR-0002](0002-system-model-representation.md) |
-| Environment compatibility and actual GPU, driver, CUDA, cuQuantum, Python, and engine-package pins | Packages in `uv.lock`; the GPU and driver that users need in the [GPU configuration](../operations/protocols.md#gpu-configuration-and-checks); the environment of each run in its record |
+| Environment compatibility and actual GPU, driver, CUDA, cuQuantum, Python, and engine-package pins | Packages in `uv.lock`; the GPU and driver that users need in the [GPU configuration](../operations/protocols.md#gpu-setup); the environment of each run in its record |
 | Exact dynamics metric/observable, parameter region, and evidence thresholds for the first GPU dynamics sweep | Recorded with the [readout example](../../examples/readout/README.md) |
 | First investigation's scope, assumptions, evidence requirements, progress checkpoints, review/stop criteria, and any requested limits; a baseline evaluation with a scripted selection policy and comparable allowances, including an early-stop case | Decided in [ADR-0004](0004-investigations-and-agent-sessions.md) |
 | What the harness contract leaves open: how user decisions are recorded, progress-assessment fields, checkpoints, resume behaviour, and the evaluation protocol; ordinary investigations remain research records | Decided in [ADR-0004](0004-investigations-and-agent-sessions.md) |

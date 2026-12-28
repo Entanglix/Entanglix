@@ -94,7 +94,7 @@ Research agents use the `control` and `rerun` tools of the [MCP server](mcp.md#t
 
 ## Launch and solver selection
 
-`grape` needs the `differentiable` runner extra, which an installation's base includes. In a checkout, set `ENTANGLIX_RUNNER_EXTRAS=differentiable` before its first job, or use the runner extras already configured for your workstation; the runner keeps one extras profile and refuses a different set ([runner environment](runs.md#authored-cpu-jobs)). The calling CLI does not itself need JAX. With the `transmon-control` example copied into the project ([commands and examples](runs.md#commands-and-examples)):
+`grape` needs the `differentiable` runner extra, which an installation's base includes. In a checkout, set `ENTANGLIX_RUNNER_EXTRAS=differentiable` before its first job, or use the runner extras already configured for your workstation; the runner keeps one extras profile and refuses a different set ([runner environment](runs.md#environment-and-code)). The calling CLI does not itself need JAX. With the `transmon-control` example copied into the project:
 
 ```sh
 entanglix control transmon-control/control.toml --dry-run
@@ -169,7 +169,7 @@ The Julia entry exports the stored N knot values without shifting or resampling 
 
 ## Your own solver
 
-A solver that Entanglix does not ship, including one that is never published, attaches as a plugin: a Python package on your disk, added with `entanglix plugins add PATH` ([plugins](runs.md#plugins-in-the-runner-environment)). The package is a folder with a `pyproject.toml`, or a wheel built from one.
+A solver that Entanglix does not ship, including one that is never published, attaches as a plugin: a Python package on your disk, added with `entanglix plugins add PATH` ([plugins](python.md#add-your-own-engine-or-solver)). The package is a folder with a `pyproject.toml`, or a wheel built from one.
 
 The package holds an adapter: one class, registered under the `entanglix.solvers` entry point, that reads the frozen problem file, calls the solver and returns the pulse. The solver is the adapter's dependency, not the plugin. A control or optimization library, or its wheel, registers no entry point and is refused by `plugins add`; it becomes usable once an adapter calls it. A library whose developer ships the entry point and the class inside it is a plugin by itself.
 

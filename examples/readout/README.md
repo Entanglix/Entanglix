@@ -2,7 +2,7 @@
 
 [system.toml](system.toml) is a validated transmon–resonator model. Carrier drives
 and explicit rotating-wave frames are available through the
-[Python evolution interface](../../docs/operations/system-spec.md#carriers-and-rotating-frames).
+[Python evolution interface](../../docs/operations/python.md#evolve-a-state).
 
 ```sh
 uv run --locked --exact entanglix validate examples/readout/system.toml
@@ -99,7 +99,7 @@ uv run --locked --exact entanglix read-run research_runs/readout/<run_id>
 uv run --locked --exact entanglix rerun research_runs/readout/<run_id>
 ```
 
-Use the same [runner extras profile](../../docs/operations/runs.md#authored-cpu-jobs)
+Use the same [runner extras profile](../../docs/operations/runs.md#environment-and-code)
 as other jobs in the checkout. The script, model and settings are frozen with the
 run. `artifacts/quasienergies.npz` retains all 30 quasienergies at each amplitude,
 label assignments, overlaps and margins, phase sampling times, both subsystem
@@ -347,7 +347,7 @@ uv run --locked --exact entanglix investigation-decision "$INVESTIGATION" start 
 uv run --locked --exact python examples/readout/investigate.py run research_runs/threshold-client
 ```
 
-See the [protocol reference](../../docs/operations/protocols.md#gpu-configuration-and-checks)
+See the [protocol reference](../../docs/operations/protocols.md#gpu-setup)
 for runner configuration.
 Omit `--job-count` for no investigation limit. Use a new workspace and runs root
 with `--case early-stop --job-count 100` for the tighter request. The checkpoint of

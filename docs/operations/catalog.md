@@ -51,7 +51,7 @@ Staging refuses:
 - a run that holds no design of the requested kind, such as a pulse from a simulation;
 - a sweep without `--point`, a point outside the grid, a failed point, and a calibration with several solutions without `--solution`, or with no solution;
 - a pulse not in the neutral form, or a published system file that does not validate;
-- a device whose run froze its inputs in an [earlier format](runs.md#record-fields-and-ownership), while a control run's pulse can still be staged;
+- a device whose run froze its inputs in an [earlier format](runs.md#versions-and-compatibility), while a control run's pulse can still be staged;
 - an empty claim.
 
 A refused request writes nothing, and staging never changes the source run.
