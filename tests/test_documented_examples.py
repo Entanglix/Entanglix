@@ -7,7 +7,10 @@ from pathlib import Path
 
 import pytest
 
+from entanglix.investigations import Finding, InvestigationSpec
+from entanglix.measurements import DatasetSpec
 from entanglix.models import load_system
+from entanglix.protocols.control import load_control
 from entanglix.protocols.simulate import compile_simulation
 from entanglix.protocols.sweep import compile_sweep
 
@@ -69,6 +72,33 @@ def test_simulations_and_sweeps_compile(written, tmp_path):
         compiled.mkdir()
         compile = compile_sweep if path.name == "sweep.toml" else compile_simulation
         assert compile(path.resolve(), compiled, [], ROOT)["engine"], path
+
+
+def test_gate_compiles(written):
+    written("system-spec.md")
+    page = (ROOT / "docs/operations/control.md").read_text()
+    snippets = re.findall(r"^```toml\n(\[.*?)^```$", page, re.S | re.M)
+    drive = next(text for text in snippets if text.startswith("[[drives]]"))
+    evaluation = next(text for text in snippets if text.startswith("[evaluation]"))
+    system = Path("transmon.toml")
+    system.write_text(system.read_text() + drive)
+    (gate,) = written("control.md")
+    gate.write_text(gate.read_text() + evaluation)
+    assert load_control(gate).listing["interval_count"] == 24
+
+
+def test_calibration_is_the_example(written):
+    files = {path.name: tomllib.loads(path.read_text()) for path in written("calibration.md")}
+    DatasetSpec.model_validate(files["two-tone.toml"])
+    example = ROOT / "examples/transmon-calibration/calibrate.toml"
+    assert files["calibrate.toml"] == tomllib.loads(example.read_text())
+
+
+def test_investigation_files_are_valid(written):
+    written("investigations.md")
+    terms = Path("investigation.toml").read_text().replace("<sha256>", "0" * 64)
+    InvestigationSpec.model_validate(tomllib.loads(terms))
+    Finding.model_validate(tomllib.loads(Path("finding.toml").read_text()))
 
 
 def test_python_scripts_run(written, monkeypatch, tmp_path):

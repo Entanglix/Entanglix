@@ -206,7 +206,7 @@ Requested checks are part of the evidence plan, and a standing request among the
 
 ### Scripted client
 
-The [scripted client](../examples/readout/investigate.py) beside the readout example uses the investigation operations. Its selection policy, usage, and retained baseline evidence live in the [worked example](../examples/readout/README.md#scripted-investigation-baseline). It establishes normal-width results before any tighter request.
+The [scripted client](../examples/readout/investigate.py) beside the readout example uses the investigation operations. Its selection policy, usage, and retained baseline evidence live in the [worked example](../examples/readout/README.md#threshold-study). It establishes normal-width results before any tighter request.
 
 The client computes the loss and the brackets from several runs' metrics. These are not trusted metrics, so each finding lists its source runs and values. Bayesian search does not suit a one-dimensional monotone crossing and is not built in M3.
 

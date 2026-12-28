@@ -18,7 +18,7 @@ You decide what to study and approve the terms. Your agent writes the system and
 - `apply-device-update` writes a calibration into a system file;
 - `promote` publishes a catalog design.
 
-Project setup configures the agent's runtime to refuse those commands, or, with `--agent-command-privilege on-request`, to ask you before each one. Setup does not show that a runtime enforces this. Refusal is claimed only for configurations a retained test covers ([MCP reference](docs/operations/mcp.md#codex-example)); in other runtimes the rule rests on the agent's conduct. Your inputs, runs and records stay in your project directory.
+Project setup configures the agent's runtime to refuse those commands, or, with `--agent-command-privilege on-request`, to ask you before each one. Setup does not show that a runtime enforces this. Refusal is claimed only for configurations a retained test covers ([MCP reference](docs/operations/mcp.md#codex)); in other runtimes the rule rests on the agent's conduct. Your inputs, runs and records stay in your project directory.
 
 ## Requirements
 

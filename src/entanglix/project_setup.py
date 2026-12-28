@@ -171,7 +171,7 @@ def setup_project(
     if installed is None:
         raise ValueError(
             "setup-project prepares projects for an installed Entanglix; a development "
-            "checkout follows the manual workspace steps in docs/operations/mcp.md"
+            "checkout follows docs/development.md on the development branch"
         )
     directory = directory.expanduser().resolve()
     record_path = directory / PROJECT_RECORD

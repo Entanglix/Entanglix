@@ -44,6 +44,52 @@ Run `uv sync --locked --exact`, `uv run --locked --exact pytest`, `uv run --lock
 - Run GPU tests in their own exact test environment (`UV_PROJECT_ENVIRONMENT`) with both GPU extras, `XLA_PYTHON_CLIENT_PREALLOCATE=false`, and `-m gpu --require-gpu`; dynamiqs on CUDA also needs `JAX_PLATFORMS=cuda,cpu`. Keep the checkout's runner extras unchanged. MCP tests need the `mcp` extra; Julia tests are opt-in through `ENTANGLIX_TEST_JULIA=1` after the Piccolo project is instantiated.
 - Retained evidence under `tests/probes/` is refreshed only where a change reaches it: rerun once the acceptance studies and probes whose plans reach the changed code, and replace only their summaries and reports. A summary may keep an earlier policy version when no later change affects it. Keep the tree and runner profile fixed until the studies finish, write reports outside the checkout, and copy them into `tests/probes/` afterwards, so recorded provenance describes the tree that produced them. A live agent session runs only on the owner's word.
 
+## A research project from a checkout
+
+`entanglix setup-project` needs an installation. To run agent sessions on the code of a checkout, connect a project by hand. Give the server an environment of its own, so that an exact sync for another command cannot remove its packages while it runs:
+
+```sh
+export ENTANGLIX_CHECKOUT="$HOME/Projects/Entanglix"
+export PROJECT="$HOME/Projects/my-research"
+(cd "$ENTANGLIX_CHECKOUT" && UV_PROJECT_ENVIRONMENT="$PWD/.venv-mcp" uv sync --locked --exact --extra mcp)
+export PATH="$ENTANGLIX_CHECKOUT/.venv-mcp/bin:$PATH"
+
+mkdir -p "$PROJECT/.agents" "$PROJECT/reference"
+cp "$ENTANGLIX_CHECKOUT/docs/research-agent.md" "$PROJECT/AGENTS.md"      # CLAUDE.md for Claude Code
+ln -s "$ENTANGLIX_CHECKOUT/skills" "$PROJECT/.agents/skills"
+ln -s "$ENTANGLIX_CHECKOUT/docs/operations" "$PROJECT/reference/operations"
+ln -s "$ENTANGLIX_CHECKOUT/examples" "$PROJECT/reference/examples"
+```
+
+The links follow the checkout. Copy the conduct again when it changes. Never copy the repository's own `AGENTS.md` or `CLAUDE.md`, planning documents or test answers into a research project.
+
+**Server entry.** Use absolute paths; neither format expands variables. All jobs of a checkout share one `.venv-runner`, so every session and terminal must name the same runner extras, also for CPU jobs. For Codex, in `.codex/config.toml`:
+
+```toml
+[mcp_servers.entanglix]
+command = "<checkout>/.venv-mcp/bin/python"
+args = ["-m", "entanglix.mcp", "--runs-root", "<project>/research_runs", "--device", "<GPU UUID, or empty>", "--runner-extras", "cuquantum", "differentiable-cuda", "--max-wait", "3600"]
+startup_timeout_sec = 60
+tool_timeout_sec = 3660
+default_tools_approval_mode = "approve"
+```
+
+For Claude Code, `.mcp.json` takes the same `command` and `args` under `mcpServers.entanglix`, with `"timeout": 3660000`. That value is in milliseconds, and it also keeps Claude Code from ending a call after 30 silent minutes.
+
+**The three commands that belong to the user.** For Codex, in `.codex/rules/operator.rules`:
+
+```python
+prefix_rule(
+    pattern=["entanglix", ["investigation-decision", "apply-device-update", "promote"]],
+    decision="forbidden",
+    justification="Human action: the operator runs this in their own terminal.",
+)
+```
+
+For Claude Code, `.claude/settings.json` lists `Bash(entanglix investigation-decision:*)` and the other two under `permissions.deny`, `mcp__entanglix__*` under `permissions.allow`, and the three linked folders under `permissions.additionalDirectories`. For Cursor, take both files from a project that `setup-project` made.
+
+**What was tested.** Unattended Codex sessions with this rule refused the three plain commands. In four unattended Claude Code sessions without a shell, the conduct was there before the first reply. No retained session tests the Claude Code permissions, the `on-request` setting or Cursor. Claim that a runtime refuses these commands only after a live test of that form.
+
 ## Working rules
 
 - Never name a private solver or private project in repository text, and never import a private solver directly; private plugins attach through entry points ([roadmap Appendix A](roadmap.md#appendix-a--private-solver-and-engine-plugins)).

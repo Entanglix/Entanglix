@@ -25,7 +25,7 @@ Entanglix supports expert-guided superconducting-circuit research through indepe
 | Preferred sequence | Local sweep with checks → bounded exploration → control → co-design; technical dependencies govern availability | Accepted foundation mandate |
 | Initial exploration | Runner investigations, then cooperative agent integration; progress-based continuation/stopping; calibration and cluster execution are independently scheduled | Accepted foundation mandate |
 | Execution environments | Development and testing on the owner's workstation; research runs may also use a cluster through Slurm. One coordinating agent, one active GPU job by default on the workstation; usage recorded, limits optional, progress checkpoints govern continuation; stronger authorization/isolation follows an explicit deployment need | Accepted foundation mandate; contract §4, §7 |
-| First end-to-end sweep | Open-system dynamics on the local GPU; its metric is the readout example's [endpoint coherence](../../examples/readout/README.md#readout-and-purcell-cases) | Accepted foundation mandate |
+| First end-to-end sweep | Open-system dynamics on the local GPU; its metric is the readout example's [endpoint coherence](../../examples/readout/README.md#results) | Accepted foundation mandate |
 | Posture | Stage-never-promote; supported tools enforce scope/review checks, configured limits, and run ownership, and run verification checks on request, under a cooperative trust model | contract §3–§7 |
 | Out of scope | Gate-model algorithms, circuit compilation, hardware drivers, UI | Accepted foundation mandate |
 
