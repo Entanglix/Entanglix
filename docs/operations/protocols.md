@@ -119,6 +119,11 @@ it; there is no exact rotating frame.
 
 The initial state and all results are in the lab basis, whatever the frame.
 
+**Convention.** With the frame `F = Σ f_s N_s`, from the frequencies `f_s` and excitation numbers
+`N_s`, the solver evolves `ρ_rot = exp(+i 2π F t) ρ_lab exp(−i 2π F t)`, and `F` is subtracted
+from the Hamiltonian. Half of a carrier is kept on each side: `A exp(−iφ) / 2` on the matrix
+elements that raise `F` by the carrier frequency, and `A exp(+iφ) / 2` on those that lower it.
+
 No check measures the error of the approximation. To estimate it, run the same evolution
 without the frame and compare the quantities you report.
 

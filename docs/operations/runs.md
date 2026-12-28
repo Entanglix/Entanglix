@@ -75,7 +75,8 @@ permitted to stop the job, run it outside the sandbox.
 2. If the state is `active` again, a part of the job is still running. Wait, or stop it with
    `abort_run`.
 3. If it is `interrupted`, call `reconcile_run` and say what you saw last. This records that the
-   usage is uncertain. It is refused while any part of the job may be alive.
+   usage is uncertain. It is refused while any part of the job may be alive. In a terminal:
+   `entanglix reconcile-run PATH --state "what you saw last"`.
 4. Call `rerun` to compute the same inputs again, as a new run linked to this one.
 
 Unfinished results are kept for reading, but a rerun starts from the beginning. A GPU whose run was
@@ -222,7 +223,7 @@ of the installed components. In a source checkout, `ENTANGLIX_RUNNER_EXTRAS` or
 `cuquantum,differentiable-cuda`. The first launch fixes the choice. To change it, stop all jobs and
 delete `.venv-runner` and `.venv-runner-extras.toml`.
 
-**Compiled code.** JAX keeps compiled code in `~/.cache/entanglix/jax`, so that a similar job starts
-faster. You can delete it at any time.
+**Compiled code.** JAX keeps compiled code in `~/.cache/entanglix/jax`, or the folder named in
+`JAX_COMPILATION_CACHE_DIR`, so that a similar job starts faster. You can delete it at any time.
 
 **In a source checkout,** start each command with `uv run --locked --exact`.
