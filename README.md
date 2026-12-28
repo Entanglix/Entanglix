@@ -87,9 +87,9 @@ Before 1.0, a minor version may change input formats and interfaces.
 | | CPU | NVIDIA GPU |
 |---|---|---|
 | [Spectra](docs/operations/protocols.md#spectrum-engines) | New: a sparse solver for large models | New: three solvers for different coupling strengths and model sizes |
-| Pure states without losses | New | New |
-| Density matrices with losses | As before | Rebuilt cuDensityMat engine, much faster |
-| [Several sweep points at once](docs/operations/protocols.md#several-points-at-once) | New: `workers` | New: `batch`, for spectra and dynamics |
+| Closed-system dynamics | New | New |
+| Open-system dynamics | As before | Rebuilt cuDensityMat engine, much faster |
+| [Parameter sweeps](docs/operations/protocols.md#several-points-at-once) | New: parallelization with `workers` | New: batches of points with `batch`, for spectra and dynamics |
 | Gate pulses with GRAPE | As before | New |
 
 - **[You choose what a sweep stores](docs/operations/protocols.md#what-each-point-keeps)** with `store`: quantities, energies or eigenvectors of a spectrum, and the final state or every state of an evolution. Storing less saves disk space, and usually memory.
