@@ -1,11 +1,8 @@
 # Python interface
 
-Use Python for work that the files do not cover: inspecting a model in a session, a numerical
-experiment in an [authored script](runs.md#your-own-script), or a derivative with respect to a
-drive. Results from a session have no run record.
+Use Python for work that the files do not cover: inspecting a model in a session, a numerical experiment in an [authored script](runs.md#your-own-script), or a derivative with respect to a drive. Results from a session have no run record.
 
-An installation's Python is the one named in a project's Entanglix MCP entry. Session work runs
-on CPU.
+An installation's Python is the one named in a project's Entanglix MCP entry. Session work runs on CPU.
 
 ## Load a model
 
@@ -27,12 +24,9 @@ system = load_system("readout.toml", parameters={"q.EJ": 14.5})
 | `charge_basis_vectors` | For a circuit with one periodic coordinate, its states in the charge basis |
 | `provenance` | Converted energies, offsets, flux loops and file digests |
 
-A full matrix is formed when you first read it, and `.full()` gives it as a NumPy array. A
-`TensorTerm` is a coefficient with one matrix per subsystem, or `None` for an identity. Large
-models are best used through their terms.
+A full matrix is formed when you first read it, and `.full()` gives it as a NumPy array. A `TensorTerm` is a coefficient with one matrix per subsystem, or `None` for an identity. Large models are best used through their terms.
 
-`load_circuit("transmon.toml")`, from the same module, returns the scqubits `Circuit` instead.
-Loading a circuit or constructor needs scqubits' unit setting to be GHz, which is its default.
+`load_circuit("transmon.toml")`, from the same module, returns the scqubits `Circuit` instead. Loading a circuit or constructor needs scqubits' unit setting to be GHz, which is its default.
 
 For energies and labels, see `solve_spectrum` in the modeling skill.
 
@@ -56,20 +50,16 @@ result = QuTiPIntegrator().evolve(system, request)
 population = result.expectations["excited"][-1].real  # exp(-1), for a rate of 0.01 per ns
 ```
 
-`EvolutionInput` has the fields of a simulation's [`[evolution]`](protocols.md#dynamics), with
-the same units and conventions, plus:
+`EvolutionInput` has the fields of a simulation's [`[evolution]`](protocols.md#dynamics), with the same units and conventions, plus:
 
 - `observables`, each a sequence of tensor terms, such as `system.operator_terms["r.number"]`;
-- `carriers` as `Carrier(frequency_ghz, phase_rad)`, and `frame` as
-  `RotatingFrame(frequencies_ghz, rwa=True)`;
+- `carriers` as `Carrier(frequency_ghz, phase_rad)`, and `frame` as `RotatingFrame(frequencies_ghz, rwa=True)`;
 - `kets=True` for the Schrödinger equation. Otherwise a ket evolves as a density matrix;
 - `final_only=True` if you need only the last state.
 
-The result has `times_ns`, `states`, `expectations`, `dimensions`, and the engine, its method,
-device and diagnostics.
+The result has `times_ns`, `states`, `expectations`, `dimensions`, and the engine, its method, device and diagnostics.
 
-An observable without a short sum of terms, such as the projector on a dressed state, is better
-computed from the returned states.
+An observable without a short sum of terms, such as the projector on a dressed state, is better computed from the returned states.
 
 | Engine | Class | Method |
 |---|---|---|
@@ -77,11 +67,9 @@ computed from the returned states.
 | cuDensityMat, on CUDA | `entanglix.engines.cudensitymat.CuQuantumIntegrator()` | `CuVern7` |
 | dynamiqs | `entanglix.engines.dynamiqs_jax.DynamiqsIntegrator(device_kind="cpu")`, or `"gpu"` | `Tsit5` |
 
-The GPU engines work in double precision. If JAX shares a GPU with another library, set
-`XLA_PYTHON_CLIENT_PREALLOCATE=false` before it starts.
+The GPU engines work in double precision. If JAX shares a GPU with another library, set `XLA_PYTHON_CLIENT_PREALLOCATE=false` before it starts.
 
-`select_engine` in `entanglix.engines.selection` applies the [order of engines](protocols.md#engines)
-without starting a job.
+`select_engine` in `entanglix.engines.selection` applies the [order of engines](protocols.md#engines) without starting a job.
 
 ## Differentiate with respect to a drive
 
@@ -110,17 +98,13 @@ value, derivative = jax.value_and_grad(population)(0.1)  # per GHz
 ```
 
 - Build the model and the request outside the function that you differentiate.
-- An amplitude is a real number, or an array with one value per output interval. It replaces the
-  one in the request. A frame, if there is one, stays fixed.
+- An amplitude is a real number, or an array with one value per output interval. It replaces the one in the request. A frame, if there is one, stays fixed.
 - Only the evolution is differentiated, not the construction of the model.
-- If the state does not change in an undriven interval, the solver takes few steps there, and
-  the derivative with respect to that interval's amplitude can be less accurate. Compare it with
-  a finite difference, or use shorter intervals.
+- If the state does not change in an undriven interval, the solver takes few steps there, and the derivative with respect to that interval's amplitude can be less accurate. Compare it with a finite difference, or use shorter intervals.
 
 ## Add your own engine or solver
 
-A plugin is a Python package that registers an engine for dynamics or a
-[control solver](control.md). An installation adds it to the environment of its jobs:
+A plugin is a Python package that registers an engine for dynamics or a [control solver](control.md). An installation adds it to the environment of its jobs:
 
 ```bash
 entanglix plugins add PATH       # a project directory with a pyproject.toml, or a wheel
@@ -144,20 +128,12 @@ requires = ["uv_build>=0.12,<0.13"]
 build-backend = "uv_build"
 ```
 
-`Engine` returns an object with two methods. `evolve(system, request)` returns an
-`EvolutionResult`, and `capabilities()` an `EngineCapabilities`, which states the name, the
-device, and whether the engine handles losses and kets. Both types are in `entanglix.engines`.
-Entanglix checks these, and uses plugin engines for runs without gradients and batches. Control
-solvers register under `entanglix.solvers`.
+`Engine` returns an object with two methods. `evolve(system, request)` returns an `EvolutionResult`, and `capabilities()` an `EngineCapabilities`, which states the name, the device, and whether the engine handles losses and kets. Both types are in `entanglix.engines`. Entanglix checks these, and uses plugin engines for runs without gradients and batches. Control solvers register under `entanglix.solvers`.
 
 - **Names** must differ from the built-in engines and from each other.
-- **After editing the code,** run `plugins add` again. It reinstalls the plugin, and
-  dependencies that it declares as local folders.
-- **Imports** must come from the plugin or its declared dependencies, because a run records
-  installed packages only.
-- **Versions:** a plugin cannot replace a package that Entanglix pins. Launches are refused until
-  the plugin accepts the pinned version. Packages installed in editable mode are refused too.
+- **After editing the code,** run `plugins add` again. It reinstalls the plugin, and dependencies that it declares as local folders.
+- **Imports** must come from the plugin or its declared dependencies, because a run records installed packages only.
+- **Versions:** a plugin cannot replace a package that Entanglix pins. Launches are refused until the plugin accepts the pinned version. Packages installed in editable mode are refused too.
 - Plugins can change only while no launch or job uses the installation.
 
-In a source checkout, install a plugin with
-`uv pip install --python .venv-runner/bin/python PATH` after the first launch.
+In a source checkout, install a plugin with `uv pip install --python .venv-runner/bin/python PATH` after the first launch.

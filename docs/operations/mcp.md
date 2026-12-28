@@ -61,54 +61,17 @@ Job tools do not expose dry runs. Use the CLI's `--dry-run` for protocol preview
 
 ### Investigation views and tables
 
-`read_investigation(investigation)` returns status: effective terms, the newest
-proposed revision, revision indexes, usage, declared limits, checkpoint,
-open reviews, unresolved launches, counts, latest-finding text and the last stop.
-Its unpaged `attention` list includes active and unknown attempts and interrupted
-attempts not yet reconciled, however old they are. Earlier findings and completed
-attempts are not included. Terms and latest-finding text are complete; attached
-evidence stays in the event record. Status size depends on current terms, latest
-finding and attention, rather than the length of completed history.
+`read_investigation(investigation)` returns status: effective terms, the newest proposed revision, revision indexes, usage, declared limits, checkpoint, open reviews, unresolved launches, counts, latest-finding text and the last stop. Its unpaged `attention` list includes active and unknown attempts and interrupted attempts not yet reconciled, however old they are. Earlier findings and completed attempts are not included. Terms and latest-finding text are complete; attached evidence stays in the event record. Status size depends on current terms, latest finding and attention, rather than the length of completed history.
 
-Use `view="attempts"` for the attempt table or `view="events"` for the event index.
-Tables return `columns`, positional `rows`, `total` and `next_after`. Each page
-holds at most 50 rows, oldest first. Pass `next_after` as the integer `after`
-offset to continue until it is null. The same encoder and cursor serve
-`list_runs(after=...)`, including unresolved launches. No filters are supported.
-Paths in these tables and `list_investigations` are relative to the configured runs root and accepted by the read tools.
+Use `view="attempts"` for the attempt table or `view="events"` for the event index. Tables return `columns`, positional `rows`, `total` and `next_after`. Each page holds at most 50 rows, oldest first. Pass `next_after` as the integer `after` offset to continue until it is null. The same encoder and cursor serve `list_runs(after=...)`, including unresolved launches. No filters are supported. Paths in these tables and `list_investigations` are relative to the configured runs root and accepted by the read tools.
 
-Attempt columns cover path, protocol, base, execution status, varied values,
-metrics, parents, checks and completed sweep-point count, with a failed-point count
-where there are any. A sweep is one row.
-Control rows add `seed`, the seed the solver reported using or, for an attempt
-without a result, the declared seed; `transition`, each named frame transition's
-levels and resolved frequency; and `termination`, the solver's termination record.
-Calibrate rows add `outcome`, the fit's outcome.
-Target and metric names appear once in `values.<target>` and `metrics.<name>`
-column headers. Sweep rows omit per-point varied values; use `read_run` or the
-retained point files for those values.
-Source checks carry check run ID, source identity match, name/outcome pairs and
-any diagnostic; check rows carry name/outcome pairs. A calibration check adds the
-index of the solution it checked as a third element. A null outcome denotes
-information without a pass/fail judgment. Metric values exceeding 512 JSON bytes
-are explicitly omitted here and in `read_run` summaries; full values remain in the run's `result.toml`. An attempt
-whose records cannot be read keeps its row, with the reason in a `result_error` column.
+Attempt columns cover path, protocol, base, execution status, varied values, metrics, parents, checks and completed sweep-point count, with a failed-point count where there are any. A sweep is one row. Control rows add `seed`, the seed the solver reported using or, for an attempt without a result, the declared seed; `transition`, each named frame transition's levels and resolved frequency; and `termination`, the solver's termination record. Calibrate rows add `outcome`, the fit's outcome. Target and metric names appear once in `values.<target>` and `metrics.<name>` column headers. Sweep rows omit per-point varied values; use `read_run` or the retained point files for those values. Source checks carry check run ID, source identity match, name/outcome pairs and any diagnostic; check rows carry name/outcome pairs. A calibration check adds the index of the solution it checked as a third element. A null outcome denotes information without a pass/fail judgment. Metric values exceeding 512 JSON bytes are explicitly omitted here and in `read_run` summaries; full values remain in the run's `result.toml`. An attempt whose records cannot be read keeps its row, with the reason in a `result_error` column.
 
-Use `read_investigation(investigation, event_id="00000001")` for one complete
-event. It cannot be combined with a table view or cursor. Python and CLI
-investigation reads remain complete.
-`record_finding` returns an acknowledgment with event ID, revision, decision,
-usage, checkpoint and reviews.
+Use `read_investigation(investigation, event_id="00000001")` for one complete event. It cannot be combined with a table view or cursor. Python and CLI investigation reads remain complete. `record_finding` returns an acknowledgment with event ID, revision, decision, usage, checkpoint and reviews.
 
-`read_run` retains summary reads and `detail=True`. Summaries keep execution
-state, complete log tails, metrics and check outcomes, scope and coverage, with a calibration check's solution index,
-each completed sweep point's coordinates, metrics, unavailable quantities and any error, and each failed point's error. Manifest `spec_sha256`, `code` and `environment`,
-and further check fields, are named under `detail_omitted`.
-Read detail or the retained files for full provenance and reports. Paging limits
-row count, not arbitrary text size.
+`read_run` retains summary reads and `detail=True`. Summaries keep execution state, complete log tails, metrics and check outcomes, scope and coverage, with a calibration check's solution index, each completed sweep point's coordinates, metrics, unavailable quantities and any error, and each failed point's error. Manifest `spec_sha256`, `code` and `environment`, and further check fields, are named under `detail_omitted`. Read detail or the retained files for full provenance and reports. Paging limits row count, not arbitrary text size.
 
-Use `entanglix report-investigation PATH --output FILE` for an
-[on-request Markdown report](investigations.md#findings-and-retained-history).
+Use `entanglix report-investigation PATH --output FILE` for an [on-request Markdown report](investigations.md#findings-and-retained-history).
 
 ## Waiting and recovery
 

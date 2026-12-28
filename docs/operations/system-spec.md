@@ -1,10 +1,8 @@
 # System files
 
-A system file describes a device in TOML: its circuit or matrices, how many levels to keep,
-its drives and its losses. Simulations, sweeps, control and calibration all start from one.
+A system file describes a device in TOML: its circuit or matrices, how many levels to keep, its drives and its losses. Simulations, sweeps, control and calibration all start from one.
 
-Each kind of model below has a complete file to copy. More are in the examples folder,
-`reference/examples/` in a project.
+Each kind of model below has a complete file to copy. More are in the examples folder, `reference/examples/` in a project.
 
 ## Choose the kind of model
 
@@ -14,8 +12,7 @@ Each kind of model below has a complete file to copy. More are in the examples f
 | `"composite"` | Two or more subsystems and their couplings |
 | `"operators"` | A model with finitely many levels whose matrices you already have |
 
-These are the only kinds. The constructors `transmon`, `fluxonium` and `oscillator` are
-shorthand for a subsystem inside a composite, not models of their own.
+These are the only kinds. The constructors `transmon`, `fluxonium` and `oscillator` are shorthand for a subsystem inside a composite, not models of their own.
 
 ## A complete file
 
@@ -52,16 +49,13 @@ cutoffs = { theta1 = 30 }
 retained_levels = 8
 ```
 
-Its operators are `charge`, `cos_phase` and `sin_phase`, and jobs see its 8 lowest
-eigenstates.
+Its operators are `charge`, `cos_phase` and `sin_phase`, and jobs see its 8 lowest eigenstates.
 
 ## Fields every file has
 
-`format_version`, `id`, `[units]` with exactly these two entries, and `[model]`. A file in an
-earlier format is refused.
+`format_version`, `id`, `[units]` with exactly these two entries, and `[model]`. A file in an earlier format is refused.
 
-**Values.** A physical value is `{ value = 15.0, unit = "GHz" }`, or
-`{ parameter = "EJ" }`, which names an entry of `[parameters]`. Each field accepts one unit:
+**Values.** A physical value is `{ value = 15.0, unit = "GHz" }`, or `{ parameter = "EJ" }`, which names an entry of `[parameters]`. Each field accepts one unit:
 
 | Quantity | Unit |
 |---|---|
@@ -74,11 +68,7 @@ earlier format is refused.
 
 Write energies and frequencies without 2π. Entanglix applies it once, when a model evolves.
 
-**Parameters.** A parameter has `value` and `unit`. Simulations and sweeps can change a
-declared parameter without editing the file, so declare every value you may want to vary.
-Optional `source` says where the value came from. Optional
-`prior = { kind = "uniform", lower = 14.0, upper = 16.0 }` gives a calibration its range, in
-the parameter's unit; it does not change the model.
+**Parameters.** A parameter has `value` and `unit`. Simulations and sweeps can change a declared parameter without editing the file, so declare every value you may want to vary. Optional `source` says where the value came from. Optional `prior = { kind = "uniform", lower = 14.0, upper = 16.0 }` gives a calibration its range, in the parameter's unit; it does not change the model.
 
 ## Circuits
 
@@ -92,19 +82,13 @@ Node `0` is the ground. Every branch has its own `id`, a `kind` and two `nodes`:
 | `"C"` | `charging_energy` or `capacitance` |
 | `"L"` | `inductive_energy` or `inductance` |
 
-Give exactly one field of each pair. Capacitance and inductance convert as
-`E_C/h = e²/(2hC)` and `E_L/h = (Φ0/2π)²/(hL)`, and validation shows the result.
+Give exactly one field of each pair. Capacitance and inductance convert as `E_C/h = e²/(2hC)` and `E_L/h = (Φ0/2π)²/(hL)`, and validation shows the result.
 
 ### Coordinates and offset charge
 
-A circuit is solved in the coordinates `theta1`, `theta2` and so on. A coordinate is
-*periodic* if no inductor confines it, as in a transmon, and *extended* if one does, as in a
-fluxonium or an LC circuit.
+A circuit is solved in the coordinates `theta1`, `theta2` and so on. A coordinate is *periodic* if no inductor confines it, as in a transmon, and *extended* if one does, as in a fluxonium or an LC circuit.
 
-`offset_charges` is required in every circuit. It gives `ng` in `n − ng` for each node that
-reaches a periodic coordinate, zero included, as a number or a `dimensionless` parameter. A
-circuit without periodic coordinates has `offset_charges = {}`. An offset has no effect on an
-extended coordinate: it is dropped, and validation says so.
+`offset_charges` is required in every circuit. It gives `ng` in `n − ng` for each node that reaches a periodic coordinate, zero included, as a number or a `dimensionless` parameter. A circuit without periodic coordinates has `offset_charges = {}`. An offset has no effect on an extended coordinate: it is dropped, and validation says so.
 
 ### Flux
 
@@ -151,26 +135,20 @@ cutoffs = { theta1 = 60 }
 retained_levels = 6
 ```
 
-A fixed flux is `value = 0.5` with `unit = "Phi0"` beside it. `branch` closes the loop, and
-its direction, from its first node to its second, is the direction of positive flux.
-Reversing it leaves the energies the same but changes the sign of `phase` and `sin_phase`.
+A fixed flux is `value = 0.5` with `unit = "Phi0"` beside it. `branch` closes the loop, and its direction, from its first node to its second, is the direction of positive flux. Reversing it leaves the energies the same but changes the sign of `phase` and `sin_phase`.
 
 ### Truncation
 
-`cutoffs` sets the basis in which each coordinate is solved. `retained_levels` then keeps the
-lowest eigenstates, and only those reach a job.
+`cutoffs` sets the basis in which each coordinate is solved. `retained_levels` then keeps the lowest eigenstates, and only those reach a job.
 
 - **Periodic coordinate:** a cutoff `N` keeps the charge states from −N to N.
-- **Extended coordinate:** a cutoff `N` keeps N harmonic states, and must be at least
-  `2 × retained_levels + 1`.
+- **Extended coordinate:** a cutoff `N` keeps N harmonic states, and must be at least `2 × retained_levels + 1`.
 
-These are minimum sizes, not a sign of convergence. Increase the cutoffs and the kept levels
-separately, and compare the quantity you will report.
+These are minimum sizes, not a sign of convergence. Increase the cutoffs and the kept levels separately, and compare the quantity you will report.
 
 ### Circuits with several nodes
 
-A circuit with more than one node besides the ground also declares its coordinates and how to
-group them:
+A circuit with more than one node besides the ground also declares its coordinates and how to group them:
 
 ```toml
 # coupled-transmons.toml
@@ -214,24 +192,16 @@ hierarchy = [[1], [2]]
 hierarchy_levels = [6, 6]
 ```
 
-**`transformation`** is the matrix M in φ = Mθ, from coordinates θ to node phases φ. If you
-leave it out, the error message gives scqubits' default to adopt. A choice of your own needs:
+**`transformation`** is the matrix M in φ = Mθ, from coordinates θ to node phases φ. If you leave it out, the error message gives scqubits' default to adopt. A choice of your own needs:
 
 - an inverse, and as many periodic coordinates as the default has;
-- whole numbers in the columns of periodic coordinates, with no common factor among their
-  largest minors. If every coordinate is periodic, the determinant is then ±1. Columns of
-  extended coordinates may hold any real numbers.
+- whole numbers in the columns of periodic coordinates, with no common factor among their largest minors. If every coordinate is periodic, the determinant is then ±1. Columns of extended coordinates may hold any real numbers.
 
-**`hierarchy`** divides the coordinates into at least two groups, and **`hierarchy_levels`**
-says how many eigenstates each group keeps; it replaces `retained_levels`. If you leave the
-hierarchy out, the error message gives one group per coordinate to adopt.
+**`hierarchy`** divides the coordinates into at least two groups, and **`hierarchy_levels`** says how many eigenstates each group keeps; it replaces `retained_levels`. If you leave the hierarchy out, the error message gives one group per coordinate to adopt.
 
-- Each group becomes a subsystem, named after its coordinates: `theta1`, or `theta2_theta3`
-  for `[2, 3]`. The model's dimension is the product of the group levels.
-- A group can keep at most two states fewer than its own basis has. For an extended
-  coordinate, the rule for cutoffs above applies to its group's levels.
-- If the transformation mixes coordinates of different groups, many more group levels can be
-  needed. Refine them like the cutoffs.
+- Each group becomes a subsystem, named after its coordinates: `theta1`, or `theta2_theta3` for `[2, 3]`. The model's dimension is the product of the group levels.
+- A group can keep at most two states fewer than its own basis has. For an extended coordinate, the rule for cutoffs above applies to its group's levels.
+- If the transformation mixes coordinates of different groups, many more group levels can be needed. Refine them like the cutoffs.
 
 ### Operator names
 
@@ -245,8 +215,7 @@ Charges count Cooper pairs relative to the offset, and phases are in radians.
 
 ## Composites
 
-A composite lists its subsystems, then their couplings. This one takes a transmon from the
-file above and adds a readout resonator with loss and a drive:
+A composite lists its subsystems, then their couplings. This one takes a transmon from the file above and adds a readout resonator with loss and a drive:
 
 ```toml
 # readout.toml
@@ -286,8 +255,7 @@ rate = { value = 0.01, unit = "1/ns" }
 
 ### Subsystems
 
-A subsystem has an `id` and either a `source` file or a constructor `kind` with exactly these
-fields:
+A subsystem has an `id` and either a `source` file or a constructor `kind` with exactly these fields:
 
 | `kind` | Fields | Operators |
 |---|---|---|
@@ -297,30 +265,21 @@ fields:
 
 A constructor has a single `cutoff`; a circuit has `[truncation]` with `cutoffs`.
 
-A `source` file lies beside the composite and holds a circuit or an operator model, not
-another composite. Several subsystems may use the same file. Drives and losses belong in the
-composite, not in the source file.
+A `source` file lies beside the composite and holds a circuit or an operator model, not another composite. Several subsystems may use the same file. Drives and losses belong in the composite, not in the source file.
 
 - **Names.** Operators take the subsystem's ID in front: `q.charge`, `r.position`.
-- **Parameters.** A job changes `EJ` in the file of `q` under the name `"q.EJ"`, for that
-  subsystem only.
-- **A circuit with several nodes** joins as its groups. As the source of `chip`, it gives the
-  subsystems `chip.theta1` and `chip.theta2`, with operators such as `chip.node1.charge`.
+- **Parameters.** A job changes `EJ` in the file of `q` under the name `"q.EJ"`, for that subsystem only.
+- **A circuit with several nodes** joins as its groups. As the source of `chip`, it gives the subsystems `chip.theta1` and `chip.theta2`, with operators such as `chip.node1.charge`.
 
-The order of the list is the tensor order, and the last subsystem's index varies fastest.
-Circuits and constructors enter in their kept eigenstates, and explicit matrices in the basis
-they were declared in.
+The order of the list is the tensor order, and the last subsystem's index varies fastest. Circuits and constructors enter in their kept eigenstates, and explicit matrices in the basis they were declared in.
 
 ### Couplings
 
-An interaction is a `coefficient` in GHz times the product of its `factors`, in the order
-given. The complete Hamiltonian must be Hermitian: for a product that is not, set
-`add_hermitian_conjugate = true` to add its conjugate.
+An interaction is a `coefficient` in GHz times the product of its `factors`, in the order given. The complete Hamiltonian must be Hermitian: for a product that is not, set `add_hermitian_conjugate = true` to add its conjugate.
 
 ### A constructor's flux sign
 
-The `fluxonium` constructor follows scqubits' sign. It matches a circuit whose inductor is the
-closing branch, directed `[1, 0]`, at the same flux value.
+The `fluxonium` constructor follows scqubits' sign. It matches a circuit whose inductor is the closing branch, directed `[1, 0]`, at the same flux value.
 
 ## Explicit matrices
 
@@ -365,38 +324,27 @@ np.savez(
 )
 ```
 
-`operators` maps the names used in the model to the arrays in the file. `dimensions` holds one
-number, and every matrix is square with that size. The Hamiltonian is in GHz and Hermitian;
-the operators are dimensionless. Arrays must be numeric: pickled objects are refused.
+`operators` maps the names used in the model to the arrays in the file. `dimensions` holds one number, and every matrix is square with that size. The Hamiltonian is in GHz and Hermitian; the operators are dimensionless. Arrays must be numeric: pickled objects are refused.
 
-`basis` is a name of your choice. The name `isolated_eigenstates` requires a diagonal
-Hamiltonian.
+`basis` is a name of your choice. The name `isolated_eigenstates` requires a diagonal Hamiltonian.
 
 ## Drives and losses
 
-- A `[[drives]]` entry names a Hermitian, dimensionless product of operators. Its amplitude, in
-  GHz, comes from the [simulation](protocols.md#dynamics) or the control pulse.
-- A `[[dissipators]]` entry names a product A and a `rate` γ in `1/ns`, zero or more. The
-  collapse operator is √γ A, without 2π.
+- A `[[drives]]` entry names a Hermitian, dimensionless product of operators. Its amplitude, in GHz, comes from the [simulation](protocols.md#dynamics) or the control pulse.
+- A `[[dissipators]]` entry names a product A and a `rate` γ in `1/ns`, zero or more. The collapse operator is √γ A, without 2π.
 
 In a circuit or an operator model, use the names without a prefix, such as `charge`.
 
-Very small matrix elements are treated as rounding. In circuits and constructors these are
-entries up to `1e-12` of the operator's largest one. For explicit matrices, scale operators
-near one, because entries below `1e-14` can be dropped.
+Very small matrix elements are treated as rounding. In circuits and constructors these are entries up to `1e-12` of the operator's largest one. For explicit matrices, scale operators near one, because entries below `1e-14` can be dropped.
 
 ## Validate and read the model
 
-`validate_system`, or `entanglix validate FILE` in a terminal, checks the file and builds the
-model without starting a job. It reports:
+`validate_system`, or `entanglix validate FILE` in a terminal, checks the file and builds the model without starting a job. It reports:
 
 - the dimensions, the basis and every operator with its meaning;
-- for a circuit, the transformation, the converted energies, the hierarchy, the offsets
-  applied and dropped, and the direction of each flux loop.
+- for a circuit, the transformation, the converted energies, the hierarchy, the offsets applied and dropped, and the direction of each flux loop.
 
-A valid file is not yet a converged or a correct model. Compare the reported quantity at
-larger cutoffs and more levels, and check signs with a signed quantity such as `phase`, not
-with energies.
+A valid file is not yet a converged or a correct model. Compare the reported quantity at larger cutoffs and more levels, and check signs with a signed quantity such as `phase`, not with energies.
 
 ## Common mistakes
 

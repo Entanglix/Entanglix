@@ -50,6 +50,7 @@ Run `uv sync --locked --exact`, `uv run --locked --exact pytest`, `uv run --lock
 - Keep contributor instructions out of research-agent guidance; research sessions receive their conduct and skills through a separate workspace and the MCP server.
 - Keep core imports and CPU tests usable without GPU or private packages. Preserve [ADR-0001's numerical policy](adr/0001-mandate.md#33-units-time-grid-and-truncation-defaults).
 - Lean by default: reuse existing facilities and implement capabilities when needed.
+- Markdown keeps each paragraph and list item on one line; editors wrap it to the window. Code blocks and tables keep their own lines.
 - ADRs hold design decisions only, stated as final. Document organization belongs in the docs index, and edit history in git. A substantive change to an accepted decision rewrites that ADR in place with a revised date; earlier text stays in git.
 - Link acceptance artifacts from the checklist; distinguish implemented, validated, and planned behavior. Keep progress narratives in conversation. Retain implementation details and scientific evidence in the appropriate operational docs, code, tests, or artifacts.
 - Commit or push only with the user's go-ahead. A request to "save" means stash.

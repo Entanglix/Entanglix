@@ -1,7 +1,6 @@
 # Documentation
 
-New to Entanglix? Start with the [README](../README.md): what it does, how to install it and
-how to set up a project.
+New to Entanglix? Start with the [README](../README.md): what it does, how to install it and how to set up a project.
 
 ## For users
 
@@ -21,10 +20,8 @@ how to set up a project.
 
 Project setup gives every project the conduct and links to the skills and reference pages.
 
-- [Research-agent conduct](research-agent.md): how an agent plans, launches, reports and
-  stops, and what it leaves to you.
-- [Skills](../skills/): one procedure each for modeling, simulation, sweeps, control,
-  calibration and resource use.
+- [Research-agent conduct](research-agent.md): how an agent plans, launches, reports and stops, and what it leaves to you.
+- [Skills](../skills/): one procedure each for modeling, simulation, sweeps, control, calibration and resource use.
 
 ## Reference
 

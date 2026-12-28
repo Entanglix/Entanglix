@@ -1,8 +1,6 @@
 # Runs
 
-Every simulation, sweep, control solve, calibration, check and authored script is a job with a
-folder of its own. The folder keeps the exact inputs, the results and how the job ended. None
-of these is rewritten later.
+Every simulation, sweep, control solve, calibration, check and authored script is a job with a folder of its own. The folder keeps the exact inputs, the results and how the job ended. None of these is rewritten later.
 
 ## From a request to a result
 
@@ -22,9 +20,7 @@ check, if the user asks for it                a job of its own, with its own pat
 read_run with the check's path
 ```
 
-The tools have the same names as the terminal commands, with underscores: `read_run` is
-`entanglix read-run`. In a terminal, run the commands from the project folder. They wait for the
-job unless you add `--detach`.
+The tools have the same names as the terminal commands, with underscores: `read_run` is `entanglix read-run`. In a terminal, run the commands from the project folder. They wait for the job unless you add `--detach`.
 
 **Three names to keep apart:**
 
@@ -45,42 +41,30 @@ job unless you add `--detach`.
 | `interrupted` | The job is gone without a recorded end | [Recover it](#recover-an-interrupted-run) |
 | `unknown` | It cannot be told whether the job still exists | Read it again later. Do not launch it again |
 
-A launch path shows `pending`, `admitted` with the run's path, or `refused` with the reason. A
-refused launch leaves no run and uses no allowance.
+A launch path shows `pending`, `admitted` with the run's path, or `refused` with the reason. A refused launch leaves no run and uses no allowance.
 
 ## Waiting and lost replies
 
-`read_run` can wait for a job to end, up to the limit in the tool's description. In a terminal,
-`entanglix read-run PATH --wait 60` waits for up to 60 seconds. Ending the wait does not stop the
-job, and neither does closing the terminal or the session.
+`read_run` can wait for a job to end, up to the limit in the tool's description. In a terminal, `entanglix read-run PATH --wait 60` waits for up to 60 seconds. Ending the wait does not stop the job, and neither does closing the terminal or the session.
 
-If a launch gave no reply, **do not launch again**. Look in `list_runs`: it shows admitted runs and
-launches that are still open. Read an open launch by its path. It becomes a run, or it is refused.
+If a launch gave no reply, **do not launch again**. Look in `list_runs`: it shows admitted runs and launches that are still open. Read an open launch by its path. It becomes a run, or it is refused.
 
 ## Stop a run
 
-`abort_run` asks the job to stop. The job gets two seconds to end by itself. Read the run again to
-confirm that it has ended.
+`abort_run` asks the job to stop. The job gets two seconds to end by itself. Read the run again to confirm that it has ended.
 
-`timeout_seconds` in an input file limits the running time, not the preparation before it. Without
-one there is no limit. In a terminal, Ctrl-C stops the job too, unless it was launched with
-`--detach`.
+`timeout_seconds` in an input file limits the running time, not the preparation before it. Without one there is no limit. In a terminal, Ctrl-C stops the job too, unless it was launched with `--detach`.
 
-An agent runtime may run commands in a sandbox that cannot stop jobs. If `abort-run` is not
-permitted to stop the job, run it outside the sandbox.
+An agent runtime may run commands in a sandbox that cannot stop jobs. If `abort-run` is not permitted to stop the job, run it outside the sandbox.
 
 ## Recover an interrupted run
 
 1. Read the run. The log shows how far it came.
-2. If the state is `active` again, a part of the job is still running. Wait, or stop it with
-   `abort_run`.
-3. If it is `interrupted`, call `reconcile_run` and say what you saw last. This records that the
-   usage is uncertain. It is refused while any part of the job may be alive. In a terminal:
-   `entanglix reconcile-run PATH --state "what you saw last"`.
+2. If the state is `active` again, a part of the job is still running. Wait, or stop it with `abort_run`.
+3. If it is `interrupted`, call `reconcile_run` and say what you saw last. This records that the usage is uncertain. It is refused while any part of the job may be alive. In a terminal: `entanglix reconcile-run PATH --state "what you saw last"`.
 4. Call `rerun` to compute the same inputs again, as a new run linked to this one.
 
-Unfinished results are kept for reading, but a rerun starts from the beginning. A GPU whose run was
-interrupted stays reserved until step 3.
+Unfinished results are kept for reading, but a rerun starts from the beginning. A GPU whose run was interrupted stays reserved until step 3.
 
 ## Your own script
 
@@ -90,9 +74,7 @@ A Python script can run as a job, on CPU:
 entanglix run-script fit.py --system transmon.toml --input data=measured.csv --timeout 600
 ```
 
-It needs a system file, which is validated and kept with the run. Files given with `--input` are
-kept under `spec/`, by the names you choose. The script file is kept alone: it can import installed
-packages, but no files beside it.
+It needs a system file, which is validated and kept with the run. Files given with `--input` are kept under `spec/`, by the names you choose. The script file is kept alone: it can import installed packages, but no files beside it.
 
 ```python
 # fit.py
@@ -111,58 +93,41 @@ publish_toml(run / "result.toml", result, replace=True)
 
 - The script starts in the run's `artifacts/` folder, so files it writes with a plain name are kept.
 - `result.toml` must name the `engine` and have a `metrics` table. Without it, the run fails.
-- To protect a file against later changes, list it as `[artifacts.<name>]` with its `path` and
-  `sha256`.
+- To protect a file against later changes, list it as `[artifacts.<name>]` with its `path` and `sha256`.
 - No built-in check applies to a script. Whatever it calls a check in its result is data.
 
 ## Jobs on a Slurm cluster
 
-Work in a session on a login node. One file sends your jobs to Slurm,
-`~/.config/entanglix/slurm.toml`, with your `sbatch` options for each device:
+Work in a session on a login node. One file sends your jobs to Slurm, `~/.config/entanglix/slurm.toml`, with your `sbatch` options for each device:
 
 ```toml
 cpu = ["--account=ACCOUNT", "--partition=PARTITION", "--time=04:00:00", "--cpus-per-task=8", "--mem=16G"]
 cuda = ["--account=ACCOUNT", "--partition=PARTITION", "--time=04:00:00", "--gres=gpu:1", "--mem=32G"]
 ```
 
-Launches and checks then use Slurm, with the same tools and files. Without this file, and inside a
-Slurm job, jobs run where you launch them.
+Launches and checks then use Slurm, with the same tools and files. Without this file, and inside a Slurm job, jobs run where you launch them.
 
 **What you need**
-- The installation, the project and your settings are on storage that all nodes share, and the login
-  and compute nodes have the same type of processor.
-- The options only choose resources, with one GPU. Options that change how `sbatch` submits, such
-  as `--array` or `--wait`, are not supported.
+- The installation, the project and your settings are on storage that all nodes share, and the login and compute nodes have the same type of processor.
+- The options only choose resources, with one GPU. Options that change how `sbatch` submits, such as `--array` or `--wait`, are not supported.
 
-**Launching.** Inputs are checked on the login node, so a mistake is refused at once. If a model is
-too large for that, launch from inside a Slurm job; after `salloc`, start the launch with `srun`.
+**Launching.** Inputs are checked on the login node, so a mistake is refused at once. If a model is too large for that, launch from inside a Slurm job; after `salloc`, start the launch with `srun`.
 
-**Waiting.** `read_run` shows the job number, state and reason under `slurm`. A declared timeout also
-sets Slurm's time limit.
+**Waiting.** `read_run` shows the job number, state and reason under `slurm`. A declared timeout also sets Slurm's time limit.
 
-**Ending.** `abort_run` also ends a queued job. If Slurm's own time limit ends it, the run is
-`aborted`. A queued job that you cancel with `scancel` becomes `interrupted`; reconcile it as above.
+**Ending.** `abort_run` also ends a queued job. If Slurm's own time limit ends it, the run is `aborted`. A queued job that you cancel with `scancel` becomes `interrupted`; reconcile it as above.
 
-**GPU.** The login node needs none. With a `cuda` line in the file, `entanglix components add gpu`
-tests the GPU packages in a short job, which can wait in the queue.
+**GPU.** The login node needs none. With a `cuda` line in the file, `entanglix components add gpu` tests the GPU packages in a short job, which can wait in the queue.
 
-**Changing the installation.** Components, plugins and versions cannot change while Slurm has one of
-your Entanglix jobs. Jobs launched inside another Slurm job are not noticed, so make sure that none
-is running.
+**Changing the installation.** Components, plugins and versions cannot change while Slurm has one of your Entanglix jobs. Jobs launched inside another Slurm job are not noticed, so make sure that none is running.
 
-**Several login nodes.** Launch, reconcile and change the installation from one node at a time,
-because a lock may not be visible on another. You can read and abort from any node, but never abort
-and reconcile the same run at once.
+**Several login nodes.** Launch, reconcile and change the installation from one node at a time, because a lock may not be visible on another. You can read and abort from any node, but never abort and reconcile the same run at once.
 
 ## Local GPU ownership
 
-One job uses a GPU at a time. While a run holds it, another CUDA launch is refused before a run
-exists. There is no queue: wait for the run, or stop it. A dry run needs the GPU too, for as long as
-it takes.
+One job uses a GPU at a time. While a run holds it, another CUDA launch is refused before a run exists. There is no queue: wait for the run, or stop it. A dry run needs the GPU too, for as long as it takes.
 
-A run keeps its GPU until its last process has ended. After an interruption, reconcile the run to
-free the GPU. Do not delete the lock files under `~/.local/state/entanglix/gpu/`: they are how
-Entanglix knows that the GPU is in use. Programs outside Entanglix do not follow this rule.
+A run keeps its GPU until its last process has ended. After an interruption, reconcile the run to free the GPU. Do not delete the lock files under `~/.local/state/entanglix/gpu/`: they are how Entanglix knows that the GPU is in use. Programs outside Entanglix do not follow this rule.
 
 ## What a run folder holds
 
@@ -180,12 +145,9 @@ research_runs/<system_id>/<run_id>/
 
 A sweep has one folder for each point under `artifacts/points/`, readable while it runs.
 
-Records are written once and completely, and inputs are read-only. If a frozen input changes, the
-job refuses to compute. `result.toml` and `artifacts/` belong to the job. Without `FINISHED`, do not
-use the results as a finished computation.
+Records are written once and completely, and inputs are read-only. If a frozen input changes, the job refuses to compute. `result.toml` and `artifacts/` belong to the job. Without `FINISHED`, do not use the results as a finished computation.
 
-**Usage** is in `FINISHED`: `wall_seconds` for the running time, and `gpu_seconds` for the time that a
-GPU was reserved.
+**Usage** is in `FINISHED`: `wall_seconds` for the running time, and `gpu_seconds` for the time that a GPU was reserved.
 
 **Exit codes**
 
@@ -199,31 +161,18 @@ GPU was reserved.
 
 ## Versions and compatibility
 
-- **Input files** carry `format_version = "0.2.0"`, and only this format is accepted. Convert an older
-  file with the help of these pages; there is no converter.
-- **Earlier runs** stay readable. Checking or repeating one, or promoting its device, needs its
-  inputs in the current format. To confirm an earlier study, run it again and compare.
-- **An active investigation** continues with converted files after you approve a revision, because
-  their digests are new.
+- **Input files** carry `format_version = "0.2.0"`, and only this format is accepted. Convert an older file with the help of these pages; there is no converter.
+- **Earlier runs** stay readable. Checking or repeating one, or promoting its device, needs its inputs in the current format. To confirm an earlier study, run it again and compare.
+- **An active investigation** continues with converted files after you approve a revision, because their digests are new.
 
 ## Environment and code
 
-Each run records what computed it: the installed packages with their versions and digests, Python,
-the operating system, and for CUDA the driver and library versions. `env_hash` identifies all of it,
-so two runs with the same value used the same environment.
+Each run records what computed it: the installed packages with their versions and digests, Python, the operating system, and for CUDA the driver and library versions. `env_hash` identifies all of it, so two runs with the same value used the same environment.
 
-It also records the code: the Git revision, and any changes that were not committed, as a patch and
-copies of new files. `rerun` reports whether code and environment still match. To rebuild an earlier
-state, check out the revision elsewhere, apply `spec/code/changes.patch` with `git apply`, and copy the
-new files back.
+It also records the code: the Git revision, and any changes that were not committed, as a patch and copies of new files. `rerun` reports whether code and environment still match. To rebuild an earlier state, check out the revision elsewhere, apply `spec/code/changes.patch` with `git apply`, and copy the new files back.
 
-**Job environment.** Jobs run in an environment of their own, `.venv-runner`, with the pinned packages
-of the installed components. In a source checkout, `ENTANGLIX_RUNNER_EXTRAS` or
-`[tool.entanglix.runner]` in `pyproject.toml` chooses its extras, for example
-`cuquantum,differentiable-cuda`. The first launch fixes the choice. To change it, stop all jobs and
-delete `.venv-runner` and `.venv-runner-extras.toml`.
+**Job environment.** Jobs run in an environment of their own, `.venv-runner`, with the pinned packages of the installed components. In a source checkout, `ENTANGLIX_RUNNER_EXTRAS` or `[tool.entanglix.runner]` in `pyproject.toml` chooses its extras, for example `cuquantum,differentiable-cuda`. The first launch fixes the choice. To change it, stop all jobs and delete `.venv-runner` and `.venv-runner-extras.toml`.
 
-**Compiled code.** JAX keeps compiled code in `~/.cache/entanglix/jax`, or the folder named in
-`JAX_COMPILATION_CACHE_DIR`, so that a similar job starts faster. You can delete it at any time.
+**Compiled code.** JAX keeps compiled code in `~/.cache/entanglix/jax`, or the folder named in `JAX_COMPILATION_CACHE_DIR`, so that a similar job starts faster. You can delete it at any time.
 
 **In a source checkout,** start each command with `uv run --locked --exact`.
