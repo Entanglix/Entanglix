@@ -21,7 +21,7 @@ Initial compatibility was demonstrated on 2026-09-29 with Python 3.13.12 and bot
 
 The driver API value and loaded runtime identify different components. The initial compatibility probe used a disposable environment with `qutip-cuquantum[cuda12]` and `jax[cuda12]`; its full package snapshot is [m1_gpu.requirements.txt](../tests/probes/m1_gpu.requirements.txt). The project extras `cuquantum`, `differentiable-cuda`, and CPU-only `differentiable` are now resolved in `uv.lock`; an installation's base includes `differentiable`, and its GPU component adds the other two. The compatibility tests below use exact syncs, so stray installed packages cannot influence them; runner jobs keep the plugins a user installs ([plugins](operations/runs.md#plugins-in-the-runner-environment)).
 
-The GPU extras use CUDA 13 wheels, which need a Turing or newer GPU and NVIDIA driver 580 or newer.
+The GPU extras use CUDA 13 wheels, which need a Turing or newer GPU and NVIDIA driver 580 or newer. The wheels include the CUDA libraries, so no CUDA toolkit has to be installed.
 
 ## Compatibility result
 
