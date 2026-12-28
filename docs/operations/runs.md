@@ -182,7 +182,7 @@ Records are written once and completely, and inputs are read-only. If a frozen i
 
 ## Environment and code
 
-Each run records what computed it: the installed packages with their versions and digests, Python, the operating system, and for CUDA the driver and library versions. `env_hash` identifies all of it. A Slurm job sees its GPU only when it starts, so the versions there are in `runner/gpu.toml` instead: two such runs used the same environment if both agree.
+Each run records what computed it: the installed packages with their versions and digests, Python, the operating system, and for CUDA the driver and library versions. `env_hash` identifies all of it. A Slurm job sees its GPU only when it starts, so the versions there are under `[gpu]` in `runner/gpu.toml` instead: two such runs used the same environment if `env_hash` and that table agree.
 
 It also records the code: the Git revision, and any changes that were not committed, as a patch and copies of new files. `rerun` reports whether code and environment still match. To rebuild an earlier state, check out the revision elsewhere, apply `spec/code/changes.patch` with `git apply`, and copy the new files back.
 

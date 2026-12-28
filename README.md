@@ -92,7 +92,7 @@ Before 1.0, a minor version may change input formats and interfaces.
 | The check `declared_expectation`, also in an investigation's terms | Removed |
 | A sweep keeps every state | It keeps the final state or the energies. `store = "all"` keeps every state, which the `segments` check needs |
 
-- **Dispersive shifts** need care when you compare old and new results. The check `spectral_refinement` now compares only the excitation energies. In 0.1.0 it also compared the shift, so a pass no longer says that the shift has converged. And 0.1.0 refused a shift if a state's squared overlap was below 0.9. Now any above 0.5 is accepted, and the smallest is stored beside the value.
+- **Dispersive shifts** need care when you compare old and new results. The check `spectral_refinement` now compares only the excitation energies. In 0.1.0 it also compared the shift, so a pass no longer says that the shift has converged. And 0.1.0 refused a shift if a state's squared overlap was below 0.9. Now, by default, any above 0.5 is accepted, and the smallest is stored beside the value.
 - **Runs** from 0.1.0 stay readable, and their pulses can start a new solve. They cannot be checked or repeated, and their designs cannot be promoted. See [compatibility](docs/operations/runs.md#versions-and-compatibility).
 - **Investigations** that are active continue after you approve a revision with converted inputs.
 - **Operators** changed at rounding level, so a new check of an old pulse can report that its problem differs. Check it with 0.1.0.

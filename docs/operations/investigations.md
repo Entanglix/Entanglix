@@ -71,7 +71,7 @@ finished_attempts = 10
 
 Assumptions, criteria and requirements are text for you and the agent. Entanglix keeps them, but cannot judge them.
 
-**File names in a base** are fixed: `system.toml`, `simulate.toml`, `control.toml`, `starting-pulse.npz`, `calibrate.toml` and `script.py`, whatever your files are called. All other files keep their names. For a promoted device, add `system_entry` ([Reusing a device](catalog.md#reusing-a-device)).
+**File names in a base** are fixed: `system.toml`, `simulate.toml`, `control.toml`, `starting-pulse.npz`, `calibrate.toml` and `script.py`, whatever your files are called. All other files keep their names, except those of a script: they have the name given with `--input`, such as `data` for `--input data=measured.csv`. For a promoted device, add `system_entry` ([Reusing a device](catalog.md#reusing-a-device)).
 
 **Variations** have a `range` with both ends allowed, or a list of `values`. The targets are:
 
