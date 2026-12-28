@@ -3,6 +3,7 @@
 import hashlib
 import io
 import math
+import os
 import re
 import tomllib
 from dataclasses import dataclass, replace
@@ -13,15 +14,22 @@ import numpy as np
 import tomli_w
 from pydantic import Field, model_validator
 
-from entanglix.engines.frames import matrix, prepare_dynamics
+from entanglix.engines.frames import prepare_dynamics
 from entanglix.evolution import Carrier, EvolutionInput, RotatingFrame, normalize_input
-from entanglix.models import ConstructedSystem, StrictModel, load_system
+from entanglix.models import (
+    ConstructedSystem,
+    FormatVersion,
+    StrictModel,
+    SystemLoader,
+    full_matrix,
+)
 from entanglix.protocols import (
     SystemSource,
     base_files,
+    check_finite,
     override_system,
     read_inputs,
-    with_parameters,
+    set_target,
     write_frozen,
 )
 from entanglix.protocols.plans import FrameSpec, Refinement
@@ -192,8 +200,12 @@ class Evaluation(StrictModel):
         return self
 
 
+class ControlNeeds(StrictModel):
+    device: Literal["cpu", "cuda"] = "cpu"
+
+
 class ControlSpec(SystemSource):
-    format_version: Literal[1]
+    format_version: FormatVersion
     parameters: dict[str, Finite] = Field(default_factory=dict)
     frame: ControlFrame
     channels: list[Channel] = Field(min_length=1)
@@ -204,6 +216,7 @@ class ControlSpec(SystemSource):
     starting_pulse: StartingPulse | None = None
     problem: Problem
     solver: Solver
+    needs: ControlNeeds = Field(default_factory=ControlNeeds)
     timeout_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
     @model_validator(mode="after")
@@ -231,6 +244,8 @@ class LoadedControl:
     digest: str
     inputs: dict[str, Path]
     input_digests: dict[str, str]
+    # The system files the spec's parameters rewrite, by frozen name.
+    changed: dict[str, bytes]
     listing: dict
     catalog: dict
 
@@ -340,15 +355,8 @@ def _match_start(
 
 def _vary(document: dict, values: dict) -> None:
     """Apply investigation values to a parsed control input; its authored bytes stay unchanged."""
-    from entanglix.protocols.sweep import _set_target
-
     for target, value in values.items():
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, (int, float))
-            or not math.isfinite(value)
-        ):
-            raise ValueError(f"varied value must be finite: {target}")
+        check_finite(target, value)
         if target == "pulse.seed":
             if not isinstance(document.get("pulse"), dict) or "seed" not in document["pulse"]:
                 raise ValueError("varied target must name a declared value: pulse.seed")
@@ -356,7 +364,7 @@ def _vary(document: dict, values: dict) -> None:
                 raise ValueError("pulse.seed must vary over non-negative integers")
             document["pulse"]["seed"] = int(value)
         elif target.startswith("parameters."):
-            _set_target(document, target, value)
+            set_target(document, target, value)
         else:
             raise ValueError(f"control varies only parameters.<name> and pulse.seed: {target}")
 
@@ -385,8 +393,7 @@ def _resolve(spec: ControlSpec, system: ConstructedSystem) -> tuple[ControlSpec,
         if bases.get(name) != "isolated_eigenstates":
             raise ValueError(f"frame.transitions.{name}: named levels need isolated eigenstates")
         index = ids.index(name)
-        # Local Hamiltonians precede interactions, in subsystem order.
-        energies = np.diag(system.hamiltonian_terms[index].factors[index]).real
+        energies = system.bare_energies_ghz[index]
         if max(lower, upper) >= len(energies):
             raise ValueError(f"frame.transitions.{name}: {len(energies)} levels are retained")
         frequency = float(energies[upper] - energies[lower])
@@ -414,10 +421,11 @@ def _resolve(spec: ControlSpec, system: ConstructedSystem) -> tuple[ControlSpec,
         index = ids.index(rabi.subsystem)
         elements = {}
         for channel in spec.channels:
-            factors = system.drive_factors.get(channel.drive, (system.drives[channel.drive],))
+            terms = system.drive_terms[channel.drive]
             if any(
-                not np.array_equal(factor, np.eye(len(factor)))
-                for position, factor in enumerate(factors)
+                factor is not None
+                for term in terms
+                for position, factor in enumerate(term.factors)
                 if position != index
             ):
                 raise ValueError(
@@ -425,7 +433,7 @@ def _resolve(spec: ControlSpec, system: ConstructedSystem) -> tuple[ControlSpec,
                     f"to act on {rabi.subsystem!r} alone"
                 )
             # The cosine-carrier convention: Rabi rate = amplitude x |<lower|drive|upper>|.
-            local = factors[index]
+            local = sum(term.coefficient_ghz * term.factors[index] for term in terms)
             element = float(abs(local[lower, upper]))
             if element <= 1e-12 * np.abs(local).max():
                 raise ValueError(
@@ -493,16 +501,16 @@ def load_control(
     _vary(document, values or {})
     spec = ControlSpec.model_validate(document)
     source, catalog = spec.resolve_system(protocol, runs_root, replay_source)
-    authored = source.read_bytes()
-    original = load_system(source, content=with_parameters(authored, spec.parameters))
+    source = source.resolve()
+    # Freezing checks the authored bytes the model was built from, before any override.
+    files, changed = {}, {}
+    original = SystemLoader().load(source, parameters=spec.parameters, files=files, changed=changed)
     if spec.evaluation is not None:
         # Only the names are checked here; the corrector builds each sampled model.
-        override_system(authored, dict.fromkeys(spec.evaluation.quantities, 0.0))
+        override_system(files[source.name], dict.fromkeys(spec.evaluation.quantities, 0.0))
     paths, hashes = _system_inputs(
-        source, original, reserved={"control.toml", "problem.toml", STARTING_PULSE}
+        source, None, reserved={"control.toml", "problem.toml", STARTING_PULSE}, files=files
     )
-    # Base digests and freezing checks use the authored bytes, before any override.
-    hashes["system.toml"] = hashlib.sha256(authored).hexdigest()
     if protocol in {path.resolve() for path in paths.values()}:
         raise ValueError("control spec must be distinct from its system inputs")
     paths["control.toml"] = protocol
@@ -510,22 +518,16 @@ def load_control(
     if max(spec.goal.subspace[0]) > math.prod(original.dimensions):
         raise ValueError("goal.subspace exceeds the system dimension")
     for channel in spec.channels:
-        if channel.drive not in original.drives:
+        if channel.drive not in original.drive_terms:
             raise ValueError(
                 f"channel {channel.id!r}: unknown drive {channel.drive!r}; "
-                f"available: {sorted(original.drives)}"
+                f"available: {sorted(original.drive_terms)}"
             )
     spec, resolved = _resolve(spec, original)
     closed = replace(
         original,
-        drives={channel.id: original.drives[channel.drive] for channel in spec.channels},
-        drive_factors={
-            channel.id: original.drive_factors[channel.drive]
-            for channel in spec.channels
-            if channel.drive in original.drive_factors
-        },
-        dissipators={},
-        dissipator_factors={},
+        drive_terms={channel.id: original.drive_terms[channel.drive] for channel in spec.channels},
+        dissipator_terms={},
     )
     initial = np.zeros(math.prod(closed.dimensions), dtype=complex)
     initial[0] = 1
@@ -539,10 +541,13 @@ def load_control(
         frame=RotatingFrame(**spec.frame.model_dump(exclude={"transitions"})),
     )
     prepared = prepare_dynamics(closed, normalize_input(closed, request))
-    drift = matrix(prepared.hamiltonian)
+    drift = full_matrix(prepared.hamiltonian, closed.dimensions).full()
     energy_origin_ghz = float(drift[0, 0].real)
     exported_drift = drift - energy_origin_ghz * np.eye(len(drift))
-    drives = {name: matrix(terms) for name, terms in prepared.drives.items()}
+    drives = {
+        name: full_matrix(terms, closed.dimensions).full()
+        for name, terms in prepared.drives.items()
+    }
     for name, operator in drives.items():
         if not np.any(operator):
             raise ValueError(
@@ -570,11 +575,10 @@ def load_control(
                 )
     control_model = replace(
         closed,
-        hamiltonian_ghz=drift,
         hamiltonian_terms=prepared.hamiltonian,
-        drives=drives,
-        drive_factors={},
+        drive_terms=prepared.drives,
         provenance={**closed.provenance, "control": prepared.diagnostics},
+        bare_energies_ghz=(),
     )
     goal = spec.goal.model_dump(exclude_none=True)
     if spec.goal.matrix is not None:
@@ -606,10 +610,11 @@ def load_control(
         "system_id": original.id,
         "dimensions": list(original.dimensions),
         "channel_order": [channel.id for channel in spec.channels],
-        "omitted_dissipators": sorted(original.dissipators),
+        "omitted_dissipators": sorted(original.dissipator_terms),
         "frame": prepared.diagnostics["frame"],
         "energy_origin_ghz": energy_origin_ghz,
         "solver": spec.solver.model_dump(exclude_none=True),
+        "device": spec.needs.device,
         "duration_ns": spec.pulse.T,
         "interval_count": spec.problem.N - 1,
         "problem_sha256": digest,
@@ -617,7 +622,7 @@ def load_control(
         **({"resolved": resolved} if resolved else {}),
     }
     return LoadedControl(
-        spec, control_model, generated, data, digest, paths, hashes, listing, catalog
+        spec, control_model, generated, data, digest, paths, hashes, changed, listing, catalog
     )
 
 
@@ -648,13 +653,26 @@ def compile_control(
         start = {"initial_pulse": initial}
     selection = None
     runtime = None
+    gpu_check = None
+    device = loaded.definition.needs.device
     if repository is not None:
+        from entanglix import slurm
+        from entanglix.runner import check_gpu_environment
         from entanglix.solvers import select_solver
 
         backend, selection = select_solver(
             loaded.definition.solver.backend, loaded.definition.solver.fallback
         )
         capabilities = backend.capabilities()
+        if device == "cuda":
+            if capabilities.get("gpu") is not True:
+                raise ValueError(f"solver {selection['actual']!r} does not support device cuda")
+        if device == "cuda" and slurm.settings() is None:
+            descriptor = os.environ.get("ENTANGLIX_GPU_LOCK_FD")
+            if descriptor is None:
+                raise ValueError("GPU launch check requires the inherited device lock")
+            os.fstat(int(descriptor))
+            gpu_check = check_gpu_environment(os.environ["CUDA_VISIBLE_DEVICES"])
         if start:
             # Support is read from the solver that will run, after any fallback.
             if capabilities.get("initial_pulse") is not True:
@@ -674,7 +692,7 @@ def compile_control(
             capabilities["constraints"]
         ):
             raise ValueError(
-                f"solver {selection['actual']!r} does not support the declared CPU control problem and constraints"
+                f"solver {selection['actual']!r} does not support the declared control problem and constraints"
             )
     frozen = read_inputs(loaded.inputs, loaded.input_digests, "control")
     base_inputs = loaded.input_digests if retain_base else {}
@@ -690,7 +708,7 @@ def compile_control(
         definition["starting_pulse"] = {"file": STARTING_PULSE}
         frozen[STARTING_PULSE] = start_bytes
     frozen["control.toml"] = tomli_w.dumps(definition).encode("utf-8")
-    frozen["system.toml"] = with_parameters(frozen["system.toml"], loaded.definition.parameters)
+    frozen.update(loaded.changed)
     frozen["problem.toml"] = loaded.problem_bytes
     frozen.update(base)
     write_frozen(directory, frozen)
@@ -711,10 +729,13 @@ def compile_control(
 
         result.update(
             engine=selection["actual"],
-            device="cpu",
-            needs={"gradients": True, "device": "cpu"},
+            device=device,
+            needs={"gradients": True, "device": device},
             environment=capture_environment(
-                repository / "uv.lock", extras=tuple(extras), solver_runtime=runtime
+                repository / "uv.lock",
+                extras=tuple(extras),
+                gpu=gpu_check["gpu"] if gpu_check else None,
+                solver_runtime=runtime,
             ),
             timeout_seconds=loaded.definition.timeout_seconds,
             kind="control",
@@ -722,6 +743,8 @@ def compile_control(
             protocol_sha256=loaded.input_digests["control.toml"],
         )
         result["preview"]["solver_selection"] = selection
+        if gpu_check is not None:
+            result["preview"]["gpu_check"] = gpu_check
         result["preview"].update(control_listing(loaded))
     return result
 
@@ -737,7 +760,7 @@ def control(
     base: str | None = None,
     values: dict[str, float] | None = None,
 ):
-    """Solve a closed-system control problem as one owned CPU job."""
+    """Solve a closed-system control problem as one owned job."""
     from entanglix.protocols.simulate import _launch_protocol
 
     return _launch_protocol(

@@ -18,6 +18,7 @@ import time
 import tomllib
 import uuid
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.metadata import distributions, version
@@ -25,6 +26,8 @@ from pathlib import Path
 from typing import Literal
 
 import tomli_w
+
+from entanglix import slurm
 
 TERMINATION_GRACE_SECONDS = 2.0
 
@@ -43,9 +46,16 @@ def record_digest(dist) -> str:
     return _digest(content.encode())
 
 
-def installed_distributions() -> dict[str, dict]:
-    """Record every distribution installed in this environment; refuse unidentifiable ones."""
-    paths = list(dict.fromkeys(sysconfig.get_path(name) for name in ("purelib", "platlib")))
+def runner_packages(repository: Path) -> list[str]:
+    """Where the shared job environment keeps its installed packages."""
+    return [str(path) for path in (repository / ".venv-runner/lib").glob("python*/site-packages")]
+
+
+def installed_distributions(paths: list[str] | None = None) -> dict[str, dict]:
+    """Record every distribution of an environment, by default this one; refuse unidentifiable ones."""
+    paths = paths or list(
+        dict.fromkeys(sysconfig.get_path(name) for name in ("purelib", "platlib"))
+    )
     record = {}
     for dist in distributions(path=paths):
         name = re.sub(r"[-_.]+", "-", dist.metadata["Name"]).lower()
@@ -132,7 +142,8 @@ def failure_message(exc: Exception) -> str:
         or "ALLOC_FAILED" in detail
     ):
         return f"out of memory: {detail}"
-    return str(exc)
+    # A KeyError's own text is only the missing name.
+    return detail if isinstance(exc, KeyError) else str(exc)
 
 
 def _signal_failure(code: int) -> str:
@@ -159,7 +170,7 @@ def process_failure(process, context: str) -> str:
     return detail.strip() or context
 
 
-def check_gpu_environment(device_uuid: str, *, engine: str) -> dict:
+def check_gpu_environment(device_uuid: str, *, engine: str | None = None) -> dict:
     """Check a selected device before dispatch; only cuDensityMat initializes its library."""
     try:
         query = subprocess.run(
@@ -216,8 +227,10 @@ def check_gpu_environment(device_uuid: str, *, engine: str) -> dict:
         }
     except Exception as exc:
         extra = ", the cuquantum extra," if engine == "cudensitymat" else ""
+        # A library that fails to load names the cause first, then lists every file searched.
+        cause = str(exc).partition("\n")[0]
         raise ValueError(
-            f"GPU environment rejected for {device_uuid}: {exc}; "
+            f"GPU environment rejected for {device_uuid}: {cause}; "
             f"check device visibility, driver access{extra} and free memory"
         ) from exc
 
@@ -313,6 +326,10 @@ def _relative_file(name: str) -> Path:
     return path
 
 
+# The protocols whose runs can be replayed and checked.
+PROTOCOLS = ("simulate", "sweep", "control", "calibrate")
+
+
 class RunCreationError(RuntimeError):
     """An attempt was created but could not finish preparing; retain its path."""
 
@@ -346,11 +363,64 @@ class RunHandle:
         self.close()
 
 
-def _scope_defaults(inputs, protocol):
+def own(path: Path) -> RunHandle:
+    """Hold a record directory's lock, once any earlier holder has let go."""
+    owner = RunHandle(path, os.open(path, os.O_RDONLY | os.O_DIRECTORY))
+    fcntl.flock(owner.fileno(), fcntl.LOCK_EX)
+    return owner
+
+
+def _scope_defaults(read, protocol):
     # Choose by operation: an authored system may itself be named simulate.toml.
     name = {"simulate": "simulate.toml", "sweep": "simulate.toml", "control": "control.toml"}
-    path = inputs.get(f"base/{name[protocol]}") if protocol in name else None
-    return _load_record(path) if path is not None else None
+    data = read(f"base/{name[protocol]}") if protocol in name else None
+    return tomllib.loads(data.decode()) if data is not None else None
+
+
+@contextmanager
+def _admission(
+    system_id,
+    protocol,
+    frozen,
+    digests,
+    runs_root,
+    parent_run_ids,
+    launch,
+    *,
+    investigation_id: str | None = None,
+    base: str | None = None,
+    base_inputs: dict[str, str] | None = None,
+    values: list[dict[str, float]] | None = None,
+):
+    """Admit a run to its investigation, if it has one, and give what its manifest records."""
+    if protocol == "verification" and parent_run_ids:
+        source_path = (
+            runs_root.resolve() / system_id / launch.get("source_path", parent_run_ids[0])
+        ).resolve()
+        source = _load_record(source_path / "run.toml")
+        investigation_id = source.get("investigation_id")
+        if investigation_id and source_path.parent.parent != runs_root.resolve():
+            raise ValueError("investigation checks must retain their source runs root")
+        base = source.get("investigation_base")
+    if investigation_id is None:
+        if base is not None or base_inputs is not None or values is not None:
+            raise ValueError("base and varied values require an investigation")
+        yield {}
+        return
+    from entanglix.investigations import admit, investigation_path
+
+    if protocol not in {*PROTOCOLS, "script", "verification"}:
+        raise ValueError("unsupported investigation operation")
+    with admit(
+        investigation_path(runs_root, investigation_id),
+        operation={"script": "run_script", "verification": "check"}.get(protocol, protocol),
+        base_name=base,
+        hashes=digests if base_inputs is None else base_inputs,
+        points=values or [{}],
+        defaults=_scope_defaults(frozen.get, protocol),
+        timeout_seconds=launch.get("timeout_seconds"),
+    ) as binding:
+        yield {**binding, "investigation_values": values or [{}]}
 
 
 def create_run(
@@ -367,84 +437,10 @@ def create_run(
     parent_run_ids: tuple[str, ...] = (),
     source_entry_ids: tuple[str, ...] = (),
     launch: dict | None = None,
-    investigation_id: str | None = None,
-    base: str | None = None,
-    base_inputs: dict[str, str] | None = None,
-    values: list[dict[str, float]] | None = None,
     gpu: "GpuLease | None" = None,
+    **scope,
 ) -> RunHandle:
-    """Admit standalone or investigation work and retain ownership of the attempt."""
-    arguments = dict(
-        system_id=system_id,
-        protocol=protocol,
-        inputs=inputs,
-        environment=environment,
-        code=code,
-        engine=engine,
-        device=device,
-        needs=needs,
-        runs_root=runs_root,
-        parent_run_ids=parent_run_ids,
-        source_entry_ids=source_entry_ids,
-        launch=launch,
-        gpu=gpu,
-    )
-    if protocol == "verification" and parent_run_ids:
-        source_path = (
-            runs_root.resolve() / system_id / (launch or {}).get("source_path", parent_run_ids[0])
-        ).resolve()
-        source = _load_record(source_path / "run.toml")
-        investigation_id = source.get("investigation_id")
-        if investigation_id and source_path.parent.parent != runs_root.resolve():
-            raise ValueError("investigation checks must retain their source runs root")
-        base = source.get("investigation_base")
-    if investigation_id is None:
-        if base is not None or base_inputs is not None or values is not None:
-            raise ValueError("base and varied values require an investigation")
-        return _create_run(**arguments)
-    from entanglix.investigations import admit, investigation_path
-
-    path = investigation_path(runs_root, investigation_id)
-    if protocol not in {"simulate", "sweep", "script", "verification", "control", "calibrate"}:
-        raise ValueError("unsupported investigation operation")
-    hashes = (
-        base_inputs
-        if base_inputs is not None
-        else {name: _digest(source.read_bytes()) for name, source in inputs.items()}
-    )
-    with admit(
-        path,
-        operation={"script": "run_script", "verification": "check"}.get(protocol, protocol),
-        base_name=base,
-        hashes=hashes,
-        points=values or [{}],
-        defaults=_scope_defaults(inputs, protocol),
-        timeout_seconds=(launch or {}).get("timeout_seconds"),
-    ) as binding:
-        arguments["source_entry_ids"] = (*source_entry_ids, *binding.pop("source_entry_ids", []))
-        return _create_run(
-            **arguments, investigation={**binding, "investigation_values": values or [{}]}
-        )
-
-
-def _create_run(
-    *,
-    system_id: str,
-    protocol: str,
-    inputs: dict[str, Path],
-    environment: dict,
-    code: CodeSnapshot,
-    engine: str,
-    device: Literal["cpu", "cuda"],
-    needs: dict,
-    runs_root: Path = Path("research_runs"),
-    parent_run_ids: tuple[str, ...] = (),
-    source_entry_ids: tuple[str, ...] = (),
-    launch: dict | None = None,
-    investigation: dict | None = None,
-    gpu: "GpuLease | None" = None,
-) -> RunHandle:
-    """Create an admitted attempt with its manifest first and its inputs frozen."""
+    """Admit standalone or investigation work, freeze its inputs, and own the attempt."""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", system_id):
         raise ValueError(
             "system_id must be a single path component starting with a letter or digit"
@@ -469,89 +465,101 @@ def _create_run(
         parent in unique for path in paths for parent in path.parents
     ):
         raise ValueError("frozen file names have duplicate paths or file/directory conflicts")
-    created = datetime.now(UTC)
-    run_id = f"r{created.strftime('%Y%m%dT%H%M%S%fZ')}-{secrets.token_hex(4)}"
-    record = {
-        "record_version": 1,
-        "run_id": run_id,
-        "system_id": system_id,
-        "protocol": protocol,
-        "created_at": created,
-        "parent_run_ids": list(parent_run_ids),
-        "engine": engine,
-        "device": device,
-        "executor": "local",
-        "needs": needs,
-        "spec_sha256": {name: _digest(data) for name, data in frozen.items()},
-        "code": code.provenance(),
-        "env_hash": environment["env_hash"],
-        "environment": environment,
-    }
-    if investigation is not None:
-        record.update(investigation)
-    if source_entry_ids:
-        record["source_entry_ids"] = list(dict.fromkeys(source_entry_ids))
-    if launch is not None:
-        record["launch"] = launch
-    from entanglix.launches import current_launch
+    digests = {name: _digest(data) for name, data in frozen.items()}
+    with _admission(
+        system_id, protocol, frozen, digests, runs_root, parent_run_ids, launch or {}, **scope
+    ) as investigation:
+        source_entry_ids = (*source_entry_ids, *investigation.pop("source_entry_ids", []))
+        created = datetime.now(UTC)
+        run_id = f"r{created.strftime('%Y%m%dT%H%M%S%fZ')}-{secrets.token_hex(4)}"
+        record = {
+            "record_version": 1,
+            "run_id": run_id,
+            "system_id": system_id,
+            "protocol": protocol,
+            "created_at": created,
+            "parent_run_ids": list(parent_run_ids),
+            "engine": engine,
+            "device": device,
+            "executor": slurm.executor(device),
+            "needs": needs,
+            "spec_sha256": digests,
+            "code": code.provenance(),
+            "env_hash": environment["env_hash"],
+            "environment": environment,
+            **investigation,
+        }
+        if record["executor"] == "local" and "SLURM_JOB_ID" in os.environ:
+            record["allocation"] = {"job": os.environ["SLURM_JOB_ID"], "host": platform.node()}
+        if source_entry_ids:
+            record["source_entry_ids"] = list(dict.fromkeys(source_entry_ids))
+        if launch is not None:
+            record["launch"] = launch
+        from entanglix.launches import current_launch
 
-    launch_path = current_launch.get()
-    if launch_path is not None:
-        record["launch_id"] = launch_path.name
-    # Serialization and input errors must happen before the attempt directory exists.
-    tomli_w.dumps(record).encode("utf-8")
-    parent = runs_root / system_id
-    parent.mkdir(parents=True, exist_ok=True)
-    run = parent / run_id
-    run.mkdir()
-    owner = None
-    try:
-        owner = RunHandle(run, os.open(run, os.O_RDONLY | os.O_DIRECTORY))
-        fcntl.flock(owner.fileno(), fcntl.LOCK_EX)
+        launch_path = current_launch.get()
         if launch_path is not None:
-            publish_toml(
-                launch_path / "attempt.toml",
-                {
-                    "run_path": str(run.relative_to(runs_root)),
-                    **(
-                        {"investigation_revision": record["investigation_revision"]}
-                        if "investigation_revision" in record
-                        else {}
-                    ),
-                },
-            )
-        publish_toml(run / "run.toml", record)
-        if gpu is not None:
-            gpu.bind_run(owner)
-        for name in ("runner", "spec", "artifacts"):
-            (run / name).mkdir()
-        for name, data in files.items():
-            target = run / "spec" / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
-            target.chmod(0o444)
-    except Exception as exc:
-        error = RunCreationError(run, exc)
-        if (run / "run.toml").exists():
-            try:
-                record_finish(
-                    owner,
-                    status="failed",
-                    exit_code=64,
-                    wall_seconds=0,
-                    gpu_seconds=time.monotonic() - gpu.allocated_at if gpu else 0,
+            record["launch_id"] = launch_path.name
+        # Serialization and input errors must happen before the attempt directory exists.
+        tomli_w.dumps(record).encode("utf-8")
+        parent = runs_root / system_id
+        parent.mkdir(parents=True, exist_ok=True)
+        run = parent / run_id
+        run.mkdir()
+        owner = None
+        try:
+            owner = own(run)
+            if launch_path is not None:
+                publish_toml(
+                    launch_path / "attempt.toml",
+                    {
+                        "run_path": str(run.relative_to(runs_root)),
+                        **(
+                            {"investigation_revision": record["investigation_revision"]}
+                            if "investigation_revision" in record
+                            else {}
+                        ),
+                    },
                 )
-            except Exception as finish_error:
-                error.add_note(f"could not record creation failure: {finish_error}")
-        else:
-            try:
-                run.rmdir()
-            except OSError as cleanup_error:
-                error.add_note(f"could not remove unadmitted attempt directory: {cleanup_error}")
-        if owner is not None:
-            owner.close()
-        raise error from exc
-    return owner
+            publish_toml(run / "run.toml", record)
+            if gpu is not None:
+                gpu.bind_run(owner)
+            for name in ("runner", "spec", "artifacts"):
+                (run / name).mkdir()
+            for name, data in files.items():
+                target = run / "spec" / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+                target.chmod(0o444)
+        except Exception as exc:
+            error = RunCreationError(run, exc)
+            if (run / "run.toml").exists():
+                try:
+                    record_finish(
+                        owner,
+                        status="failed",
+                        exit_code=64,
+                        wall_seconds=0,
+                        gpu_seconds=time.monotonic() - gpu.allocated_at if gpu else 0,
+                    )
+                except Exception as finish_error:
+                    error.add_note(f"could not record creation failure: {finish_error}")
+            else:
+                try:
+                    run.rmdir()
+                except OSError as cleanup_error:
+                    error.add_note(
+                        f"could not remove unadmitted attempt directory: {cleanup_error}"
+                    )
+            if owner is not None:
+                owner.close()
+            raise error from exc
+        return owner
+
+
+def settled(run: Path) -> bool:
+    """Whether an attempt has a recorded end or was reconciled."""
+    return any((run / name).exists() for name in ("FINISHED", "runner/reconciled.toml"))
 
 
 def record_start(
@@ -561,8 +569,8 @@ def record_start(
         raise ValueError("process_group must be positive")
     owner.fileno()
     run = owner.path
-    if (run / "FINISHED").exists():
-        raise ValueError("a finished attempt cannot start")
+    if settled(run):
+        raise ValueError("a finished or reconciled attempt cannot start")
     publish_toml(
         run / "runner" / "started.toml",
         {
@@ -625,6 +633,28 @@ def record_finish(
     )
 
 
+def record_unstarted(
+    owner: RunHandle,
+    reason: str,
+    *,
+    status: Literal["failed", "aborted"] = "failed",
+    gpu: "GpuLease | None" = None,
+) -> dict:
+    """End an attempt whose job did not run, with the reason in its log, unless it has an end."""
+    code = 130 if status == "aborted" else 64
+    if not (owner.path / "FINISHED").exists():
+        with (owner.path / "run.log").open("a") as log:
+            log.write(f"{reason}\n")
+        record_finish(
+            owner,
+            status=status,
+            exit_code=code,
+            wall_seconds=0,
+            gpu_seconds=time.monotonic() - gpu.allocated_at if gpu else 0,
+        )
+    return {"path": str(owner.path), "exit_code": code, "status": status}
+
+
 def record_reconciliation(run: Path, *, last_observed_state: str) -> None:
     descriptor = os.open(run, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -634,19 +664,22 @@ def record_reconciliation(run: Path, *, last_observed_state: str) -> None:
             raise ValueError("attempt is still owned by its runner or inheriting job") from exc
         if not (run / "run.toml").exists():
             raise ValueError("attempt has no published run.toml")
+        start_path = run / "runner" / "started.toml"
+        elsewhere = slurm.elsewhere(run)
+        if elsewhere and slurm.find(run.resolve(), slurm.jobs()):
+            raise ValueError("Slurm still has the attempt's job")
+        # The run can end on another node until Slurm has answered.
         if (run / "FINISHED").exists():
             raise ValueError("a finished attempt does not need reconciliation")
-        start_path = run / "runner" / "started.toml"
         if start_path.exists():
             with start_path.open("rb") as stream:
                 start = tomllib.load(stream)
             try:
-                os.killpg(start["process_group"], 0)
-            except ProcessLookupError:
-                pass
+                # A group of another node means nothing here.
+                alive = not elsewhere and _group_alive(start["process_group"])
             except PermissionError as exc:
                 raise ValueError("cannot confirm recorded process group is gone") from exc
-            else:
+            if alive:
                 raise ValueError("recorded process group is still alive")
             start = {key: start[key] for key in ("started_at", "process_group", "gpu_devices")}
         else:
@@ -662,17 +695,39 @@ def record_reconciliation(run: Path, *, last_observed_state: str) -> None:
                 "usage": {"uncertain": True},
             },
         )
+        (run / "runner/subsystems.pickle").unlink(missing_ok=True)
     finally:
         os.close(descriptor)
 
 
-def _system_inputs(source: Path, constructed, *, reserved: set[str]) -> tuple[dict, dict]:
-    """Collect the files and loader digests of an already validated CPU model."""
+def check_frozen(run: Path, digests: dict[str, str], kind: str = "frozen") -> None:
+    """Refuse a run whose frozen inputs differ from their recorded digests."""
+    for name, digest in digests.items():
+        if _digest((run / "spec" / _relative_file(name)).read_bytes()) != digest:
+            raise ValueError(f"{kind} input digest mismatch: {name}")
+
+
+def _system_inputs(
+    source: Path, constructed, *, reserved: set[str], files: dict[str, bytes] | None = None
+) -> tuple[dict, dict]:
+    """Collect a validated system's files and digests.
+
+    The digests are the model's, else those of ``files`` (the bytes it was loaded from), else
+    those of the files as they are now.
+    """
+
+    def read(path):
+        return path.read_bytes() if files is None else files[path.name]
+
+    def digest(path, recorded, key):
+        # Reuse the loader's digests so freezing checks the bytes actually validated.
+        return recorded[key] if recorded else _digest(read(path))
+
+    provenance = constructed.provenance if constructed is not None else {}
     paths = {"system.toml": source}
-    # Reuse the loader's digests so freezing checks the bytes actually validated.
-    hashes = {"system.toml": constructed.provenance["system_sha256"]}
-    document = tomllib.loads(source.read_text())
-    documents = [(document, constructed.provenance)]
+    hashes = {"system.toml": digest(source, provenance, "system_sha256")}
+    document = tomllib.loads(read(source).decode("utf-8"))
+    documents = [(document, provenance)]
     for subsystem in document["model"].get("subsystems", []):
         if "source" in subsystem:
             name = subsystem["source"]
@@ -681,16 +736,16 @@ def _system_inputs(source: Path, constructed, *, reserved: set[str]) -> tuple[di
             if name in paths:
                 continue
             paths[name] = source.parent / name
-            provenance = constructed.provenance["subsystems"][subsystem["id"]]
-            hashes[name] = provenance["system_sha256"]
-            documents.append((tomllib.loads(paths[name].read_text()), provenance))
-    for document, provenance in documents:
+            child = provenance.get("subsystems", {}).get(subsystem["id"], {})
+            hashes[name] = digest(paths[name], child, "system_sha256")
+            documents.append((tomllib.loads(read(paths[name]).decode("utf-8")), child))
+    for document, recorded in documents:
         if "array_file" in document["model"]:
             name = document["model"]["array_file"]
             if name in {"system.toml", *reserved}:
                 raise ValueError(f"array file conflicts with reserved input: {name}")
             paths[name] = source.parent / name
-            hashes[name] = provenance["asset_sha256"]
+            hashes[name] = digest(paths[name], recorded, "asset_sha256")
     return paths, hashes
 
 
@@ -734,7 +789,11 @@ def _group_alive(group: int) -> bool:
         os.killpg(group, 0)
     except ProcessLookupError:
         return False
-    return True  # Permission errors leave ownership uncertain and propagate.
+    except PermissionError:
+        # macOS also answers this while ended processes wait to be collected. They still count.
+        if sys.platform != "darwin":
+            raise  # Whose group it is stays uncertain.
+    return True
 
 
 @dataclass
@@ -794,7 +853,7 @@ def select_gpu() -> str:
     """Resolve the configured single device without creating a CUDA context."""
     visible = os.environ.get("CUDA_VISIBLE_DEVICES")
     if visible == "":
-        raise ValueError("CUDA simulation requires exactly one visible GPU")
+        raise ValueError("CUDA execution requires exactly one visible GPU")
     command = ["nvidia-smi", "--query-gpu=uuid", "--format=csv,noheader"]
     if visible is not None:
         command.append(f"--id={visible}")
@@ -806,7 +865,7 @@ def select_gpu() -> str:
         ) from exc
     devices = query.stdout.split()
     if len(devices) != 1:
-        raise ValueError("CUDA simulation requires exactly one visible GPU")
+        raise ValueError("CUDA execution requires exactly one visible GPU")
     return devices[0]
 
 
@@ -832,9 +891,7 @@ def acquire_gpu(device: str) -> GpuLease:
             previous_run = Path(previous["run"])
             if previous.get("process_group") and _group_alive(previous["process_group"]):
                 raise ValueError(f"GPU {device} has a live recorded process group")
-            if not any(
-                (previous_run / name).exists() for name in ("FINISHED", "runner/reconciled.toml")
-            ):
+            if not settled(previous_run):
                 raise ValueError(f"GPU {device} requires reconciliation of {previous_run}")
         return GpuLease(device, None, descriptor, record_path, time.monotonic())
     except BaseException:
@@ -851,7 +908,12 @@ def _signal_group(group: int, sig: int) -> None:
 
 def _terminate_group(group: int, alive: Callable[[], bool]) -> None:
     """Stop the group, allowing a fixed grace before forced termination."""
-    _signal_group(group, signal.SIGTERM)
+    try:
+        _signal_group(group, signal.SIGTERM)
+    except PermissionError:
+        # On macOS the group may have just ended, or only its runner may be allowed to end it.
+        if sys.platform != "darwin":
+            raise
     deadline = time.monotonic() + TERMINATION_GRACE_SECONDS
     while alive() and time.monotonic() < deadline:
         time.sleep(0.01)
@@ -859,20 +921,37 @@ def _terminate_group(group: int, alive: Callable[[], bool]) -> None:
         _signal_group(group, signal.SIGKILL)
 
 
-def abort_run(run: Path) -> dict:
-    """Request abort and signal this attempt's group, including orphaned jobs."""
-    record = _read_attempt(run)
-    if record["status"] != "active" or "start" not in record:
-        raise ValueError("only an active, started attempt can be aborted")
-    run = Path(record["path"])
-    group = record["start"]["process_group"]
-    if not _group_alive(group):
-        raise ValueError("recorded job group has already exited")
+def request_abort(run: Path) -> None:
+    """Ask a job's runner to end it; repeated requests do not replace the first event."""
     try:
         publish_toml(run / "runner/abort.toml", {"requested_at": datetime.now(UTC)})
     except FileExistsError:
-        pass  # Repeated requests do not replace the first event.
-    _terminate_group(group, lambda: _group_alive(group))
+        pass
+
+
+def abort_run(run: Path) -> dict:
+    """Request abort and end this attempt's job, including orphaned and queued ones."""
+    run = run.resolve()
+    if elsewhere := slurm.elsewhere(run):
+        # The runner on a compute node sees the request, so it does not wait for Slurm's answer.
+        possible = not settled(run)
+    else:
+        record = _read_attempt(run)
+        possible = record["status"] == "active" and "start" in record
+    if not possible:
+        raise ValueError("only an active, started attempt can be aborted")
+    if not elsewhere and not _group_alive(group := record["start"]["process_group"]):
+        raise ValueError("recorded job group has already exited")
+    request_abort(run)
+    if elsewhere:
+        slurm.cancel(run)
+    else:
+        try:
+            _terminate_group(group, lambda: _group_alive(group))
+        except PermissionError as exc:
+            raise PermissionError(
+                "not permitted to stop the job; if this command runs in a sandbox, run it outside"
+            ) from exc
     return {"path": str(run), "abort_requested": True}
 
 
@@ -912,6 +991,10 @@ def _execute_job(
         child = None
         clock = None
         stopped = None
+
+        def alive():
+            return child.poll() is None or _group_alive(child.pid)
+
         try:
             # The job inherits the environment lock, so it outlives a lost runner too.
             descriptors = (
@@ -938,7 +1021,7 @@ def _execute_job(
                     gpu.bind_process(child.pid)
                 child.stdin.write(b"1")
                 child.stdin.close()
-            while child.poll() is None or _group_alive(child.pid):
+            while alive():
                 if (run / "runner/abort.toml").exists():
                     stopped = "abort"
                 elif timeout_seconds is not None and time.monotonic() - clock >= timeout_seconds:
@@ -950,9 +1033,7 @@ def _execute_job(
                 if stopped:
                     log.write(f"entanglix: {stopped}; terminating job process group\n")
                     log.flush()
-                    _terminate_group(
-                        child.pid, lambda: child.poll() is None or _group_alive(child.pid)
-                    )
+                    _terminate_group(child.pid, alive)
                     break
                 time.sleep(0.01)
             code = child.wait()
@@ -973,7 +1054,7 @@ def _execute_job(
             if child is not None:
                 log.write("entanglix: interrupt; terminating job process group\n")
                 log.flush()
-                _terminate_group(child.pid, lambda: child.poll() is None or _group_alive(child.pid))
+                _terminate_group(child.pid, alive)
                 child.wait()
             code = 130 if stopped else 64
         except Exception as exc:
@@ -982,7 +1063,7 @@ def _execute_job(
             if child is not None:
                 if not child.stdin.closed:
                     child.stdin.close()
-                _signal_group(child.pid, signal.SIGKILL)
+                _terminate_group(child.pid, alive)
                 child.wait()
             code = 64
         if child is not None:
@@ -1090,7 +1171,62 @@ def _cpu_job_context(repository: Path, module: str) -> tuple[list[str], dict, li
     environment.pop("PYTHONPATH", None)
     environment.pop("UV_NO_SYNC", None)
     environment.pop("UV_FROZEN", None)
+    environment.pop("ENTANGLIX_GPU_LOCK_FD", None)
     return command, environment, extras
+
+
+@dataclass
+class JobEnvironment:
+    """The locked environment of one launch, held from its check to the job's end."""
+
+    repository: Path
+    module: str
+    command: list[str]
+    variables: dict[str, str]
+    extras: list[str]
+    lease: int
+
+    def check(self, request: dict, refusal: str, gpu: GpuLease | None = None) -> dict:
+        """What the job's module finds out about a request before a run exists."""
+        request = {"repository": str(self.repository), "extras": self.extras, **request}
+        process = subprocess.run(
+            [*self.command, "check"],
+            input=json.dumps(request),
+            text=True,
+            capture_output=True,
+            env=self.variables,
+            pass_fds=(self.lease, *((gpu.fileno(),) if gpu else ())),
+        )
+        if process.returncode:
+            raise ValueError(process_failure(process, refusal))
+        return json.loads(process.stdout)
+
+    def run(self, owner: RunHandle, **options) -> dict:
+        """Run an admitted job here, or hand it to Slurm where its launch recorded that."""
+        if slurm.elsewhere(owner.path):
+            try:
+                return slurm.submit(owner, self, **options)
+            except KeyboardInterrupt:
+                # Slurm may have accepted the job; wait() cancels it.
+                request_abort(owner.path)
+                return {"path": str(owner.path), "exit_code": 130, "status": "unknown"}
+        return self.execute(owner, **options)
+
+    def execute(self, owner: RunHandle, **options) -> dict:
+        return _execute_job(
+            owner, self.command, self.variables, environment_lock=self.lease, **options
+        )
+
+
+@contextmanager
+def job_environment(repository: Path | None, module: str):
+    from entanglix.installation import environment_lease
+
+    repository = (repository or Path(__file__).resolve().parents[2]).resolve()
+    # The lease covers resolving the extras set, the check and the job's whole life.
+    with environment_lease(repository) as lease:
+        command, variables, extras = _cpu_job_context(repository, module)
+        yield JobEnvironment(repository, module, command, variables, extras, lease.fileno())
 
 
 def run_script(
@@ -1107,95 +1243,44 @@ def run_script(
     _source_entry_ids: tuple[str, ...] = (),
 ) -> dict:
     """Validate and synchronously execute one CPU script."""
-    from entanglix.installation import environment_lease
-
-    repository = (repository or Path(__file__).resolve().parents[2]).resolve()
     if timeout_seconds is not None and (not math.isfinite(timeout_seconds) or timeout_seconds <= 0):
         raise ValueError("timeout_seconds must be finite and positive")
-    # The lease covers resolving the extras set through the job's end.
-    with environment_lease(repository) as lease:
-        return _run_script_leased(
-            system,
-            script,
-            lease,
-            inputs=inputs,
-            runs_root=runs_root,
-            repository=repository,
-            parent_run_ids=parent_run_ids,
-            timeout_seconds=timeout_seconds,
+    with job_environment(repository, "entanglix._script_job") as job:
+        gate = job.check(
+            {
+                "system": str(system.resolve()),
+                "script": str(script.resolve()),
+                "inputs": {name: str(path.resolve()) for name, path in (inputs or {}).items()},
+            },
+            "locked-environment launch validation failed",
+        )
+        with create_run(
+            system_id=gate["system_id"],
+            protocol="script",
             investigation_id=investigation_id,
             base=base,
-            _source_entry_ids=_source_entry_ids,
-        )
-
-
-def _run_script_leased(
-    system: Path,
-    script: Path,
-    lease,
-    *,
-    inputs,
-    runs_root,
-    repository,
-    parent_run_ids,
-    timeout_seconds,
-    investigation_id,
-    base,
-    _source_entry_ids,
-) -> dict:
-    command, environment, extras = _cpu_job_context(repository, "entanglix._script_job")
-    request = {
-        "system": str(system.resolve()),
-        "script": str(script.resolve()),
-        "inputs": {name: str(path.resolve()) for name, path in (inputs or {}).items()},
-        "repository": str(repository),
-        "extras": extras,
-    }
-    check = subprocess.run(
-        [*command, "check"],
-        input=json.dumps(request),
-        text=True,
-        capture_output=True,
-        env=environment,
-        pass_fds=(lease.fileno(),),
-    )
-    if check.returncode:
-        raise ValueError(process_failure(check, "locked-environment launch validation failed"))
-    gate = json.loads(check.stdout)
-    with create_run(
-        system_id=gate["system_id"],
-        protocol="script",
-        investigation_id=investigation_id,
-        base=base,
-        inputs={name: Path(path) for name, path in gate["inputs"].items()},
-        environment=gate["environment"],
-        code=capture_code(repository),
-        engine="authored-script",
-        device="cpu",
-        needs={"gradients": False, "device": "cpu"},
-        runs_root=runs_root.resolve(),
-        parent_run_ids=parent_run_ids,
-        source_entry_ids=_source_entry_ids,
-        launch={
-            "input_names": sorted(inputs or {}),
-            **({"timeout_seconds": timeout_seconds} if timeout_seconds is not None else {}),
-        },
-    ) as owner:
-        run = owner.path
-        if _load_record(run / "run.toml")["spec_sha256"] != gate["spec_sha256"]:
-            (run / "run.log").write_text("entanglix: inputs changed after launch validation\n")
-            record_finish(owner, status="failed", exit_code=64, wall_seconds=0, gpu_seconds=0)
-            return {"path": str(run), "exit_code": 64, "status": "failed"}
-        environment.update(
-            ENTANGLIX_RUN_DIR=str(run), ENTANGLIX_SYSTEM_SPEC=str(run / "spec/system.toml")
-        )
-        return _execute_job(
-            owner,
-            command,
-            environment,
-            timeout_seconds=timeout_seconds,
-            environment_lock=lease.fileno(),
-        )
+            inputs={name: Path(path) for name, path in gate["inputs"].items()},
+            environment=gate["environment"],
+            code=capture_code(job.repository),
+            engine="authored-script",
+            device="cpu",
+            needs={"gradients": False, "device": "cpu"},
+            runs_root=runs_root.resolve(),
+            parent_run_ids=parent_run_ids,
+            source_entry_ids=_source_entry_ids,
+            launch={
+                "input_names": sorted(inputs or {}),
+                **({"timeout_seconds": timeout_seconds} if timeout_seconds is not None else {}),
+            },
+        ) as owner:
+            run = owner.path
+            if _load_record(run / "run.toml")["spec_sha256"] != gate["spec_sha256"]:
+                return record_unstarted(owner, "entanglix: inputs changed after launch validation")
+            job.variables.update(
+                ENTANGLIX_RUN_DIR=str(run), ENTANGLIX_SYSTEM_SPEC=str(run / "spec/system.toml")
+            )
+            result = job.run(owner, timeout_seconds=timeout_seconds)
+    return slurm.wait(result)
 
 
 def rerun(
@@ -1211,7 +1296,7 @@ def rerun(
         return _rerun_script(
             run, runs_root=runs_root, repository=repository, timeout_seconds=timeout_seconds
         )
-    if protocol not in {"simulate", "sweep", "control", "calibrate"}:
+    if protocol not in PROTOCOLS:
         raise ValueError(f"rerun replays script and protocol attempts, not {protocol!r} attempts")
     if timeout_seconds is not None:
         raise ValueError("a protocol rerun keeps the timeout of the spec it replays")
@@ -1235,9 +1320,7 @@ def _rerun_script(
     if manifest["protocol"] != "script" or "launch" not in manifest:
         raise ValueError("attempt has no recorded script launch; replay its frozen inputs manually")
     run = Path(record["path"])
-    for name, digest in manifest["spec_sha256"].items():
-        if _digest((run / "spec" / _relative_file(name)).read_bytes()) != digest:
-            raise ValueError(f"frozen input digest mismatch: {name}")
+    check_frozen(run, manifest["spec_sha256"])
     launch = manifest["launch"]
     if (
         manifest.get("investigation_id")
@@ -1264,8 +1347,7 @@ def _rerun_script(
 def list_capabilities(repository: Path | None = None) -> dict:
     """Inspect the runner environment without creating or synchronizing it."""
     repository = (repository or Path(__file__).resolve().parents[2]).resolve()
-    paths = [str(path) for path in (repository / ".venv-runner/lib").glob("python*/site-packages")]
-    installed = list(distributions(path=paths))
+    installed = list(distributions(path=runner_packages(repository)))
     found = {package.metadata["Name"].lower(): package.version for package in installed}
     # Plugin capabilities are resolved at admission, without importing plugins here.
     plugins = {
@@ -1303,7 +1385,7 @@ def list_capabilities(repository: Path | None = None) -> dict:
             "record_finding",
             "stop_investigation",
         ],
-        "protocols": ["simulate", "sweep", "control", "calibrate"],
+        "protocols": list(PROTOCOLS),
         "runner_devices": ["cpu", "cuda"],
         "engines": {
             engine: {"version": found[package], "devices": devices}
@@ -1313,7 +1395,7 @@ def list_capabilities(repository: Path | None = None) -> dict:
                 (
                     "dynamiqs",
                     "dynamiqs",
-                    ["cpu", "cuda"] if "jax-cuda12-plugin" in found else ["cpu"],
+                    ["cpu", "cuda"] if "jax-cuda13-plugin" in found else ["cpu"],
                 ),
             )
             if package in found
@@ -1360,6 +1442,23 @@ def _installation_summary(repository: Path) -> dict:
     }
 
 
+def _empty_as_none(values):
+    """Sweep metrics for a JSON reply, which has no `nan` for a failed point's empty entry."""
+    if isinstance(values, dict):
+        return {name: _empty_as_none(value) for name, value in values.items()}
+    if isinstance(values, list):
+        return [_empty_as_none(value) for value in values]
+    return None if isinstance(values, float) and math.isnan(values) else values
+
+
+def _tail(path: Path) -> str:
+    if not path.exists():
+        return ""
+    with path.open("rb") as stream:
+        stream.seek(max(0, path.stat().st_size - 8192))
+        return stream.read(8192).decode("utf-8", errors="replace")
+
+
 def _read_attempt(run: Path) -> dict:
     """Read one attempt without modifying its records or reconciling it."""
     run = run.resolve()
@@ -1378,6 +1477,8 @@ def _read_attempt(run: Path) -> dict:
             ("finished", "FINISHED"),
             ("reconciliation", "runner/reconciled.toml"),
             ("abort_request", "runner/abort.toml"),
+            ("slurm", "runner/slurm.toml"),
+            ("gpu_check", "runner/gpu.toml"),
             ("result", "result.toml"),
         ):
             if (run / name).exists():
@@ -1387,8 +1488,16 @@ def _read_attempt(run: Path) -> dict:
                     if label != "result":
                         raise
                     records["result_error"] = str(exc)
+        if records["manifest"]["protocol"] == "sweep" and "metrics" in records.get("result", {}):
+            records["result"]["metrics"] = _empty_as_none(records["result"]["metrics"])
         if "finished" in records:
             status = records["finished"]["status"]
+        elif slurm.elsewhere(run):
+            status = slurm.status(run, records)
+            if active:  # Its launch is still submitting it, or this node sees its runner.
+                status = "active"
+            if status != "active" and (run / "FINISHED").exists():
+                return _read_attempt(run)
         else:
             status = "active" if active else "interrupted"
             if not active and "start" in records:
@@ -1402,17 +1511,12 @@ def _read_attempt(run: Path) -> dict:
                     status = "active"
     finally:
         os.close(descriptor)
-    log_path = run / "run.log"
-    log = ""
-    if log_path.exists():
-        with log_path.open("rb") as stream:
-            stream.seek(max(0, log_path.stat().st_size - 8192))
-            log = stream.read(8192).decode("utf-8", errors="replace")
     record = {
         "path": str(run),
         "status": status,
         **records,
-        "log_tail": log,
+        # Slurm writes why it ended a job to the job's own log.
+        "log_tail": _tail(run / "run.log") + _tail(run / "runner/slurm.log"),
     }
     return record
 
@@ -1436,14 +1540,7 @@ def read_run(run: Path, *, wait_seconds: float = 0) -> dict:
             break
         time.sleep(min(0.25, max(0, expires - time.monotonic())))
     record = _read_attempt(run)
-    if record["manifest"]["protocol"] in {
-        "plan",
-        "reference",
-        "simulate",
-        "sweep",
-        "control",
-        "calibrate",
-    }:
+    if record["manifest"]["protocol"] not in {"script", "verification"}:
         from entanglix.corrector.verification import check_run, verification_history
 
         record["verification"] = verification_history(run)
@@ -1455,6 +1552,7 @@ def read_run(run: Path, *, wait_seconds: float = 0) -> dict:
         from entanglix.protocols.sweep import partial_results
 
         record["sweep_progress"] = partial_results(run)
+        record["failed_count"] = record["sweep_progress"]["failed_count"]
     return record
 
 
@@ -1469,6 +1567,7 @@ def list_runs(runs_root: Path = Path("research_runs")) -> list[dict]:
                     "run_id": run["manifest"]["run_id"],
                     "system_id": run["manifest"]["system_id"],
                     "status": run["status"],
+                    **({"slurm": run["slurm"]} if "slurm" in run else {}),
                 }
             )
         except (OSError, ValueError, KeyError) as exc:

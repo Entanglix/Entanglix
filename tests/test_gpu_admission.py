@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 from test_sweep import sweep_files
 
+from entanglix import runner
 from entanglix.installation import environment_lease
 from entanglix.investigations import (
     create_investigation,
@@ -39,11 +40,11 @@ def launch_context(tmp_path, runner_repository, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setattr(launcher, "select_gpu", lambda: DEVICE)
     monkeypatch.setattr(launcher, "version", lambda _: "installed")
-    monkeypatch.setattr(launcher, "_cpu_job_context", lambda *_: (["gate"], {}, ["cuquantum"]))
+    monkeypatch.setattr(runner, "_cpu_job_context", lambda *_: (["gate"], {}, ["cuquantum"]))
     grid, _ = sweep_files(tmp_path, device="cuda", axes=1)
     inputs = ("system.toml", "simulate.toml")
     terms = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "question": "Test admission on the configured device.",
         "assumptions": [],
         "scope": {
@@ -129,8 +130,8 @@ def launch_context(tmp_path, runner_repository, monkeypatch):
         )
         return {"path": str(owner.path), "status": "failed", "exit_code": 64}
 
-    monkeypatch.setattr(launcher.subprocess, "run", gate)
-    monkeypatch.setattr(launcher, "_execute_job", execute)
+    monkeypatch.setattr(runner.subprocess, "run", gate)
+    monkeypatch.setattr(runner, "_execute_job", execute)
 
     def launch(operation="simulate", linked=False, **kwargs):
         function = sweep if operation == "sweep" else simulate
@@ -202,12 +203,11 @@ def test_lock_spans_gate_admission_and_execution(launch_context, operation):
 
 @pytest.mark.parametrize("failure", ["gate", "admission", "manifest", "binding", "inputs"])
 def test_launch_failures_release_device(launch_context, monkeypatch, failure):
-    launcher = import_module("entanglix.protocols.simulate")
     runner = import_module("entanglix.runner")
     launch, runs, investigation, calls = launch_context
     if failure == "gate":
         monkeypatch.setattr(
-            launcher.subprocess,
+            runner.subprocess,
             "run",
             lambda *_args, **_kwargs: SimpleNamespace(
                 returncode=64, stderr="gate failed", stdout=""
@@ -330,7 +330,7 @@ def test_device_selection_requires_one_canonical_device(monkeypatch, visible, de
     [
         (operation, fault)
         for operation in ("simulate", "sweep")
-        for fault in ("missing", "malformed", "invalid_device")
+        for fault in ("missing", "malformed", "invalid_device", "outdated")
     ]
     + [("sweep", "missing_base")],
 )
@@ -347,6 +347,12 @@ def test_protocol_read_errors_are_launch_refusals(tmp_path, runner_repository, o
         base = tmp_path / "simulate.toml"
         base.write_text(base.read_text().replace('device = "cpu"', 'device = "unknown"'))
         diagnostic = "device"
+    elif fault == "outdated":
+        # Refused before a GPU is chosen, so the diagnostic names the format on any machine.
+        base = tmp_path / "simulate.toml"
+        text = base.read_text().replace('device = "cpu"', 'device = "cuda"')
+        base.write_text(text.replace('format_version = "0.2.0"', "format_version = 1"))
+        diagnostic = "format_version"
     else:
         (tmp_path / "simulate.toml").unlink()
         diagnostic = "No such file"

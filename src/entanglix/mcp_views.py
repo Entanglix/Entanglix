@@ -56,7 +56,11 @@ def run_view(record):
     if "sweep_progress" in record:
         summary["sweep_progress"] = dict(record["sweep_progress"])
         summary["sweep_progress"]["completed_points"] = [
-            {key: value for key, value in point.items() if key in {"index", "values", "error"}}
+            {
+                key: value
+                for key, value in point.items()
+                if key in {"index", "coordinate", "values", "unavailable", "error"}
+            }
             | {
                 "metrics": metrics_view(point.get("metrics", {})),
             }
@@ -172,7 +176,7 @@ def attempt_data(record):
             item.update(protocol=protocol, parents=manifest["parent_run_ids"], checks=[])
             if protocol == "verification":
                 item["checks"] = [_pair(c) for c in result.get("report", {}).get("checks", [])]
-            elif protocol in {"simulate", "sweep", "plan", "control", "calibrate"}:
+            elif protocol in runner.PROTOCOLS:
                 item["checks"] = [
                     [
                         h.get("run_id", h.get("path")),
@@ -189,7 +193,10 @@ def attempt_data(record):
             if protocol == "sweep":
                 from entanglix.protocols.sweep import partial_results
 
-                item["points"] = partial_results(Path(a["path"]))["completed_count"]
+                progress = partial_results(Path(a["path"]))
+                item["points"] = progress["completed_count"]
+                if failed := progress.get("failed_count"):
+                    item["failed_points"] = failed
             else:
                 values = a["varied_values"]
                 values = values[0] if len(values) == 1 else {}

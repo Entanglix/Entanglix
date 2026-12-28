@@ -37,6 +37,12 @@ def _runner_repository(tmp_path, extras):
     return repository
 
 
+@pytest.fixture(autouse=True)
+def no_user_settings(tmp_path_factory, monkeypatch):
+    """Without the developer's Slurm settings, every test's jobs run in this session."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.getbasetemp() / "no-settings"))
+
+
 @pytest.fixture
 def runner_repository(tmp_path, monkeypatch):
     """A runner checkout with no extras, independent of developer configuration."""
@@ -75,6 +81,12 @@ def composite_evolution_reference():
     ket /= np.linalg.norm(ket)
     request = EvolutionInput(ket, np.arange(11, dtype=float))
     return system, request, exact_states(system, request)
+
+
+@pytest.fixture(scope="session")
+def gpu_names():
+    query = ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"]
+    return subprocess.run(query, capture_output=True, text=True, check=True).stdout.splitlines()
 
 
 def gpu_availability() -> tuple[bool, str]:

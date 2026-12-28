@@ -206,6 +206,7 @@ def refinement_reason(loaded, declaration, policy) -> str:
             loaded.document,
             loaded.system_path.parent,
             policy,
+            loaded.system,
         )
     except ValueError as exc:
         return str(exc)
@@ -485,11 +486,8 @@ def _refinement(loaded, number, declaration, training, policy) -> dict:
     }
 
 
-def calibration_checks(loaded, run, source, request, declaration, policy) -> list[dict]:
+def calibration_checks(loaded, run, source, result, request, declaration, policy) -> list[dict]:
     """The requested checks on the named solution, from the frozen inputs and request."""
-    from entanglix.runner import _script_result
-
-    result = _script_result(source)
     number = request.get("solution")
     training = functools.cache(lambda: _training(loaded, source, result, number))
     outcomes = []

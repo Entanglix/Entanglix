@@ -437,7 +437,7 @@ def test_listings_mark_an_invalid_refinement_unavailable(tmp_path):
     assert items["refinement"]["reason"] == listings[1]["checks"][2]["reason"]
 
 
-OSCILLATORS = """format_version = 1
+OSCILLATORS = """format_version = "0.2.0"
 id = "oscillators"
 [units]
 energy = "GHz"

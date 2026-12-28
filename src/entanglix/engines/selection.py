@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, distribution, entry_points
 from importlib.resources import files
 
-from entanglix.evolution import EvolutionInput, normalize_input
 from entanglix.models import ConstructedSystem
 
 # Built-in engines and the distributions that provide them.
@@ -62,11 +61,17 @@ def load_engine(name: str):
     return entry.load()(), _identity(entry.dist)
 
 
+def evolves_open_systems(engine: str) -> bool:
+    """Whether a selected engine evolves positive dissipation rates."""
+    row = selection_table()["engines"].get(engine)
+    return row["open_system"] if row else load_engine(engine)[0].capabilities().open_system
+
+
 def select_engine(
     system: ConstructedSystem,
-    request: EvolutionInput,
     *,
     available_engines: set[str],
+    kets: bool = False,
     needs_gradients: bool = False,
     device: str | None = None,
     batched: bool = False,
@@ -117,20 +122,22 @@ def select_engine(
             "open_system": capabilities.open_system,
             "differentiable": False,
             "batched": False,
+            "kets": getattr(capabilities, "kets", False),
         }
     unmet = []
     if device is not None and name != "dynamiqs" and row["device_kind"] != device:
         unmet.append(f"device {device}")
     if needs_gradients and not row["differentiable"]:
         unmet.append("gradients")
-    if batched and not row["batched"]:
-        unmet.append("batching")
-    if any(rate > 0 for _, rate in system.dissipators.values()) and not row["open_system"]:
+    if batched and not (row["batched"] and device == "cuda"):
+        unmet.append("batching" if device == "cuda" else "batching on a CPU")
+    if kets and not row["kets"]:
+        unmet.append("Schrödinger evolution")
+    if any(rate > 0 for _, rate in system.dissipator_terms.values()) and not row["open_system"]:
         unmet.append("open-system evolution")
     if unmet:
         raise EngineSelectionError(
             f"engine {name} ({source}) does not support {', '.join(unmet)}; "
             "no other engine replaces it"
         )
-    normalize_input(system, request)
     return EngineSelection(name, table["table_id"], source, **identity)

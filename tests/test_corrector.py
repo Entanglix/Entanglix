@@ -26,7 +26,8 @@ def test_policy_changed_after_launch_is_rejected(tmp_path, monkeypatch, name):
 
 
 def test_trusted_check_definitions_reject_unknown_labels():
-    assert relevant_checks("lindblad") == ("integrity", "segments", "diagnostics")
+    for kind in ("lindblad", "schrodinger"):
+        assert relevant_checks(kind) == ("integrity", "segments", "diagnostics")
     assert relevant_checks("spectrum") == ("spectral_refinement",)
     for kind in ("authored-script", "spectral", "unknown"):
         with pytest.raises(ValueError, match="unknown computation"):
@@ -35,26 +36,16 @@ def test_trusted_check_definitions_reject_unknown_labels():
 
 def test_evidence_is_bounded_reports_uncovered_warnings_and_breaks_ties_by_grid_order():
     policy = load_policy()
-    values = np.array([0, 3, 3, -2, -2, 1, 1, 1, 1, 1, 1, 0], dtype=float)
-    warnings = np.ones(values.shape)
-    selected = select_evidence(values.shape, metric=values, warnings=warnings, policy=policy)
+    warnings = np.array([0, 3, 3, 2, 1, 1, 1, 1, 1, 1, 1, 0], dtype=float)
+    selected = select_evidence(warnings.shape, warnings=warnings, policy=policy)
     assert selected.points[:2] == (0, 11)
-    assert selected.points[2:4] == (3, 1)  # First tied minimum and maximum.
+    assert selected.points[2:5] == (1, 2, 3)  # Ranked, the first of a tie in grid order first.
     assert len(selected.points) == policy.thresholds["evidence"]["max_points"]
     assert selected.uncovered
     assert set(selected.points) | set(selected.uncovered) == set(range(12))
-    assert selected == select_evidence(
-        values.shape, metric=values, warnings=warnings, policy=policy
-    )
-    assert "steepest_change" in selected.reasons[2]
-
-
-def test_evidence_uses_grid_edges_instead_of_flattening_across_rows():
-    values = np.array([[0, 1, 2], [10, 11, 12]])
-    selected = select_evidence(values.shape, metric=values)
-    assert selected.points[:4] == (0, 2, 3, 5)
-    assert "steepest_change" in selected.reasons[0]
-    assert "steepest_change" not in selected.reasons[3]
+    assert selected == select_evidence(warnings.shape, warnings=warnings, policy=policy)
+    assert selected.reasons[0] == ("corner",)
+    assert selected.reasons[1] == ("truncation_warning",)
 
 
 def test_corner_bound_is_a_check_prerequisite():

@@ -12,9 +12,8 @@ from entanglix.solvers import select_solver
 
 def execute(problem: Path):
     run = Path(os.environ["ENTANGLIX_RUN_DIR"])
-    launch = _load_record(run / "run.toml")["launch"]
-    if _digest(problem.read_bytes()) != launch["problem_sha256"]:
-        raise ValueError("frozen ProblemSpec digest changed")
+    record = _load_record(run / "run.toml")
+    launch = record["launch"]
     control = _load_record(run / "spec/control.toml")
     solver = control["solver"]
     backend, selection = select_solver(solver["backend"], solver.get("fallback"))
@@ -25,8 +24,6 @@ def execute(problem: Path):
         from entanglix.protocols.control import STARTING_PULSE, channel_pulse
 
         content = (run / "spec" / STARTING_PULSE).read_bytes()
-        if _digest(content) != launch["starting_pulse"]["sha256"]:
-            raise ValueError("frozen starting pulse digest changed")
         channels = [channel["id"] for channel in control["channels"]]
         start = {"initial_pulse": channel_pulse(_neutral_pulse(io.BytesIO(content)), channels)}
         selection["initial_pulse"] = backend.capabilities().get("initial_pulse") is True
@@ -34,7 +31,7 @@ def execute(problem: Path):
         raise ValueError("solver installation changed after launch validation")
     if preflight := getattr(backend, "validate", None):
         runtime = preflight(_load_record(problem), solver.get("options", {}), **start)
-        expected = _load_record(run / "run.toml")["environment"].get("solver_runtime")
+        expected = record["environment"].get("solver_runtime")
         if runtime != expected:
             raise ValueError("solver runtime changed after launch validation")
     solution = backend.solve(problem, solver.get("options", {}), **start)
@@ -55,7 +52,7 @@ def execute(problem: Path):
         {
             "kind": "control",
             "engine": selection["actual"],
-            "device": "cpu",
+            "device": record["device"],
             "solver": selection,
             "problem_sha256": launch["problem_sha256"],
             "objective": solution.objective,

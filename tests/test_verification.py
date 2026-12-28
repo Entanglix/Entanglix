@@ -13,14 +13,17 @@ import pytest
 import tomli_w
 from test_plans import simulation_file
 
+from entanglix import models
 from entanglix.corrector import load_policy
-from entanglix.corrector.checks import output_checks, series_checks
+from entanglix.corrector.checks import output_checks
 from entanglix.corrector.dynamics import check_listing, refined_segments
 from entanglix.corrector.reference import embed_state, prepare_refinement
-from entanglix.corrector.verification import check_run
-from entanglix.models import load_system
+from entanglix.corrector.verification import check_run, integrity
+from entanglix.models import TensorTerm, full_matrix, load_system
+from entanglix.protocols._plan_job import compute, point_values
 from entanglix.protocols.plans import load_plan
 from entanglix.protocols.simulate import simulate
+from entanglix.quantities import metrics_of
 from entanglix.runner import _digest, _load_record, publish_toml, read_run
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,8 +34,8 @@ def files(directory, *, kind="lindblad"):
     for name in ("system.toml", "operators.npz"):
         shutil.copyfile(ROOT / "examples/two-level" / name, directory / name)
     np.savez(directory / "state.npz", initial=np.array([1, 1j]) / np.sqrt(2))
-    plan = {"format_version": 1, "kind": kind, "engine": "qutip-cpu"}
-    if kind == "lindblad":
+    plan = {"format_version": "0.2.0", "kind": kind}
+    if kind != "spectrum":
         plan["evolution"] = {
             "array_file": "state.npz",
             "initial_state": "initial",
@@ -40,7 +43,7 @@ def files(directory, *, kind="lindblad"):
             "observables": {"coherence": "lower"},
         }
     else:
-        plan["levels"] = 2
+        plan.update(engine="scipy", levels=2)
     (directory / "plan.toml").write_text(tomli_w.dumps(plan))
     return plan
 
@@ -74,10 +77,13 @@ def test_initial_state_embedding_preserves_complex_operator_gauge(tmp_path):
     system = load_system(tmp_path / "system.toml")
     phase = np.exp(1j * np.arange(6) * 0.3)
     operators = {
-        name: phase[:, None].conj() * value * phase[None, :]
+        name: phase[:, None].conj() * value.full() * phase[None, :]
         for name, value in system.operators.items()
     }
-    refined = replace(system, operators=operators)
+    refined = replace(
+        system,
+        operator_terms={name: (TensorTerm(1, (value,)),) for name, value in operators.items()},
+    )
     rng = np.random.default_rng(43)
     initial = rng.normal(size=6) + 1j * rng.normal(size=6)
     initial /= np.linalg.norm(initial)
@@ -85,7 +91,7 @@ def test_initial_state_embedding_preserves_complex_operator_gauge(tmp_path):
     for name in operators:
         np.testing.assert_allclose(
             mapped.conj() @ operators[name] @ mapped,
-            initial.conj() @ system.operators[name] @ initial,
+            initial.conj() @ system.operators[name].full() @ initial,
             atol=1e-10,
         )
 
@@ -95,7 +101,7 @@ def test_reference_refines_every_subsystem_and_keeps_tensor_order(tmp_path):
         shutil.copyfile(ROOT / "examples/qubit-resonator" / name, tmp_path / name)
     np.savez(tmp_path / "state.npz", initial=np.eye(30)[7])
     plan = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "kind": "lindblad",
         "refinement": {
             "q": {"retained_levels_step": 1, "cutoff_steps": {"theta1": 2}},
@@ -119,12 +125,68 @@ def test_reference_refines_every_subsystem_and_keeps_tensor_order(tmp_path):
     assert reference.definition.evolution.rtol <= 1e-11
 
 
+@pytest.mark.parametrize("kind", ["lindblad", "schrodinger"])
+@pytest.mark.parametrize(
+    "engine", ["qutip-cpu", pytest.param("cudensitymat", marks=pytest.mark.gpu)]
+)
+def test_no_full_matrix_is_formed_from_the_plan_to_the_integrity_check(
+    tmp_path, monkeypatch, engine, kind
+):
+    """On cuDensityMat; QuTiP forms the operators of the solve, but no observable."""
+    for name in ("system.toml", "qubit.toml"):
+        shutil.copyfile(ROOT / "examples/qubit-resonator" / name, tmp_path / name)
+    source = tmp_path / "system.toml"
+    text = source.read_text()
+    if kind == "schrodinger":
+        text = text.split("[[dissipators]]")[0]
+    source.write_text(f'{text}\n[[drives]]\nid = "resonator_drive"\nfactors = ["r.position"]\n')
+    np.savez(tmp_path / "state.npz", initial=np.eye(30)[6])
+    plan = {
+        "format_version": "0.2.0",
+        "kind": kind,
+        "engine": engine,
+        "device": "cpu" if engine == "qutip-cpu" else "cuda",
+        "evolution": {
+            "array_file": "state.npz",
+            "initial_state": "initial",
+            "times_ns": [0, 1],
+            "drive_amplitudes_ghz": {"charge_drive": [0.001], "resonator_drive": [0.002]},
+            "observables": {
+                "number": "r.number",
+                "excited": {"kind": "population", "subsystem": "q", "level": 1},
+                "coherence": {"kind": "coherence", "subsystem": "q"},
+            },
+        },
+    }
+    (tmp_path / "plan.toml").write_text(tomli_w.dumps(plan))
+
+    def partial(terms, dimensions):
+        assert np.prod(dimensions) < 30, "formed the full matrix of an operator"
+        return full_matrix(terms, dimensions)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(models, "full_matrix", partial)
+        loaded = load_plan(tmp_path / "system.toml", tmp_path / "plan.toml")
+    if engine == "qutip-cpu":
+        arrays, _ = compute(loaded)
+    monkeypatch.setattr(models, "full_matrix", partial)
+    if engine == "cudensitymat":
+        qcu = pytest.importorskip("qutip_cuquantum")
+        monkeypatch.delattr(qcu.CuOperator, "to_array")
+        arrays, _ = compute(loaded)
+    reported = point_values(loaded, arrays)
+    assert reported["observable.coherence"].dtype.kind == "c"
+    assert reported["observable.excited"] == pytest.approx(1, abs=0.1)
+    report = integrity(loaded, arrays, {"metrics": metrics_of(reported)}, load_policy())
+    assert report["outcome"] == "pass", report
+
+
 def framed_refinement(tmp_path, numbers):
     for name in ("system.toml", "qubit.toml"):
         shutil.copyfile(ROOT / "examples/qubit-resonator" / name, tmp_path / name)
     np.savez(tmp_path / "state.npz", initial=np.eye(30)[7])
     plan = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "kind": "lindblad",
         "refinement": {
             "q": {"retained_levels_step": 1, "cutoff_steps": {"theta1": 2}},
@@ -176,7 +238,7 @@ def test_reference_does_not_overwrite_another_leaf_with_a_generated_name(tmp_pat
     for name in ("qubit.toml", "refined-subsystem-0.toml"):
         (tmp_path / name).write_text(leaf)
     system = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "id": "two_qubits",
         "units": {"energy": "GHz", "time": "ns"},
         "model": {
@@ -189,8 +251,9 @@ def test_reference_does_not_overwrite_another_leaf_with_a_generated_name(tmp_pat
     }
     (tmp_path / "system.toml").write_text(tomli_w.dumps(system))
     plan = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "kind": "spectrum",
+        "engine": "scipy",
         "levels": 4,
         "refinement": {
             "q": {"retained_levels_step": 1, "cutoff_steps": {"theta1": 2}},
@@ -276,20 +339,15 @@ def test_inspection_preserves_records_and_history_for_obsolete_plan(
     assert record["result"] == original["result"]
     assert record["verification"] == original["verification"]
     assert record["check_listing"]["checks"] == []
-    if protocol != "reference":
-        assert "purpose" in record["check_listing"]["reason"]
-        with pytest.raises(ValueError, match="purpose"):
-            check_run(source, ("integrity",), repository=runner_repository)
-    else:
-        assert "no trusted built-in" in record["check_listing"]["reason"]
+    reason = "purpose" if protocol == "simulate" else "no trusted built-in"
+    assert reason in record["check_listing"]["reason"]
+    with pytest.raises(ValueError, match="purpose|completed built-in"):
+        check_run(source, ("integrity",), repository=runner_repository)
 
 
 def test_check_gate_preserves_signal_diagnostic(tmp_path, monkeypatch, runner_repository):
-    from entanglix.corrector import verification
-
     monkeypatch.setattr(
-        verification.subprocess,
-        "run",
+        "entanglix.runner.subprocess.run",
         lambda *args, **kwargs: SimpleNamespace(returncode=137, stderr="", stdout=""),
     )
     with pytest.raises(ValueError, match="SIGKILL encoding.*cause unknown") as error:
@@ -357,8 +415,9 @@ def test_spectral_refinement_detects_cutoff_and_reports_only_requested_check(
         (tmp_path / "system.toml").read_text().replace("theta1 = 60", "theta1 = 20")
     )
     plan = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "kind": "spectrum",
+        "engine": "scipy",
         "levels": 4,
         "refinement": {
             "fluxonium_circuit": {"retained_levels_step": 1, "cutoff_steps": {"theta1": 20}}
@@ -371,6 +430,185 @@ def test_spectral_refinement_detects_cutoff_and_reports_only_requested_check(
     report = record["result"]["report"]
     assert [item["name"] for item in report["checks"]] == ["spectral_refinement"]
     assert report["checks"][0]["outcome"] == "fail"
+
+
+def test_spectral_refinement_compares_energies_and_not_quantities(tmp_path):
+    from entanglix.corrector.verification import spectral_refinement
+    from entanglix.protocols._plan_job import compute
+
+    for name in ("system.toml", "qubit.toml"):
+        shutil.copyfile(ROOT / "examples/qubit-resonator" / name, tmp_path / name)
+    plan = {
+        "format_version": "0.2.0",
+        "kind": "spectrum",
+        "engine": "scipy",
+        "levels": 5,
+        "refinement": {
+            "q": {"retained_levels_step": 1, "cutoff_steps": {"theta1": 2}},
+            "r": {"retained_levels_step": 1},
+        },
+        "quantities": {"chi": {"kind": "dispersive_shift", "qubit": "q", "resonator": "r"}},
+    }
+    (tmp_path / "plan.toml").write_text(tomli_w.dumps(plan))
+    loaded = load_plan(tmp_path / "system.toml", tmp_path / "plan.toml")
+    arrays, _ = compute(loaded)
+    energy_only = spectral_refinement(loaded, arrays, load_policy())["residual"]
+    # A stored shift 0.5 GHz away from the refined one leaves the comparison unchanged.
+    arrays["quantity.chi"] = arrays["quantity.chi"] + 0.5
+    assert spectral_refinement(loaded, arrays, load_policy())["residual"] == energy_only < 0.1
+
+
+HIERARCHY_STEP = {
+    "cutoff_steps": {"theta1": 2, "theta2": 2},
+    "hierarchy_levels_steps": [2, 2],
+}
+
+
+def _spectrum_plan(directory, refinement):
+    plan = {
+        "format_version": "0.2.0",
+        "kind": "spectrum",
+        "engine": "scipy",
+        "levels": 4,
+        "refinement": refinement,
+    }
+    (directory / "plan.toml").write_text(tomli_w.dumps(plan))
+    return load_plan(directory / "system.toml", directory / "plan.toml")
+
+
+def test_spectral_refinement_steps_each_hierarchy_group(tmp_path):
+    from entanglix.corrector.dynamics import refined_dimensions, refinement_reason
+    from entanglix.corrector.verification import spectral_refinement
+    from entanglix.protocols._plan_job import compute
+
+    policy = load_policy()
+    shutil.copyfile(ROOT / "examples/two-mode-circuit/system.toml", tmp_path / "system.toml")
+    loaded = _spectrum_plan(tmp_path, {"two_mode_circuit": HIERARCHY_STEP})
+    assert refinement_reason(loaded, policy) == ""
+    target = tmp_path / "refined"
+    target.mkdir()
+    refined = prepare_refinement(loaded, target, policy).system
+    assert refined.provenance["hierarchy_levels"] == [12, 12]
+    assert refined.provenance["cutoffs"] == {"theta1": 12, "theta2": 12}
+    assert refined.dimensions == (12, 12) == tuple(refined_dimensions(loaded))
+    arrays, _ = compute(loaded)
+    item = spectral_refinement(loaded, arrays, policy)
+    [listed] = check_listing(loaded)["checks"]
+    assert item["outcome"] == "pass" and item["engine"] == listed["engine"] == "scipy"
+    for steps, reason in (
+        ([], "one step per group"),
+        ([2], "one step per group"),
+        ([14, 14], "after refinement, truncation.hierarchy_levels[0] = 24 exceeds 23"),
+    ):
+        declaration = {"two_mode_circuit": {**HIERARCHY_STEP, "hierarchy_levels_steps": steps}}
+        assert reason in refinement_reason(_spectrum_plan(tmp_path, declaration), policy)
+    declaration = {"two_mode_circuit": {**HIERARCHY_STEP, "retained_levels_step": 1}}
+    assert "takes hierarchy_levels_steps, not retained_levels_step" in refinement_reason(
+        _spectrum_plan(tmp_path, declaration), policy
+    )
+
+
+def test_refinement_keeps_a_single_coordinate_within_its_cutoff(tmp_path):
+    from entanglix.corrector.dynamics import refinement_reason
+
+    policy = load_policy()
+    text = (ROOT / "examples/lc-circuit/system.toml").read_text()
+    (tmp_path / "system.toml").write_text(text.replace("theta1 = 30", "theta1 = 13"))
+    for added, reason in (
+        (1, ""),
+        (2, "after refinement, truncation: harmonic cutoff theta1 = 16"),
+    ):
+        step = {"retained_levels_step": added, "cutoff_steps": {"theta1": 3}}
+        found = refinement_reason(_spectrum_plan(tmp_path, {"lc_circuit": step}), policy)
+        assert reason in found and bool(reason) == bool(found)
+
+
+def test_refinement_steps_a_hierarchical_circuit_inside_a_composite(tmp_path):
+    from entanglix.corrector.dynamics import refined_dimensions, refinement_reason
+
+    policy = load_policy()
+    shutil.copyfile(ROOT / "examples/two-mode-circuit/system.toml", tmp_path / "circuit.toml")
+    document = {
+        "format_version": "0.2.0",
+        "id": "circuit_and_resonator",
+        "units": {"energy": "GHz", "time": "ns"},
+        "model": {
+            "kind": "composite",
+            "subsystems": [
+                {"id": "c", "source": "circuit.toml"},
+                {
+                    "id": "r",
+                    "kind": "oscillator",
+                    "frequency": {"value": 7.0, "unit": "GHz"},
+                    "retained_levels": 3,
+                },
+            ],
+            "interactions": [
+                {
+                    "coefficient": {"value": 0.05, "unit": "GHz"},
+                    "factors": ["c.node1.charge", "r.position"],
+                }
+            ],
+        },
+    }
+    (tmp_path / "system.toml").write_text(tomli_w.dumps(document))
+    loaded = _spectrum_plan(tmp_path, {"c": HIERARCHY_STEP, "r": {"retained_levels_step": 1}})
+    assert refinement_reason(loaded, policy) == ""
+    target = tmp_path / "refined"
+    target.mkdir()
+    refined = prepare_refinement(loaded, target, policy).system
+    assert refined.provenance["subsystems"]["c"]["hierarchy_levels"] == [12, 12]
+    assert refined.dimensions == (12, 12, 4) == tuple(refined_dimensions(loaded))
+    flat = {"c": HIERARCHY_STEP, "r": {"retained_levels_step": 1, "hierarchy_levels_steps": [1]}}
+    assert "apply only to a hierarchical circuit" in refinement_reason(
+        _spectrum_plan(tmp_path, flat), policy
+    )
+
+
+def test_spectral_refinement_does_not_assign_refined_dressed_labels(tmp_path):
+    from entanglix.corrector.verification import spectral_refinement
+    from entanglix.protocols._plan_job import compute
+
+    # Resonant oscillators: (0,1) and (1,0) mix equally, so the labels are ambiguous.
+    oscillator = {
+        "kind": "oscillator",
+        "frequency": {"value": 0.5, "unit": "GHz"},
+        "retained_levels": 3,
+    }
+    document = {
+        "format_version": "0.2.0",
+        "id": "resonant",
+        "units": {"energy": "GHz", "time": "ns"},
+        "model": {
+            "kind": "composite",
+            "subsystems": [{"id": "r", **oscillator}, {"id": "s", **oscillator}],
+            "interactions": [
+                {
+                    "coefficient": {"value": 1e-4, "unit": "GHz"},
+                    "factors": ["r.position", "s.position"],
+                }
+            ],
+        },
+    }
+    (tmp_path / "system.toml").write_text(tomli_w.dumps(document))
+    plan = {
+        "format_version": "0.2.0",
+        "kind": "spectrum",
+        "engine": "scipy",
+        "levels": 5,
+        "refinement": {"r": {"retained_levels_step": 1}, "s": {"retained_levels_step": 1}},
+        "quantities": {"chi": {"kind": "dispersive_shift", "qubit": "r", "resonator": "s"}},
+    }
+    (tmp_path / "plan.toml").write_text(tomli_w.dumps(plan))
+    loaded = load_plan(tmp_path / "system.toml", tmp_path / "plan.toml")
+    target = tmp_path / "refined"
+    target.mkdir()
+    refined = prepare_refinement(loaded, target, load_policy())
+    assert refined.definition.quantities == {}
+    arrays, details = compute(loaded)
+    [missing] = details["unavailable"]
+    assert missing["quantity"] == "chi" and "no dressed state matches" in missing["reason"]
+    assert spectral_refinement(loaded, arrays, load_policy())["outcome"] == "pass"
 
 
 def test_replacement_refinement_runs_without_repeating_source_and_binds_request(
@@ -402,7 +640,7 @@ def test_replacement_refinement_runs_without_repeating_source_and_binds_request(
         code=CodeSnapshot("test", b"", {}),
         runs_root=tmp_path / "runs",
     ) as owner:
-        _, binding, request = load_verification(owner.path)
+        _, binding, request, _ = load_verification(owner.path)
         frozen = owner.path / "spec" / binding["request_file"]
         frozen.chmod(0o644)
         frozen.write_text(frozen.read_text() + "\n# tampered\n")
@@ -435,11 +673,11 @@ def test_failed_newer_attempt_remains_visible_and_relocation_preserves_binding(
 
 
 def test_policy_mismatch_fails_verifier_without_outcomes(tmp_path, monkeypatch, runner_repository):
-    from entanglix.corrector import verification
+    from entanglix import runner
 
     files(tmp_path)
     source = source_run(tmp_path, runner_repository)
-    execute = verification._execute_job
+    execute = runner._execute_job
 
     def mismatch(owner, *args, **kwargs):
         manifest = read_run(owner.path)["manifest"]
@@ -447,17 +685,11 @@ def test_policy_mismatch_fails_verifier_without_outcomes(tmp_path, monkeypatch, 
         publish_toml(owner.path / "run.toml", manifest, replace=True)
         return execute(owner, *args, **kwargs)
 
-    monkeypatch.setattr(verification, "_execute_job", mismatch)
+    monkeypatch.setattr(runner, "_execute_job", mismatch)
     job = check_run(source, ("integrity",), repository=runner_repository)
     record = read_run(Path(job["path"]))
     assert job["exit_code"] == 64 and "policy changed" in record["log_tail"]
     assert "result" not in record
-
-
-def test_declared_expectation_is_an_additive_check():
-    report = series_checks("lindblad", [0, 2, 1], monotonic_direction="increasing")
-    assert len(report) == 1 and report[0]["outcome"] == "fail"
-    assert report[0]["failure_meaning"] == "declared expectation violated"
 
 
 @pytest.mark.parametrize("step", [0, -1, True, 1.5, "2"])
@@ -475,8 +707,9 @@ def test_below_policy_refinement_is_reported_and_does_not_restrict_plan(tmp_path
     for name in ("system.toml", "qubit.toml"):
         shutil.copyfile(ROOT / "examples/qubit-resonator" / name, tmp_path / name)
     plan = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "kind": "spectrum",
+        "engine": "scipy",
         "levels": 4,
         "refinement": {
             "q": {"retained_levels_step": 1, "cutoff_steps": {"theta1": 1}},

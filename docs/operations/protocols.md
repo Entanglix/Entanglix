@@ -1,283 +1,414 @@
-# Simulation and sweep protocols
+# Simulations and sweeps
 
-`entanglix simulate simulate.toml` runs one declared computation and retains its
-inputs, arrays, observable plot, summaries, and execution outcome. No check runs
-automatically. `--runs-root PATH` chooses the history root; `--parent-run ID` links
-an earlier attempt. Inspect the returned path with `read-run`.
+A simulation file asks for one computation on a [system](system-spec.md): a spectrum, or an evolution in time. A sweep repeats it over a grid. Both run as [jobs](runs.md) that keep their inputs and results.
 
-The [Purcell example](../../examples/readout/purcell.toml) evolves an excited qubit
-with an empty lossy resonator for 1600 ns. It uses the
-[system conventions](system-spec.md) and [run lifecycle](runs.md). With the `readout`
-example copied into the project ([commands and examples](runs.md#commands-and-examples)):
+## A spectrum
 
-```sh
-entanglix simulate readout/purcell.toml
-entanglix check research_runs/<system_id>/<run_id>
-entanglix check research_runs/<system_id>/<run_id> integrity segments diagnostics
-entanglix read-run research_runs/<system_id>/<run_id>
-entanglix rerun research_runs/<system_id>/<run_id>
+This computes the four lowest energies of the `transmon.toml` on the system page:
+
+```toml
+# spectrum.toml
+format_version = "0.2.0"
+system = "transmon.toml"
+kind = "spectrum"
+levels = 4
 ```
 
-## Specification
+Launch it with the `simulate` tool, or in a terminal with `entanglix simulate spectrum.toml`. Add `--dry-run` to see the model's dimensions, the engine and the available checks without starting a job.
 
-Version 1 uses `format_version = 1`, an adjacent `system` filename or a promoted
-device's `system_entry` ID (exactly one), and `kind =
-"lindblad"` or `"spectrum"`. Files must stay beside the protocol; referenced subsystem
-files follow the system specification's rules. Optional `[parameters]` overrides
-named system parameters in their declared units. Frozen `system.toml` contains the
-values actually used.
+The energies are in the run's `artifacts/output.npz`, in GHz and in rising order. The 0–1 transition is a difference of two:
 
-Catalog entries resolve in the configured runs root; see [device reuse](catalog.md#reusing-a-device).
-The run freezes their system and referenced files and records the entry and source-run lineage.
+```python
+import numpy as np
 
-`[needs]` declares `gradients` (default false) and `device` (`"cpu"`, the default, or
-`"cuda"`). Optional top-level `engine` names the engine, built in or from an installed
-plugin; leave it unset to use the user's default for the device or the built-in rule:
-non-gradient CPU requests use QuTiP, CUDA requests use cuDensityMat, and gradient
-requests use dynamiqs on the declared device. A named or default engine that is
-missing or cannot meet the needs refuses the run; no other engine replaces it
-([engine selection](system-spec.md#engine-selection-policy)). This selects capability,
-not performance. There is no harness-imposed dimension cap or pre-launch memory
-estimate. CUDA requests require exactly one visible GPU, selected automatically;
-`CUDA_VISIBLE_DEVICES` can restrict visibility. Its UUID is recorded in the attempt,
-not the portable protocol. Spectra require CPU without gradients and use the QuTiP CPU eigensolver; defaults do
-not apply to them, and any other named engine is refused.
+energies = np.load("research_runs/transmon/<run_id>/artifacts/output.npz")["energies_ghz"]
+f01 = energies[1] - energies[0]
+```
 
-For `"lindblad"`, `[evolution]` supplies:
+## An evolution
 
-- `initial_state = [1, 0]`: one isolated retained-basis level per subsystem, in
-  tensor order. For arbitrary numeric states, use `array_file = "state.npz"` and
-  `initial_state = "psi"` to select an NPZ array. Pickle arrays are never loaded.
-- `times_ns`: explicit output times, or `{start = 0, stop = 100, count = 101}`,
-  including both endpoints. Times must increase.
-- `observables`: system operator names, or retained-level projectors such as
-  `excited = {kind = "population", subsystem = "q", level = 1}`.
-- Scalar or interval-valued `drive_amplitudes_ghz`, `carriers`, and an optional
-  `frame`, using the [shared evolution conventions](system-spec.md#carriers-and-rotating-frames).
-- Optional `rtol`, `atol`, and `max_steps`, with the shared solver defaults.
+This drives the readout resonator of `readout.toml` for 100 ns, in a rotating frame:
 
-For `"spectrum"`, provide a positive `levels` count instead of evolution; only
-those lowest energies are reported.
+```toml
+# drive.toml
+format_version = "0.2.0"
+system = "readout.toml"
+kind = "lindblad"
 
-Optional `[refinement.<subsystem>]` declares `retained_levels_step` and applicable
-`cutoff_steps`. Steps must be positive integers. Checks currently require every
-truncated subsystem to be covered, at least one added retained level and two cutoff
-units. A missing or below-policy declaration does not block computation: the launch
-lists the affected checks as unavailable, with the reason. Explicit finite matrices
-have no truncation refinement. When a rotating frame declares `excitation_numbers` for
-a refined subsystem, they must be the canonical `0, 1, …`; refinement extends them to
-the added levels. Other numbers make the refinement checks unavailable, with the
-reason. A check request can replace the entire declaration with `--refinement FILE`,
-using the same `[refinement.*]` tables. The request is frozen with its linked check
-run, and the source remains unchanged.
+[parameters]
+"q.EJ" = 14.5
 
-`[metrics.<name>]` may declare `kind = "endpoint_real"` for a Hermitian observable,
-with `observable = "excited"`. An observable `{kind = "coherence", subsystem = "q"}`
-is the retained-basis operator `|1⟩⟨0|` on `q` tensored with identity on other
-subsystems; its complex expectation is `ρq,01`. A metric `kind = "endpoint_coherence"`
-requires that observable and reports `2|ρq,01(T)|`. It is a coherence proxy, not a
-fitted dephasing rate. Refinement carries its phase with the source eigenstate gauge
-while retaining identity on all spectator levels. Endpoints are evaluated from stored expectations.
+[evolution]
+initial_state = [0, 0]
+times_ns = { start = 0.0, stop = 100.0, count = 101 }
+drive_amplitudes_ghz = { readout = 0.002 }
 
-A spectral metric `kind = "dispersive_shift"`, with `qubit = "q"` and
-`resonator = "r"`, requires exactly those two subsystems. Within the reported
-`levels`, it assigns dressed states `(0,0), (0,1), (1,0), (1,1)` by largest squared
-bare-product overlap. Assignments must be distinct and overlaps at least `0.9`;
-otherwise computation fails with the indices and overlaps. It reports
-`χ = (E11 − E10 − E01 + E00)/2` in GHz. The archive retains assigned energies,
-indices and overlaps as well as the lowest spectrum. Spectral refinement compares
-both reported excitation energies and these metric values.
-Unknown formulas and undeclared observables are rejected. `result.toml` also
-summarizes observable endpoints and maximum magnitudes. `artifacts/output.npz`
-stores all states and expectations; `artifacts/observables.png` plots real and
-nonzero imaginary parts.
+[evolution.observables]
+photons = "r.number"
+excited = { kind = "population", subsystem = "q", level = 1 }
 
-Optional `timeout_seconds` limits the computation, measured from its start record,
-including job imports. Validation and environment synchronization precede it.
-Requested checks have their own `--timeout SECONDS`. Cancellation and recovery use
-`abort-run` and `reconcile-run` as described in the run reference.
+[evolution.carriers.readout]
+frequency_ghz = 7.0
 
-## GPU configuration and checks
+[evolution.frame]
+frequencies_ghz = { q = 7.0, r = 7.0 }
+rwa = true
 
-The bundled CUDA engines come with an installation's GPU component. It needs an NVIDIA
-driver, and the job environment then takes about 7 GB, mostly NVIDIA libraries:
+[refinement.q]
+retained_levels_step = 2
+cutoff_steps = { theta1 = 4 }
+
+[refinement.r]
+retained_levels_step = 2
+```
+
+## Fields
+
+| Field | Meaning |
+|---|---|
+| `system` or `system_entry` | The system file beside this one, or a [promoted device](catalog.md#reusing-a-device). Exactly one |
+| `kind` | `"spectrum"`, `"lindblad"` for density matrices, or `"schrodinger"` for kets |
+| `[parameters]` | New values for parameters the system declares, in their declared units; `"q.EJ"` for one in the file of `q` |
+| `levels` | For a spectrum: how many of the lowest states to compute |
+| `[evolution]` | For dynamics, [below](#dynamics) |
+| `[quantities.<name>]`, `[labels]` | What to compute from the result, [below](#quantities) |
+| `[needs]` | `device`, `"cpu"` by default or `"cuda"`, and `gradients`, `false` by default |
+| `engine` | A specific [engine](#engines). Usually left out |
+| `[refinement.<subsystem>]` | How a check enlarges the truncation, [below](#refinement) |
+| `segment_tolerance` | The limit of the `segments` check |
+| `timeout_seconds` | A limit on the job's running time |
+
+Files that a simulation names must lie beside it.
+
+## Dynamics
+
+`"schrodinger"` needs a ket to start from and a model in which every loss rate is zero.
+
+| Field of `[evolution]` | Meaning |
+|---|---|
+| `initial_state` | One level per subsystem, such as `[1, 0]`, in tensor order. Or the name of an array, [below](#an-initial-state-from-a-file) |
+| `times_ns` | The output times: a list, or `start`, `stop` and `count` with both ends included. They must increase evenly |
+| `observables` | Names of operators, or the two forms below. Their expectations are kept at every output time |
+| `drive_amplitudes_ghz` | One number per drive, or one per output interval. Entry `i` acts from time `i` until time `i + 1` |
+| `carriers`, `frame` | See below |
+| `rtol`, `atol`, `max_steps` | Solver limits: `1e-10`, `1e-12` and `100000` by default |
+
+`{ kind = "population", subsystem = "q", level = 1 }` is the population of a kept level. `{ kind = "coherence", subsystem = "q" }` is the complex expectation ρ₀₁ of the subsystem.
+
+`max_steps` limits the solver, not the time a job takes. QuTiP and cuDensityMat apply it to each output interval. dynamiqs applies it to the whole evolution, or to each interval if a drive changes between intervals.
+
+### An initial state from a file
+
+```toml
+[evolution]
+initial_state = "psi"
+array_file = "state.npz"
+```
+
+`psi` is an array in that NPZ file, in the kept basis with the subsystems in tensor order. A ket has the shape `(d,)` and norm 1, where `d` is the product of the dimensions. A density matrix has the shape `(d, d)` and trace 1. This prepares the qubit of `readout.toml` in an equal superposition, with an empty resonator:
+
+```python
+# state.py
+import numpy as np
+
+from entanglix.models import load_system
+
+qubit_levels, resonator_levels = load_system("readout.toml").dimensions
+qubit = np.zeros(qubit_levels)
+qubit[:2] = 1 / np.sqrt(2)
+resonator = np.zeros(resonator_levels)
+resonator[0] = 1
+np.savez("state.npz", psi=np.kron(qubit, resonator))
+```
+
+**The signs of the kept levels are arbitrary.** They can differ between machines, and between the points of a sweep. So the same array can mean |0⟩ − |1⟩ instead of |0⟩ + |1⟩, which is another state, and a drive can affect it differently. No check reports this. Before you compare such results, compare the sign of a matrix element between the two levels, such as ⟨0|`q.charge`|1⟩, from [`load_system`](python.md#load-a-model) with the same parameters.
+
+### Carriers
+
+A drive without a carrier is constant within each interval. With one, its coefficient is `A(t) cos(2π f t + φ)`, where `A` is the amplitude above, `f` is `frequency_ghz` and φ is `phase_rad`, zero by default. The phase runs with absolute time, across intervals too.
+
+### Rotating frames
+
+`[evolution.frame]` removes fast oscillations by a rotating-wave approximation, so that the solver can take longer steps. It is an approximation, and `rwa = true` states that you accept it; there is no exact rotating frame.
+
+- `frequencies_ghz` gives each subsystem its frame frequency. Subsystems left out have zero. A model with one subsystem is named by its system ID, a circuit's groups by their names.
+- Each kept level of a circuit or constructor counts as one excitation more than the one below. Explicit matrices need `excitation_numbers`, with one whole number per basis state. For `two-level.toml` that is `excitation_numbers = { two_level = [0, 1] }`, beside `frequencies_ghz = { two_level = 5.0 }`.
+- Terms of the Hamiltonian and of each drive that do not rotate in the frame are kept, and all others are removed. The result records what was removed.
+- Two frequencies count as equal within `1e-10 GHz`. That is a rounding limit, not a resonance width.
+- Every loss operator must change the excitation by a single amount. Others are refused.
+
+The initial state and all results are in the lab basis, whatever the frame.
+
+**Convention.** With the frame `F = Σ f_s N_s`, from the frequencies `f_s` and excitation numbers `N_s`, the solver evolves `ρ_rot = exp(+i 2π F t) ρ_lab exp(−i 2π F t)`, and `F` is subtracted from the Hamiltonian. Half of a carrier is kept on each side: `A exp(−iφ) / 2` on the matrix elements that raise `F` by the carrier frequency, and `A exp(+iφ) / 2` on those that lower it.
+
+No check measures the error of the approximation. To estimate it, run the same evolution without the frame and compare the quantities you report.
+
+## Quantities
+
+A job computes the quantities its file asks for, and no others. A spectrum has these built-in kinds, with all other subsystems in their ground states:
+
+| `kind` | Fields | Value in GHz |
+|---|---|---|
+| `cross_kerr` | `subsystems = ["a", "b"]` | `E11 − E10 − E01 + E00` |
+| `dispersive_shift` | `qubit`, `resonator` | Half of that: χ in χ a†a σz, so exciting the qubit moves the resonator by 2χ |
+| `self_kerr` | `subsystem` | `E2 − 2 E1 + E0` |
+| `lamb_shift` | `subsystem` | The dressed 0–1 transition minus the bare one |
+| `dressed_labels` | | No energy: the label of each computed state, `-1` where it has none |
+
+```toml
+# shift.toml
+format_version = "0.2.0"
+system = "readout.toml"
+kind = "spectrum"
+levels = 6
+
+[parameters]
+"q.EJ" = 15.0
+
+[quantities.chi]
+kind = "dispersive_shift"
+qubit = "q"
+resonator = "r"
+
+[quantities.element]
+kind = "python"
+file = "quantities.py"
+function = "element"
+
+[refinement.q]
+retained_levels_step = 2
+cutoff_steps = { theta1 = 4 }
+
+[refinement.r]
+retained_levels_step = 2
+```
+
+### Labels
+
+These quantities need states that carry a product label, such as (1, 0). Only a model with several subsystems has them, and each labelled state must be among the `levels` lowest.
+
+By default, a dressed state gets the label of the product state with which its squared overlap is above 0.5 (`DE`). The smallest overlap behind each value is stored beside it. The other method climbs each subsystem's ladder from the dressed ground state and labels every state, whatever its overlap:
+
+```toml
+[labels]
+method = "LX"
+order = ["q", "r"]
+```
+
+`order` lists every subsystem once; the last is climbed first. `LX` needs every state, so `levels` must equal the model's dimension.
+
+### Your own quantity
+
+A Python quantity is a function in a file beside the simulation. This one is a matrix element between dressed states:
+
+```python
+# quantities.py
+import numpy as np
+
+
+def element(point):
+    ground, excited = point.dressed_index((0, 0)), point.dressed_index((1, 0))
+    operator = point.operators["q.charge"]
+    return np.vdot(point.vectors[:, excited], operator @ point.vectors[:, ground])
+```
+
+It returns a finite number, or an array of the `shape` that the quantity declares, such as `shape = [2, 2]`. The file is frozen alone, so import installed packages only. `point` is read-only and has:
+
+- always `parameters`, `operators` by name, `dimensions` and `subsystem_ids`;
+- for a spectrum `energies_ghz`, `vectors` in columns, `bare_energies_ghz`, `dressed_index(label)`, which raises if no state matches, and `bare_label(index)`, which is `None` for a state without a label;
+- for dynamics `times_ns`, `states` at every output time, and `expectations`.
+
+If a quantity cannot be computed, the run still completes. The result lists the quantity under `unavailable` with the reason.
+
+## Results
+
+- **`result.toml`** summarizes the observables and holds every real number under `metrics`: final expectations and scalar quantities.
+- **`artifacts/output.npz`** holds the arrays: `energies_ghz` for a spectrum, `states` and `times_ns` for dynamics, and expectations and quantities as `observable.<name>` and `quantity.<name>`. `archived_only` lists the values that are only there.
+- **`artifacts/observables.png`** plots the observables.
+
+`read_run` shows the summary.
+
+## Engines
+
+### Dynamics engines
+
+Leave `engine` out unless you need a specific one. The first of these that applies decides:
+
+1. for a rerun, the engine of the first run;
+2. `engine` in the simulation file;
+3. your default for the device, from `ENTANGLIX_ENGINES`, such as `cpu=my-engine,cuda=cudensitymat`, in the environment of the terminal or the MCP server;
+4. the built-in rule: QuTiP on CPU, cuDensityMat on CUDA, and dynamiqs for gradients.
+
+If the chosen engine is not installed or cannot do what the file asks, the launch is refused. No other engine takes its place. The run records the engine, its version and who chose it.
+
+### Spectrum engines
+
+Spectra have engines of their own, and your defaults do not apply to them. On CPU there is one, `scipy`. On CUDA, `cudensitymat` is the default for a single spectrum and `jax-filter` for a sweep. The fastest one depends on the couplings, so name the one that fits:
+
+1. For each coupling, take the size of its matrix element between the lowest levels, in GHz.
+2. Divide it by the lower transition frequency of the two modes it joins.
+3. Use the largest ratio in the model, and over the whole sweep.
+
+| Largest ratio | Single spectrum | Sweep |
+|---|---|---|
+| Up to about a half | `jax-davidson` | `jax-davidson` |
+| Above, up to about a million states | `jax-filter` | `jax-filter` |
+| Above, larger models | `cudensitymat` | `jax-filter` |
+
+The table is about speed, not about which results are correct.
+
+| Engine | Good at | Limits |
+|---|---|---|
+| `jax-davidson` | Weak couplings: often 5 to 20 times faster than `jax-filter`. Needs the least memory | Slow, or no convergence, with strong couplings or levels within about 1 MHz of each other |
+| `jax-filter` | Any coupling | Needs the most memory: about 23 million states on a GPU with 96 GB, where the others reach 50 million |
+| `cudensitymat` | Single, very large models | Finds at most about a tenth of the states, so it cannot give `LX` labels |
+
+- For up to 128 states, or if `levels` is at least 5% of them, the two JAX engines diagonalize the full matrix, which works up to about 11,580 states. The result's `method` is then `jax-eigh`.
+- `scipy` uses a sparse solver for a sparse Hamiltonian with at least 1,000 states and `levels` below 5% of them, and full diagonalization otherwise.
+- A circuit with one coordinate is solved when it is built, so its spectrum needs no engine.
+- A run, or a point of a sweep, fails if its solver does not converge.
+
+**Nearly equal energies.** The JAX solvers can mix two states, or return one in place of the other, if their energies are extremely close. This was seen up to about `1e-7 GHz` apart. Labels and quantities of those states are then wrong, although the run completes. `jax-filter` may also not converge if `levels` cuts through a large group of such states. `jax-eigh` has neither problem.
+
+There is no limit on the size of a model and no estimate of its memory before a launch. A job that runs out of memory fails and says so.
+
+## GPU setup
+
+The CUDA engines come with the GPU component. It needs a Turing or newer GPU, NVIDIA driver 580 or newer, and about 6 GB of disk:
 
 ```sh
 entanglix components add gpu
-entanglix simulate readout/purcell-cuda.toml
 ```
 
-Adding it runs the GPU environment check on each device it can lock and reports the
-outcome; a device another run owns is reported unchecked, and its first CUDA job
-checks it at launch. Without the component, a request for a bundled CUDA engine is
-refused with this command. CPU dynamiqs comes with the base installation.
-
-A project set up before the component was added keeps its CPU-only device, and a
-plain refresh keeps it too. Move the project in `DIR` to the GPU, then start a fresh session,
-since a running session keeps its server's old device:
+A project that existed before keeps computing on CPU. Move it to the GPU, then start a fresh session:
 
 ```sh
 entanglix setup-project DIR --refresh --device auto
 ```
 
-With several GPUs, name one with `--device UUID` instead.
+With several GPUs, use `--device UUID`. Entanglix checks the device before every CUDA launch. [One job uses a GPU at a time](runs.md#local-gpu-ownership), and requested checks run on CPU.
 
-In a checkout, set one `ENTANGLIX_RUNNER_EXTRAS` list for every invocation sharing
-`.venv-runner`, such as `cuquantum,differentiable-cuda12`. It overrides
-`[tool.entanglix.runner].extras`; an empty value selects no extras, and CPU dynamiqs
-needs `differentiable`. CPU jobs and requested checks use the same pinned extras with
-CUDA hidden. A different extras list is rejected before synchronization; the
-[run reference](runs.md) explains the environment profile. Numeric indices in `CUDA_VISIBLE_DEVICES` are
-resolved in `nvidia-smi` order, which may differ from CUDA's order on a multi-GPU
-machine; use a GPU UUID to select a device unambiguously. CUDA jobs see only the
-allocated UUID, and JAX preallocation is disabled before initialization. The gate
-probes the job environment and confirms the device and driver; for cuDensityMat it
-also records native runtime versions and initializes the library on the device. A
-CUDA plugin engine needs no cuQuantum stack.
-Device ownership is taken before the probe and admission. A busy device refuses
-the launch without creating an attempt or using investigation allowance; the
-[ownership reference](runs.md#local-gpu-ownership) covers reconciliation and dry runs.
-GPU ownership persists through runner loss while an inheriting job survives;
-reconcile a lost attempt before reusing that GPU. No scientific check precedes a
-GPU launch. Requested checks run afterwards on CPU.
+In a source checkout, `ENTANGLIX_RUNNER_EXTRAS` chooses the packages of the job environment, for example `cuquantum,differentiable-cuda`. Use the same list for every command. If you select a GPU with `CUDA_VISIBLE_DEVICES`, give its UUID: Entanglix reads numbers in the order of `nvidia-smi`, which can differ from CUDA's.
 
-## Requested checks and segment tolerances
+## Sweeps
 
-`check RUN` lists relevant checks without computing them. Supply names to run them
-as one linked verification attempt. Each check reports pass, fail, or inapplicable
-with a reason; diagnostics report quantities without pass/fail. There is no run-level
-verdict. Execution code `0` means the requested checks completed, even if a check failed.
-
-- `integrity`: trace, Hermiticity and minimum eigenvalue at every stored time,
-  initial-state agreement in the lab basis, and consistency of stored observables
-  and metrics. The initial-state Frobenius limit is `1e-8`; it cannot detect a fault
-  shared by the declared and stored state.
-- `segments`: local convergence comparisons in the source frame, using the source's
-  built-in CPU engine, or QuTiP for GPU and plugin-engine runs. Tightened tolerances
-  and refined truncation can share systematic error with the source and do not
-  validate the engine. For a plugin-engine run the comparison also includes engine
-  differences, and its scope says so; no check needs the plugin, so a run is read
-  and checked where its plugin is not installed.
-- `diagnostics`: top-level populations, ordered static cutoff shifts and outside
-  weights, and static full/RWA shifts when applicable. Missing refinement omits
-  cutoff quantities with the reason. These are not dynamics error estimates.
-- `spectral_refinement`: changes in reported excitation energies at refined truncation,
-  using an absolute `1e-5 GHz` limit. It applies only to spectra with refinable subsystems.
-
-No built-in check measures whole-window error or the accuracy of a rotating-wave
-approximation. To compare frames or more levels, run another `simulate` with the
-changed declaration and compare the reported quantities. Copy the protocol and model
-files into a separate directory, increase the model's retained levels and applicable
-cutoffs, and retain the same initial-state meaning, frame, drives and output grid. The
-[readout example](../../examples/readout/README.md) demonstrates lab-frame CPU and
-rotating-frame CUDA computations and records limits of its sampled frame comparisons.
-
-`[segment_tolerances]` overrides the absolute local trajectory tolerance for named
-observables. Each `[metrics.<name>]` has its own optional positive
-`segment_tolerance`, in the metric's units. Both default to `1e-6`; endpoint metrics
-never inherit observable tolerances. A local endpoint comparison does not bound the
-final metric's error. Physicality and consistency thresholds are fixed separately.
-
-At most eight segments span two stored output intervals each (one when only one
-exists). Start, middle, end and drive changes are candidates; extra change candidates
-are spread evenly across the remaining slots. Reports give sampled windows, covered
-interval fraction, and uncovered changes as a count with the first and last times.
-A coarse output grid can make a segment long. The listing shows windows, source and
-refined dimensions, CPU engine, and effective tolerances before a check is requested.
-Segments run in one process; `--timeout` and cancellation control execution cost.
-
-`simulate --dry-run simulate.toml` validates and previews model dimensions, output
-count, chosen engine/device with the source of the choice and the engine's distribution
-version and record digest, and the same check listing shown before a real launch
-and by `read_run`. It creates no attempt and runs no scientific solve. Environment
-synchronization and a requested-device probe still run.
-
-## Replay
-
-`rerun RUN` on a simulation uses the frozen protocol and data under a new ID with `RUN`
-as its parent. It rejects changed input digests and records current code and its
-actual environment. It runs on the parent's engine, whatever the current default, and
-is refused if that engine is not installed. The command reports `replay.code_matches` and
-`replay.environment_matches` against the parent; differing provenance does not block
-execution. The earlier record remains unchanged. For an interrupted attempt,
-reconcile its process ownership first. Matching provenance and numerical output
-agreement provide reproduction evidence. A replay runs no checks automatically.
-Plots and elapsed times need not match byte for byte.
-
-## Serial grid sweeps
-
-`entanglix sweep sweep.toml` runs one static or dynamic grid as one attempt.
-Version 1 requires an adjacent `base` simulation spec and at least one axis.
-Optional `evidence_metric` names a metric in the base spec to select extrema
-and steepest-change evidence points when a refinement check is requested.
-Without it, selection uses corners and any requested diagnostics warnings.
-The base supports either computation kind; dynamic sweeps use its declared lab
-or rotating frame, drives, initial state and solver settings.
+A sweep names a simulation file as its `base` and varies one or more of its values:
 
 ```toml
-format_version = 1
-base = "simulate.toml"
-evidence_metric = "excited_population"
+# sweep.toml
+format_version = "0.2.0"
+base = "shift.toml"
 
 [[axes]]
-id = "frequency"
-target = "parameters.frequency"
-values = [0.2, 0.3, 0.4]
+id = "EJ"
+target = "parameters.q.EJ"
+values = [13.0, 14.0, 15.0, 16.0]
 ```
 
-Axis IDs and targets are unique. Values are finite and distinct, and the last
-axis varies fastest. Targets name declared scalar fields: `parameters.NAME`,
-`evolution.drive_amplitudes_ghz.NAME`,
-`evolution.carriers.NAME.frequency_ghz`, or
-`evolution.frame.frequencies_ghz.SUBSYSTEM`. A parameter must already appear in
-the base's `[parameters]` overrides and be declared by its system.
+Launch it with the `sweep` tool or `entanglix sweep sweep.toml`.
 
-Optional `[axes.linked_values]` maps other targets to a list of the same length,
-paired with that axis's values. The [readout sweep](../../examples/readout/dephasing.toml)
-uses this for the carrier and frame frequencies at each `EJ`. It is explicit data,
-with no expressions or automatic frequency updates. A target belongs to one axis.
-Every point's effective model and plan are frozen before admission;
-refinement retains that point's frequencies and initial-state meaning.
+### Axes
 
-An optional `[expectation]` declares `metric`, `axis`, and `direction = "increasing"`
-or `"decreasing"`. Request `declared_expectation` to check every grid line along
-that axis in numeric-value order, regardless of the declared value order.
-The check uses the corrector's numerical tolerance (`1e-6` for dynamic metrics,
-`1e-5 GHz` for spectral metrics). Its failure means "declared expectation violated";
-the expectation may itself be wrong. No expectation is inferred from the model.
+| Target | Varies |
+|---|---|
+| `parameters.NAME`, `parameters.q.EJ` | A parameter the system declares. The base's `[parameters]` must set it |
+| `evolution.drive_amplitudes_ghz.NAME` | A drive amplitude |
+| `evolution.carriers.NAME.frequency_ghz` | A carrier frequency |
+| `evolution.frame.frequencies_ghz.SUBSYSTEM` | A frame frequency |
+
+Several axes form a grid, in which the last axis varies fastest. An axis's values must differ from each other. If other targets should move together with an axis, list their values under `[axes.linked_values]`, one for each value of the axis; for example, a carrier and a frame frequency for each `EJ`.
+
+A wrong name, unit or value at any point refuses the whole sweep before it starts.
+
+### What each point keeps
+
+Every point keeps its quantities and expectations. `store` adds to them:
+
+| Base | `store` | Also keeps |
+|---|---|---|
+| Spectrum | `"quantities"` | Nothing |
+| | `"energies"`, the default | The `levels` lowest energies |
+| | `"eigenvectors"` | Energies and states |
+| Dynamics | `"final"`, the default | The final state |
+| | `"all"` | The state at every output time |
+
+Checks can only use what was stored: `segments` needs `"all"`, and `spectral_refinement` needs energies.
+
+### Several points at once
+
+By default, points run one at a time.
+
+**On CPU, `workers = N`** starts N processes. Each holds its own model in memory, and too many can be slower than few, so begin with a small number.
+
+**On CUDA, `batch = N`** solves N points in one call, and `batch = "auto"` chooses N to fill the GPU. Small models gain the most. Dynamics need `engine = "dynamiqs"` in the base for this. `"auto"` gives about:
+
+| Points per batch | 30 states | 150 states | 1,000 states | 10,000 states |
+|---|---|---|---|---|
+| Density matrices | 1,100 | 44 | 1 | 1 |
+| Kets and spectra | 33,000 | 6,700 | 1,000 | 100 |
+
+- `"auto"` estimates from the base. Give a number if it chooses badly, and for a large ket model whose base has a coupling of zero: the other points then need more memory than the base shows.
+- A batch ends with its slowest point. If some points may not finish, a lower `max_steps` shortens the wait, as long as the good points can finish within it.
+- If a whole batch fails, as when memory runs out, the sweep ends as `failed`. Try a smaller N.
+
+Results agree with one point at a time, within numerical precision.
+
+### Reading a sweep
+
+`result.toml` holds the grid of every real value with its extremes, and links plots. Complex and array values are only in the archive, listed under `archived_only`, with each labelled value's smallest overlap as `overlap.<name>`. While the sweep runs, `read_run` shows its finished points.
+
+- **A failed point** does not stop the sweep. Its cell is empty, and `failed_points` gives its coordinate and error. The run still ends as `completed`, or as `failed` if every point failed, so always read `failed_count`.
+- **An unavailable quantity** is not a failed point. Its cell is empty too, the point's other values stand, and `unavailable` gives the reason.
+
+`timeout_seconds` in the sweep file covers all points together; the base's own limit does not apply.
+
+## Checks
+
+No check runs by itself. `read_run` lists the checks that are relevant for a run, and so does `entanglix check` without names in a terminal. `check` with names runs them, as a job of its own on CPU:
 
 ```sh
-entanglix sweep sweep.toml --dry-run
-entanglix sweep sweep.toml
-entanglix check research_runs/<system_id>/<run_id> integrity segments diagnostics declared_expectation
-entanglix rerun research_runs/<system_id>/<run_id>
+entanglix check research_runs/<system_id>/<run_id> integrity segments
 ```
 
-Points execute serially using the base's selected engine/device; a sweep rerun keeps
-the parent's engine. All states and
-observables, or reported spectral arrays, remain in per-point artifacts. A point
-publishes its array archive first and then its atomic result. `read-run` shows
-completed points while the run is active or interrupted. No aggregate result
-establishes completion until the runner writes `FINISHED`. The sweep result retains
-metric grids, extrema and plot links: line plots for one varying axis, heatmaps for two,
-and point-order plots for larger grids or a single point. No scientific diagnostic runs unless requested.
+Each reports pass, fail, or inapplicable with the reason. There is no verdict on the run as a whole.
 
-On request, integrity and diagnostics cover every retained dynamic point. Segments
-and spectral refinement select at most eight points: corners first, metric extrema,
-the first endpoint of the steepest grid edge, and ranked truncation warnings when
-`diagnostics` is requested in the same check run. Selection and ties are deterministic
-in grid order. Listings describe the checks once using the first point; reports
-record the actual selection. Every warning is reported, and uncovered
-warning points are identified without expanding the bound. If corners alone exceed
-eight, the sweep still runs; the bounded checks are inapplicable. Other checks remain
-available. Reports list each checked and uncovered point, local windows, reasons,
-residuals and tolerances. Passing sampled checks makes no convergence claim at
-unsampled points or about whole-window/RWA accuracy.
+| Check | Applies to | What it compares | Limit |
+|---|---|---|---|
+| `integrity` | Dynamics | Trace, Hermiticity and smallest eigenvalue of each stored density matrix, or the norm of each stored ket. The initial state with the declared one. Stored expectations and metrics with the stored states. In a sweep, each point with the grids | Fixed: `1e-8` for density matrices and the initial state, `1e-6` for the norm of a ket, expectations and metrics |
+| `segments` | Dynamics | Short pieces of an evolution with a fresh, tighter solve in the same frame, with more levels and finer tolerances | Trace distance `1e-4`, or `segment_tolerance` |
+| `spectral_refinement` | Spectra | The reported excitation energies with those at a larger truncation | `1e-5 GHz` |
+| `diagnostics` | Dynamics | Nothing: it reports population in the highest levels, shifts of static energies with the cutoffs, and shifts due to the frame | None |
 
-A sweep-level `timeout_seconds` covers the whole job, including imports and all points;
-the base's single-simulation timeout does not apply separately at each point.
-Cancellation and runner-loss recovery use the existing run lifecycle. `rerun` on a sweep
-checks frozen input digests, recomputes the entire grid with current code/environment,
-and reports provenance matches against its parent. To explore a narrower or finer
-grid, copy and edit the specs and launch with `--parent-run ID`. Partial points are
-retained for inspection; replay does not resume them. Checks remain separate commands.
+What they do not show:
+
+- **`integrity`** covers only what was stored. If the run kept the final state, only that is checked. It cannot find an error that the declared and the stored state share.
+- **`segments`** covers at most eight pieces of two output intervals each, chosen at the start, the middle, the end and where drives change. Small errors of many pieces can add up, so set a lower limit for a long evolution. It runs on the same CPU engine as the run, or on QuTiP for a GPU or plugin engine, so it does not validate an engine. Levels that swap order under refinement read as a large distance.
+- **No check** measures the error over a whole evolution or of a rotating-wave approximation. For that, run a second simulation with the changed frame, levels or cutoffs, and compare the quantities you report.
+
+### Refinement
+
+`segments`, `spectral_refinement` and part of `diagnostics` need to know how to enlarge the model. Declare it for exactly the truncated subsystems, each under its name. A model with one subsystem uses its system ID. Give:
+
+- `retained_levels_step`, at least 1;
+- `cutoff_steps`, at least 2 for each cutoff: `{ theta1 = 4 }` for a circuit, `{ cutoff = 4 }` for a constructor, and nothing for an oscillator;
+- for a circuit with a hierarchy, `hierarchy_levels_steps` with one step per group instead of `retained_levels_step`. In a composite, the table has the name of the subsystem, as for every other one, also if the circuit's file has another ID.
+
+Explicit matrices cannot be refined. Without a complete declaration the job still runs, and the list of checks says what is missing. `--refinement FILE`, or `refinement` in the `check` tool, supplies or replaces the declaration later.
+
+### Checks of a sweep
+
+| Sweep of | Check | Points covered |
+|---|---|---|
+| Dynamics | `integrity`, `diagnostics` | Every computed point |
+| Dynamics | `segments` | At most eight: the corners of the grid, then points with truncation warnings if `diagnostics` is in the same request |
+| Spectra | `spectral_refinement` | The corners of the grid |
+
+If a grid has more than eight corners, `segments` and `spectral_refinement` do not apply. The report lists the points covered and not covered. A passed check says nothing about the others.
+
+## Repeat a run
+
+`rerun` computes the frozen inputs again, as a new run linked to the first, with today's code and on the same engine. A sweep is computed in full; finished points are not reused. The new run needs its own checks.
+
+In a terminal, `rerun` waits and reports whether code and environment match the first run's. The tools and `--detach` return before the job runs, so they do not report it. Compare `env_hash` in the two runs then, and with `detail=True` also `code` and, for GPU runs on a Slurm cluster, `gpu_check.gpu`.
+
+To change something, copy the files, edit them, and launch with the earlier run as parent: `parent_run_ids` in the tools, `--parent-run ID` in a terminal.

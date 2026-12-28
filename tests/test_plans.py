@@ -11,6 +11,7 @@ import pytest
 import tomli_w
 
 from entanglix.corrector import create_verification_run, load_policy, load_verification
+from entanglix.models import load_system
 from entanglix.protocols.plans import load_plan
 from entanglix.protocols.simulate import simulate
 from entanglix.runner import (
@@ -24,6 +25,31 @@ from entanglix.runner import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def spectral_plan(root, example, **fields):
+    """The loaded plan of an example's spectrum on a GPU."""
+    plan = {"format_version": "0.2.0", "kind": "spectrum", "engine": "cudensitymat"}
+    (root / "plan.toml").write_text(tomli_w.dumps({**plan, "device": "cuda", **fields}))
+    return load_plan(ROOT / "examples" / example / "system.toml", root / "plan.toml")
+
+
+def test_a_gpu_spectrum_is_limited_in_its_levels(tmp_path):
+    assert spectral_plan(tmp_path, "readout", levels=2).definition.levels == 2
+    for fields in ({"levels": 3}, {"levels": 30, "labels": {"method": "LX"}}):
+        with pytest.raises(ValueError, match="at most 2 levels of a model of dimension 30"):
+            spectral_plan(tmp_path, "readout", **fields)
+    with pytest.raises(ValueError, match="set levels = 30 on device cpu"):
+        spectral_plan(tmp_path, "readout", levels=2, labels={"method": "LX"})
+    # JAX can give every state.
+    every = {"levels": 30, "labels": {"method": "LX"}}
+    for engine in ("jax-davidson", "jax-filter"):
+        assert spectral_plan(tmp_path, "readout", engine=engine, **every).definition.levels == 30
+    # Construction has every state of a circuit with one coordinate.
+    [dimension] = load_system(ROOT / "examples/fluxonium/system.toml").dimensions
+    spectral_plan(tmp_path, "fluxonium", levels=dimension)
+    with pytest.raises(ValueError, match="spectrum requires engine cudensitymat"):
+        spectral_plan(tmp_path, "readout", levels=2, engine="scipy")
 
 
 def simulation_file(root):
@@ -44,7 +70,7 @@ def plan_files(tmp_path):
         shutil.copyfile(ROOT / "examples/two-level" / name, tmp_path / name)
     np.savez(tmp_path / "state.npz", initial_state=np.array([1, 1j]) / np.sqrt(2))
     definition = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "kind": "lindblad",
         "engine": "qutip-cpu",
         "evolution": {
@@ -165,7 +191,7 @@ def test_verification_admission_binds_source_and_leaves_source_unchanged(
         assert "source-result.toml" not in verification["manifest"]["spec_sha256"]
         assert verification["status"] == "active"
         assert "result" not in verification
-        loaded, retained_binding, _ = load_verification(owner.path)
+        loaded, retained_binding, *_ = load_verification(owner.path)
         assert loaded.digest == retained_binding["plan_sha256"]
         manifest = verification["manifest"]
         manifest["launch"]["policy_version"] = "changed-policy"
@@ -371,7 +397,7 @@ def test_dynamiqs_simulation_runs_in_configured_exact_cpu_environment(
 @pytest.mark.parametrize("levels", [None, 0, True, 3])
 def test_spectrum_requires_valid_reported_levels(plan_files, levels):
     root, _ = plan_files
-    plan = {"format_version": 1, "kind": "spectrum"}
+    plan = {"format_version": "0.2.0", "kind": "spectrum"}
     if levels is not None:
         plan["levels"] = levels
     (root / "plan.toml").write_text(tomli_w.dumps(plan))

@@ -16,9 +16,9 @@ from entanglix.engines import (
     QuTiPIntegrator,
     RotatingFrame,
 )
-from entanglix.engines.frames import matrix, prepare_dynamics
+from entanglix.engines.frames import prepare_dynamics
 from entanglix.evolution import normalize_input
-from entanglix.models import TensorTerm, load_system
+from entanglix.models import TensorTerm, full_matrix, load_system
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -58,10 +58,8 @@ def test_carrier_matches_analytic_commuting_drive(integrator, piecewise, record_
     zero = np.zeros((2, 2), dtype=complex)
     system = replace(
         system,
-        hamiltonian_ghz=zero,
         hamiltonian_terms=(TensorTerm(1, (zero,)),),
-        dissipators={},
-        dissipator_factors={},
+        dissipator_terms={},
     )
     times = np.linspace(0.17, 4.17, 5)
     amplitudes = np.array([0.06, -0.04, 0.02, 0.08]) if piecewise else 0.05
@@ -83,7 +81,7 @@ def test_carrier_matches_analytic_commuting_drive(integrator, piecewise, record_
                 - np.sin(2 * np.pi * carrier.frequency_ghz * start + carrier.phase_rad)
             )
         )
-        evolved = expm(-1j * angle * system.drives["x_drive"]) @ ket
+        evolved = expm(-1j * angle * system.drives["x_drive"].full()) @ ket
         reference.append(np.outer(evolved, evolved.conj()))
     error = max(np.linalg.norm(a - b) for a, b in zip(result.states, reference))
     assert error < 1e-7
@@ -113,14 +111,15 @@ def test_lossy_carrier_matches_independent_ode(integrator, record_property):
             2
             * np.pi
             * (
-                system.hamiltonian_ghz
+                system.hamiltonian_ghz.full()
                 + 0.02
                 * np.cos(2 * np.pi * carrier.frequency_ghz * t + carrier.phase_rad)
-                * system.drives["position_drive"]
+                * system.drives["position_drive"].full()
             )
         )
         value = -1j * (h @ rho - rho @ h)
         for operator, rate in system.dissipators.values():
+            operator = operator.full()
             squared = operator.conj().T @ operator
             value += rate * (
                 operator @ rho @ operator.conj().T - (squared @ rho + rho @ squared) / 2
@@ -154,7 +153,7 @@ def test_lossy_carrier_matches_independent_ode(integrator, record_property):
 @pytest.mark.parametrize("piecewise", [False, True])
 def test_rotating_drive_phase_and_lab_state_mapping(integrator, piecewise):
     system = load_system(ROOT / "examples/two-level/system.toml")
-    system = replace(system, dissipators={}, dissipator_factors={})
+    system = replace(system, dissipator_terms={})
     frequency, phase = 0.2, 0.61
     times = np.linspace(0.23, 5.23, 3)
     ket = np.array([1, 1j]) / np.sqrt(2)
@@ -197,9 +196,10 @@ def test_factorized_composite_rwa_matches_direct_numeric_projection(integrator):
         frame=RotatingFrame({"q": frequency, "r": frequency}, rwa=True),
     )
     mask = numbers[:, None] == numbers[None, :]
-    projected = np.where(mask, system.hamiltonian_ghz, 0) - np.diag(frequency * numbers)
+    projected = np.where(mask, system.hamiltonian_ghz.full(), 0) - np.diag(frequency * numbers)
     prepared = prepare_dynamics(system, normalize_input(system, request))
-    np.testing.assert_allclose(matrix(prepared.hamiltonian), projected, rtol=0, atol=1e-13)
+    formed = full_matrix(prepared.hamiltonian, system.dimensions).full()
+    np.testing.assert_allclose(formed, projected, rtol=0, atol=1e-13)
     assert all(len(term.factors) == 2 for term in prepared.hamiltonian)
     result = integrator.evolve(system, request)
     reference = QuTiPIntegrator().evolve(system, request)
@@ -208,7 +208,7 @@ def test_factorized_composite_rwa_matches_direct_numeric_projection(integrator):
 
 
 @pytest.mark.parametrize("phase", [0.0, 0.47, 1.2])
-def test_removed_drive_norm_counts_only_dropped_sectors(phase):
+def test_removed_drive_shifts_name_only_dropped_sectors(phase):
     system = load_system(ROOT / "examples/two-level/system.toml")
     request = EvolutionInput(
         np.array([1, 0]),
@@ -217,13 +217,11 @@ def test_removed_drive_norm_counts_only_dropped_sectors(phase):
         frame=RotatingFrame({system.id: 0.2}, rwa=True, excitation_numbers={system.id: [0, 1]}),
     )
     prepared = prepare_dynamics(system, normalize_input(system, request))
-    assert prepared.diagnostics["frame"]["removed_drive_frobenius"]["x_drive"] == 0
-    mixed = system.drives["x_drive"] + np.diag([1.0, -1.0])
-    system = replace(system, drives={"x_drive": mixed}, drive_factors={"x_drive": (mixed,)})
+    assert prepared.diagnostics["frame"]["removed_drive_shifts_ghz"]["x_drive"] == []
+    mixed = system.drives["x_drive"].full() + np.diag([1.0, -1.0])
+    system = replace(system, drive_terms={"x_drive": (TensorTerm(1, (mixed,)),)})
     prepared = prepare_dynamics(system, normalize_input(system, request))
-    np.testing.assert_allclose(
-        prepared.diagnostics["frame"]["removed_drive_frobenius"]["x_drive"], np.sqrt(2)
-    )
+    assert prepared.diagnostics["frame"]["removed_drive_shifts_ghz"]["x_drive"] == [0]
 
 
 def test_frame_and_carrier_diagnostics():
@@ -259,8 +257,7 @@ def test_frame_and_carrier_diagnostics():
         QuTiPIntegrator().evolve(system, overflow)
     mixed = replace(
         system,
-        dissipators={"mixed": (system.drives["x_drive"], 0.01)},
-        dissipator_factors={"mixed": system.drive_factors["x_drive"]},
+        dissipator_terms={"mixed": (system.drive_terms["x_drive"], 0.01)},
     )
     with pytest.raises(EvolutionInputError, match="one excitation-frequency shift"):
         QuTiPIntegrator().evolve(
@@ -287,7 +284,7 @@ def test_dynamiqs_carrier_gradient(frame_kind, piecewise, device, record_propert
     request = EvolutionInput(
         np.array([1, 0]),
         np.linspace(0, 3, 3),
-        observables={"population": np.diag([0, 1])},
+        observables={"population": (TensorTerm(1, (np.diag([0, 1]),)),)},
         carriers={"x_drive": Carrier(0.2, 0.3)},
         frame=RotatingFrame({system.id: 0.2}, rwa=True, excitation_numbers={system.id: [0, 1]})
         if frame_kind == "rotating"
@@ -335,3 +332,22 @@ def test_dynamiqs_carrier_gradient(frame_kind, piecewise, device, record_propert
         float(np.max(abs(gradient - np.asarray(finite).reshape(control.shape)))),
     )
     record_property("device", device)
+
+
+def test_rounding_in_a_dissipator_is_not_another_shift(tmp_path):
+    """A transmon's cos_phase keeps parity, so between levels 0 and 1 it holds only rounding."""
+    text = (ROOT / "examples/three-subsystem/system.toml").read_text()
+    (tmp_path / "system.toml").write_text(
+        text.replace("retained_levels = 3", "retained_levels = 2")
+    )
+    system = load_system(tmp_path / "system.toml")
+    ket = np.eye(np.prod(system.dimensions))[0]
+    request = EvolutionInput(ket, np.linspace(0, 1, 2), frame=RotatingFrame({"q1": 5.0}, rwa=True))
+
+    def prepare(name):
+        lossy = replace(system, dissipator_terms={"loss": (system.operator_terms[name], 1.0)})
+        return prepare_dynamics(lossy, normalize_input(lossy, request))
+
+    prepare("q1.cos_phase")
+    with pytest.raises(EvolutionInputError, match="one excitation-frequency shift"):
+        prepare("q1.charge")

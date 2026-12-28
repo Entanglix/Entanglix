@@ -15,7 +15,7 @@ from entanglix.calibration import ANCHOR_FAILED, UNRESOLVED, calibrate_problem
 from entanglix.models import load_system
 from entanglix.protocols.calibrate import load_calibration, prepare
 
-FLUXONIUM = """format_version = 1
+FLUXONIUM = """format_version = "0.2.0"
 id = "fluxonium"
 [units]
 energy = "GHz"
@@ -41,7 +41,7 @@ kind = "oscillator"
 frequency = { value = 30.0, unit = "GHz" }
 retained_levels = 2
 """
-TRANSMONS = """format_version = 1
+TRANSMONS = """format_version = "0.2.0"
 id = "pair"
 [units]
 energy = "GHz"
@@ -68,7 +68,7 @@ ng = 0.0
 cutoff = 10
 retained_levels = 3
 """
-RESONATOR = """format_version = 1
+RESONATOR = """format_version = "0.2.0"
 id = "qr"
 [units]
 energy = "GHz"
@@ -129,7 +129,7 @@ def lines(values, bias=None, visible=VISIBLE, system=FLUXONIUM):
         parameters = {n: v for n, v in values.items() if n not in {"offset", "period"}}
         if flux is not None:
             parameters["phi"] = float(flux)
-        energies = np.linalg.eigvalsh(build(system, parameters).hamiltonian_ghz)
+        energies = np.linalg.eigvalsh(build(system, parameters).hamiltonian_ghz.full())
         rows.append([(energies[f] - energies[i]) / k for i, f, k in visible])
     return np.array(rows)
 
@@ -154,7 +154,7 @@ def write_dataset(directory, name, arrays, level):
     np.savez(buffer, **arrays)
     (directory / f"{name}.npz").write_bytes(buffer.getvalue())
     document = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "id": name,
         "kind": "spectroscopy",
         "array_file": f"{name}.npz",
@@ -226,7 +226,7 @@ def displaced(sign, factor=0.03, values=TRUTH):
 def write_spec(directory, datasets, *, system=FLUXONIUM, **overrides):
     (directory / "system.toml").write_text(system)
     spec = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "system": "system.toml",
         "datasets": datasets,
         "parameters": {"EJ": {"scale": 0.1}, "EL": {"scale": 0.1}},
@@ -462,7 +462,7 @@ def test_conventions_remove_exchanged_parameters(tmp_path):
 def test_a_convention_that_moves_the_predictions_is_not_applied(tmp_path):
     # Bare labels tie each line to one transmon, so exchanging EJa and EJb moves both lines.
     values = {"EJa": 15.0, "EJb": 20.0}
-    hamiltonian = build(TRANSMONS, values).hamiltonian_ghz.real
+    hamiltonian = build(TRANSMONS, values).hamiltonian_ghz.full().real
     centre = [hamiltonian[3, 3] - hamiltonian[0, 0], hamiltonian[1, 1] - hamiltonian[0, 0]]
     dataset = write_points(tmp_path, centre, labels=["qa", "qb"], fields=())
     found, _, _ = fit(
@@ -511,7 +511,7 @@ def test_diagnostics_stay_inside_the_bounds(
     tmp_path, prior, line, start, expected, bounds_hit, rtol
 ):
     system = RESONATOR.replace("lower = 1e-6, upper = 10.0", prior)
-    hamiltonian = build(RESONATOR, {"EJ": 20.0, "fr": 1.0}).hamiltonian_ghz.real
+    hamiltonian = build(RESONATOR, {"EJ": 20.0, "fr": 1.0}).hamiltonian_ghz.full().real
     centre = [line, hamiltonian[2, 2] - hamiltonian[0, 0]]
     dataset = write_points(tmp_path, centre, labels=["0-1", "0-2"], fields=())
     found, _, _ = fit(
@@ -552,6 +552,50 @@ def test_a_linked_dataset_is_frozen_under_its_referenced_name(tmp_path):
     assert prepare(reloaded)[1]["datasets"]["alias.toml"]["peaks"] == 36
 
 
+def test_a_launch_builds_its_model_once(tmp_path, monkeypatch):
+    from entanglix import models
+    from entanglix.protocols import handed_over
+    from entanglix.protocols.calibrate import compile_calibration
+
+    path = write_spec(tmp_path, [sweep_points(tmp_path, np.random.default_rng(20))])
+    built, construct = [], models._construct_named_subsystem
+
+    def counted(item, values):
+        built.append(item.id)
+        return construct(item, values)
+
+    monkeypatch.setattr(models, "_construct_named_subsystem", counted)
+    frozen = tmp_path / "frozen"
+    frozen.mkdir()
+    gate = compile_calibration(path, frozen, [], Path(__file__).resolve().parents[1])
+    monkeypatch.setenv("ENTANGLIX_SUBSYSTEMS", gate["subsystems"])
+    loaded = load_calibration(frozen / "calibrate.toml", loader=handed_over())
+    assert loaded.system.subsystem_ids == ("f", "r") and built == ["f", "r"]
+
+
+@pytest.mark.parametrize("name", ["points.npz", "system.toml", "calibrate.toml"])
+def test_a_job_refuses_a_frozen_input_changed_after_admission(tmp_path, runner_repository, name):
+    from entanglix.protocols.calibrate import calibrate
+    from entanglix.runner import read_run
+
+    path = write_spec(tmp_path, [sweep_points(tmp_path, np.random.default_rng(20))])
+    worker = runner_repository / "src/entanglix/protocols/_simulate_job.py"
+    check = "            check_frozen(run"
+    assert check in worker.read_text()
+    worker.write_text(
+        worker.read_text().replace(
+            check,
+            f"            changed = run / 'spec/{name}'\n"
+            "            changed.chmod(0o644)\n"
+            "            changed.write_bytes(changed.read_bytes() + b'#')\n" + check,
+        )
+    )
+    launched = calibrate(path, runs_root=tmp_path / "runs", repository=runner_repository)
+    record = read_run(Path(launched["path"]))
+    assert record["status"] == "failed" and "result" not in record
+    assert f"frozen input digest mismatch: {name}" in record["log_tail"]
+
+
 def test_a_map_without_a_uniform_grid_is_refused_at_launch(tmp_path):
     frequency = np.array([4.0, 4.001, 4.003, 4.004])
     arrays = {"signal": np.zeros((2, 4)), "frequency": frequency, "bias": np.array([0.1, 0.2])}
@@ -571,7 +615,7 @@ def test_bare_labels_follow_overlap_through_a_crossing(tmp_path):
     system = FLUXONIUM.replace("frequency = { value = 30.0", "frequency = { value = 7.0")
     values = {"EJ": 4.0, "EL": 1.0, "phi": 0.0}
     direct = build(system, values)
-    energies, vectors = np.linalg.eigh(direct.hamiltonian_ghz)
+    energies, vectors = np.linalg.eigh(direct.hamiltonian_ghz.full())
     order = np.argmax(abs(vectors[[0, 2, 4]]) ** 2, axis=1)  # bare (0,0), (1,0), (2,0)
     assert order.tolist() == [0, 1, 3]
     centre = [energies[1] - energies[0], energies[3] - energies[0]]

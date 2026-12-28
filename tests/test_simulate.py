@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import time
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +14,9 @@ import pytest
 import tomli_w
 
 from entanglix.corrector.verification import check_run
+from entanglix.engines.selection import EngineSelectionError
+from entanglix.models import eigensystem, load_system
+from entanglix.protocols import plans
 from entanglix.protocols.plans import load_plan
 from entanglix.protocols.simulate import compile_simulation, simulate
 from entanglix.runner import (
@@ -32,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def protocol_files(root, *, kind="lindblad", device="cpu"):
     root.mkdir(exist_ok=True)
     document = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "id": "oscillator",
         "units": {"energy": "GHz", "time": "ns"},
         "model": {
@@ -58,7 +62,7 @@ def protocol_files(root, *, kind="lindblad", device="cpu"):
     }
     (root / "system.toml").write_text(tomli_w.dumps(document))
     spec = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "system": "system.toml",
         "kind": kind,
         "needs": {"device": device},
@@ -75,7 +79,6 @@ def protocol_files(root, *, kind="lindblad", device="cpu"):
                 "excited": {"kind": "population", "subsystem": "r", "level": 1},
             },
         }
-        spec["metrics"] = {"excited_population": {"kind": "endpoint_real", "observable": "excited"}}
     path = root / "simulate.toml"
     path.write_text(tomli_w.dumps(spec))
     return path, spec
@@ -163,11 +166,10 @@ def test_replay_reports_changed_code_and_environment(tmp_path, runner_repository
     [
         "basis",
         "path",
-        "metric",
+        "quantity",
         "segment_zero",
         "segment_infinite",
-        "segment_name",
-        "metric_tolerance",
+        "earlier_format",
         "gpu_uuid",
         "timeout",
         "parameter",
@@ -179,16 +181,14 @@ def test_invalid_protocol_rejects_before_admission(tmp_path, bad, runner_reposit
         spec["evolution"]["initial_state"] = [3, 0]
     elif bad == "path":
         spec["system"] = "../system.toml"
-    elif bad == "metric":
-        spec["metrics"]["excited_population"]["kind"] = "fidelity"
+    elif bad == "quantity":
+        spec["quantities"] = {"fidelity": {"kind": "fidelity"}}
     elif bad == "segment_zero":
-        spec["segment_tolerances"] = {"excited": 0}
+        spec["segment_tolerance"] = 0
     elif bad == "segment_infinite":
-        spec["segment_tolerances"] = {"excited": float("inf")}
-    elif bad == "segment_name":
-        spec["segment_tolerances"] = {"unknown": 0.001}
-    elif bad == "metric_tolerance":
-        spec["metrics"]["excited_population"]["segment_tolerance"] = -0.001
+        spec["segment_tolerance"] = float("inf")
+    elif bad == "earlier_format":
+        spec["format_version"] = 1
     elif bad == "gpu_uuid":
         spec["needs"]["gpu_uuid"] = "GPU-machine-specific"
     elif bad == "timeout":
@@ -199,26 +199,20 @@ def test_invalid_protocol_rejects_before_admission(tmp_path, bad, runner_reposit
     with pytest.raises(ValueError) as error:
         simulate(path, runs_root=tmp_path / "runs", repository=runner_repository)
     if bad.startswith("segment_"):
-        expected = (
-            "segment_tolerances must name declared observables"
-            if bad == "segment_name"
-            else "segment_tolerances must be finite and positive"
-        )
-        assert expected in str(error.value)
-    elif bad == "metric_tolerance":
         assert "segment_tolerance" in str(error.value)
-        assert "greater than 0" in str(error.value)
+    elif bad == "earlier_format":
+        assert "format_version" in str(error.value)
     assert not (tmp_path / "runs").exists()
 
 
 def test_runner_local_extras_apply_to_every_job(tmp_path, monkeypatch, runner_repository):
-    monkeypatch.setenv("ENTANGLIX_RUNNER_EXTRAS", "differentiable-cuda12,cuquantum,cuquantum")
+    monkeypatch.setenv("ENTANGLIX_RUNNER_EXTRAS", "differentiable-cuda,cuquantum,cuquantum")
     command, environment, extras = _cpu_job_context(runner_repository, "entanglix._script_job")
-    assert set(extras) == {"differentiable-cuda12", "cuquantum"}
+    assert set(extras) == {"differentiable-cuda", "cuquantum"}
     assert command.count("--extra") == 2
     assert environment["UV_PROJECT_ENVIRONMENT"] == str(runner_repository / ".venv-runner")
     assert environment["CUDA_VISIBLE_DEVICES"] == ""
-    monkeypatch.setenv("ENTANGLIX_RUNNER_EXTRAS", "cuquantum,differentiable-cuda12")
+    monkeypatch.setenv("ENTANGLIX_RUNNER_EXTRAS", "cuquantum,differentiable-cuda")
     assert _cpu_job_context(runner_repository, "entanglix._script_job")[2] == extras
 
 
@@ -228,13 +222,11 @@ def test_dynamiqs_simulation_verifies_metrics_and_replays(tmp_path, differentiab
     run = Path(first["path"])
     record = read_run(run)
     assert record["verification"] == []
-    assert record["result"]["metrics"]["excited_population"] == pytest.approx(
-        np.exp(-0.1), abs=1e-9
-    )
+    assert record["result"]["metrics"]["excited"] == pytest.approx(np.exp(-0.1), abs=1e-9)
     replay = rerun(run, repository=differentiable_repository)
     assert read_run(Path(replay["path"]))["verification"] == []
     result = record["result"]
-    result["metrics"]["excited_population"] = 1.0
+    result["metrics"]["excited"] = 1.0
     publish_toml(run / "result.toml", result, replace=True)
     checking = check_run(run, ("integrity",), repository=differentiable_repository)
     assert read_run(Path(checking["path"]))["result"]["report"]["checks"][0]["outcome"] == "fail"
@@ -247,15 +239,14 @@ def test_dynamiqs_simulation_verifies_metrics_and_replays(tmp_path, differentiab
         rerun(run, repository=differentiable_repository)
 
 
-@pytest.mark.parametrize("metric_bound", [None, 5e-4])
-def test_dynamiqs_segment_tolerances_do_not_relax_physicality(
-    tmp_path, differentiable_repository, metric_bound
+@pytest.mark.parametrize("bound", [None, 0.003])
+def test_dynamiqs_segment_tolerance_does_not_relax_physicality(
+    tmp_path, differentiable_repository, bound
 ):
     path, spec = protocol_files(tmp_path)
     spec["evolution"]["frame"] = {"frequencies_ghz": {"r": 0.2}, "rwa": True}
-    spec["segment_tolerances"] = {"excited": 0.003}
-    if metric_bound:
-        spec["metrics"]["excited_population"]["segment_tolerance"] = metric_bound
+    if bound:
+        spec["segment_tolerance"] = bound
     path.write_text(tomli_w.dumps(spec))
     job = simulate(path, runs_root=tmp_path / "runs", repository=differentiable_repository)
     checking = check_run(
@@ -263,9 +254,9 @@ def test_dynamiqs_segment_tolerances_do_not_relax_physicality(
     )
     report = read_run(Path(checking["path"]))["result"]["report"]
     checks = report["checks"][1]["segments"][0]["checks"]
-    assert any(item["name"] == "observable" and item.get("tolerance") == 0.003 for item in checks)
-    endpoint = next(item for item in checks if item["name"] == "metric")
-    assert endpoint["tolerance"] == pytest.approx(metric_bound or 1e-6)
+    limits = {item["name"]: item["tolerance"] for item in checks}
+    assert limits["trace_distance"] == pytest.approx(bound or 1e-4)
+    assert limits["trace"] == 1e-8
     assert report["checks"][0]["checks"][0]["tolerance"] == 1e-8
 
 
@@ -288,18 +279,44 @@ def test_complex_array_state_and_parameter_override_compile(tmp_path):
     assert plan.system.hamiltonian_ghz[2, 2] == pytest.approx(0.3)
 
 
-def test_spectrum_ignores_defaults_and_refuses_other_engines(tmp_path, monkeypatch):
+def test_a_spectrum_ignores_default_engines_and_takes_its_devices(tmp_path, monkeypatch):
     monkeypatch.setenv("ENTANGLIX_ENGINES", "cpu=absent-engine")
     path, spec = protocol_files(tmp_path / "spectrum", kind="spectrum")
     for name in ("default", "named", "lindblad"):
         (tmp_path / name).mkdir()
-    assert compile_simulation(path, tmp_path / "default", [], ROOT)["engine"] == "qutip-cpu"
-    path.write_text(tomli_w.dumps({**spec, "engine": "absent-engine"}))
-    with pytest.raises(ValueError, match="engine absent-engine is refused"):
+    assert compile_simulation(path, tmp_path / "default", [], ROOT)["engine"] == "scipy"
+    path.write_text(tomli_w.dumps({**spec, "engine": "qutip-cpu"}))
+    with pytest.raises(ValueError, match="spectrum requires engine scipy on device cpu"):
         compile_simulation(path, tmp_path / "named", [], ROOT)
     lindblad, _ = protocol_files(tmp_path / "evolution")
     with pytest.raises(ValueError, match="'absent-engine' is not installed"):
         compile_simulation(lindblad, tmp_path / "lindblad", [], ROOT)
+
+
+def test_a_gpu_spectrum_needs_its_engine(tmp_path, monkeypatch):
+    path, spec = protocol_files(tmp_path, kind="spectrum", device="cuda")
+    document = _load_record(tmp_path / "system.toml")
+    document["model"]["subsystems"][0]["retained_levels"] = 12
+    (tmp_path / "system.toml").write_text(tomli_w.dumps(document))
+    for name in ("cuda", "jax", "scipy", "gradients"):
+        (tmp_path / name).mkdir()
+
+    def missing(package):
+        raise PackageNotFoundError(package)
+
+    monkeypatch.setattr("entanglix.protocols.simulate.version", missing)
+    with pytest.raises(EngineSelectionError, match="needs cuDensityMat; install the cuquantum"):
+        compile_simulation(path, tmp_path / "cuda", [], ROOT)
+    path.write_text(tomli_w.dumps({**spec, "engine": "jax-davidson"}))
+    with pytest.raises(EngineSelectionError, match="needs JAX's CUDA plugin; install the diff"):
+        compile_simulation(path, tmp_path / "jax", [], ROOT)
+    # An engine that no GPU has is not a missing package.
+    path.write_text(tomli_w.dumps({**spec, "engine": "scipy"}))
+    with pytest.raises(ValueError, match="spectrum requires engine .* on device cuda, not scipy"):
+        compile_simulation(path, tmp_path / "scipy", [], ROOT)
+    path.write_text(tomli_w.dumps({**spec, "needs": {"gradients": True}}))
+    with pytest.raises(ValueError, match="a spectrum has no gradients"):
+        compile_simulation(path, tmp_path / "gradients", [], ROOT)
 
 
 def test_gpu_autoselection_reports_missing_cupy_extra(tmp_path, monkeypatch):
@@ -323,7 +340,7 @@ def gpu_repository(tmp_path, monkeypatch):
 
     monkeypatch.delenv("ENTANGLIX_RUNNER_EXTRAS", raising=False)
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    return _runner_repository(tmp_path, ["cuquantum", "differentiable-cuda12"])
+    return _runner_repository(tmp_path, ["cuquantum", "differentiable-cuda"])
 
 
 @pytest.mark.gpu
@@ -346,6 +363,55 @@ def test_gpu_simulation_verifies_after_execution_and_replays(tmp_path, gpu_repos
     assert record["manifest"]["environment"]["gpu"]["cuda"] != "unobserved"
     replay = rerun(run, repository=gpu_repository)
     assert read_run(Path(replay["path"]))["verification"] == []
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    ("chosen", "engine", "method"),
+    [
+        ({}, "cudensitymat", "cudensitymat-krylov"),
+        ({"engine": "jax-davidson"}, "jax-davidson", "jax-eigh"),
+    ],
+)
+def test_gpu_spectrum_is_checked_on_cpu_and_replayed(
+    tmp_path, gpu_repository, chosen, engine, method
+):
+    document = _load_record(ROOT / "examples/readout/system.toml")
+    (tmp_path / "system.toml").write_text(tomli_w.dumps(document))
+    spec = {
+        "format_version": "0.2.0",
+        "system": "system.toml",
+        "kind": "spectrum",
+        **chosen,
+        "needs": {"device": "cuda"},
+        "levels": 2,
+        "quantities": {"labels": {"kind": "dressed_labels"}},
+        "refinement": {
+            "q": {"retained_levels_step": 1, "cutoff_steps": {"cutoff": 2}},
+            "r": {"retained_levels_step": 2},
+        },
+    }
+    path = tmp_path / "simulate.toml"
+    path.write_text(tomli_w.dumps(spec))
+    job = simulate(path, runs_root=tmp_path / "runs", repository=gpu_repository)
+    run = Path(job["path"])
+    record = read_run(run)
+    assert job["exit_code"] == 0, record["log_tail"]
+    result = record["result"]
+    assert (result["engine"], result["method"]) == (engine, method)
+    assert record["finished"]["usage"]["gpu_seconds"] > 0
+    system = load_system(tmp_path / "system.toml")
+    with np.load(run / "artifacts/output.npz") as arrays:
+        np.testing.assert_allclose(
+            arrays["energies_ghz"], eigensystem(system, 2)[0], rtol=0, atol=1e-9
+        )
+        assert arrays["quantity.labels"].tolist() == [[0, 0], [1, 0]]
+    checking = check_run(run, ("spectral_refinement",), repository=gpu_repository)
+    [item] = read_run(Path(checking["path"]))["result"]["report"]["checks"]
+    [listed] = record["check_listing"]["checks"]
+    assert item["outcome"] == "pass" and item["engine"] == listed["engine"] == "scipy"
+    replay = read_run(Path(rerun(run, repository=gpu_repository)["path"]))
+    assert replay["result"]["method"] == method
 
 
 def wait_for(predicate, timeout=45):
@@ -460,3 +526,28 @@ def test_launch_dry_run_and_inspection_list_unavailable_checks(
     reports = read_run(Path(checked["path"]))["result"]["report"]["checks"]
     assert reports[0]["outcome"] == "inapplicable" and reports[0]["reason"]
     assert "outcome" not in reports[1] and reports[1]["values"]["refined_cutoff_omitted"]
+
+
+def test_the_gate_checks_the_evolution_once(tmp_path, monkeypatch):
+    checked = []
+    normalize = plans.normalize_input
+    monkeypatch.setattr(
+        plans, "normalize_input", lambda *given: checked.append(given) or normalize(*given)
+    )
+    protocol, _ = protocol_files(tmp_path)
+    target = tmp_path / "compiled"
+    target.mkdir()
+    gate = compile_simulation(protocol, target, [], ROOT)
+    assert len(checked) == 1
+    # The plan's identity still includes the engine chosen after the check.
+    assert gate["plan_sha256"] == load_plan(target / "system.toml", target / "plan.toml").digest
+
+
+def test_a_system_file_may_be_a_link_beside_the_spec(tmp_path):
+    protocol, _ = protocol_files(tmp_path)
+    (tmp_path / "system.toml").rename(tmp_path / "device.toml")
+    (tmp_path / "system.toml").symlink_to("device.toml")
+    target = tmp_path / "compiled"
+    target.mkdir()
+    compile_simulation(protocol, target, [], ROOT)
+    assert (target / "system.toml").read_bytes() == (tmp_path / "device.toml").read_bytes()

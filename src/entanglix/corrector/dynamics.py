@@ -8,13 +8,26 @@ from pathlib import Path
 
 import numpy as np
 
-from entanglix.corrector import CHECK_DEFINITIONS, load_policy, relevant_checks, validate_refinement
-from entanglix.corrector.checks import check, inapplicable, output_checks, top_level_populations
-from entanglix.corrector.metrics import metric_tolerance, metric_values
-from entanglix.corrector.reference import embedding_matrix, prepare_refinement
-from entanglix.engines.frames import matrix, prepare_dynamics
+from entanglix.corrector import (
+    CHECK_DEFINITIONS,
+    added_levels,
+    load_policy,
+    relevant_checks,
+    validate_refinement,
+)
+from entanglix.corrector.checks import (
+    STORED_STATES,
+    check,
+    inapplicable,
+    output_checks,
+    top_level_populations,
+    trace_distance,
+)
+from entanglix.corrector.reference import embedding_matrix, prepare_refinement, refinement_engine
+from entanglix.engines.frames import prepare_dynamics
 from entanglix.engines.selection import BUILT_IN
 from entanglix.evolution import EvolutionInputError, normalize_input
+from entanglix.models import eigensystem, full_matrix
 
 WHOLE_WINDOW_LIMIT = "No built-in check measures whole-window error or the accuracy of a rotating-wave approximation."
 
@@ -26,12 +39,14 @@ def refinement_reason(loaded, policy):
             tomllib.loads(loaded.inputs["system.toml"].read_text()),
             loaded.inputs["system.toml"].parent,
             policy,
+            loaded.system,
         )
     except ValueError as exc:
         return str(exc)
     frame = loaded.definition.evolution.frame if loaded.definition.evolution else None
+    added = added_levels(loaded.system, loaded.definition.refinement)
     for name, numbers in (frame.excitation_numbers if frame else {}).items():
-        if name in loaded.definition.refinement and numbers != list(range(len(numbers))):
+        if name in added and numbers != list(range(len(numbers))):
             return (
                 "refinement extends only the canonical frame excitation numbers 0, 1, ...; "
                 f"{name} declares {numbers}"
@@ -40,13 +55,9 @@ def refinement_reason(loaded, policy):
 
 
 def refined_dimensions(loaded):
+    added = added_levels(loaded.system, loaded.definition.refinement)
     return [
-        count
-        + (
-            loaded.definition.refinement[name].retained_levels_step
-            if name in loaded.definition.refinement
-            else 0
-        )
+        count + added.get(name, 0)
         for name, count in zip(loaded.system.subsystem_ids, loaded.system.dimensions)
     ]
 
@@ -96,16 +107,15 @@ def segment_coverage(request, windows, changes):
     }
 
 
+def segment_tolerance(definition, policy):
+    return definition.segment_tolerance or policy.thresholds["segments"]["trace_distance_atol"]
+
+
 def check_listing(loaded, *, policy=None, timeout_seconds=None, selection=None):
     policy = policy or load_policy()
     definition = loaded.definition
     reason = refinement_reason(loaded, policy)
     dimensions = refined_dimensions(loaded)
-    engine = (
-        definition.engine
-        if definition.device == "cpu" and definition.engine in BUILT_IN
-        else "qutip-cpu"
-    )
     entries = []
     for name in relevant_checks(definition.kind):
         item = {"name": name, "error_mode": CHECK_DEFINITIONS[name], "available": True}
@@ -113,12 +123,10 @@ def check_listing(loaded, *, policy=None, timeout_seconds=None, selection=None):
             problem = reason or (
                 "no refinable subsystem"
                 if name == "spectral_refinement" and not definition.refinement
-                else "no reported observables for a local comparison"
-                if name == "segments" and not loaded.request.observables
                 else ""
             )
             item.update(
-                engine=engine,
+                engine=refinement_engine(definition),
                 source_dimensions=list(loaded.system.dimensions),
                 refined_dimensions=dimensions,
                 refined_dimension=math.prod(dimensions),
@@ -135,18 +143,7 @@ def check_listing(loaded, *, policy=None, timeout_seconds=None, selection=None):
                     for a, b in windows
                 ]
                 item["coverage"] = segment_coverage(loaded.request, windows, changes)
-                item["tolerances"] = {
-                    "observables": {
-                        name: definition.segment_tolerances.get(
-                            name, policy.thresholds["refinement"]["observable_atol"]
-                        )
-                        for name in loaded.request.observables
-                    },
-                    "metrics": {
-                        name: metric_tolerance(metric, policy)
-                        for name, metric in definition.metrics.items()
-                    },
-                }
+                item["tolerance"] = segment_tolerance(definition, policy)
         if name == "diagnostics" and reason:
             item["refined_cutoff_note"] = reason
         entries.append(item)
@@ -172,13 +169,10 @@ def check_listing(loaded, *, policy=None, timeout_seconds=None, selection=None):
 def refined_segments(loaded, arrays, policy):
     request = loaded.request
     reason = refinement_reason(loaded, policy)
-    if reason or not request.observables:
-        return inapplicable(
-            "segments",
-            reason or "no reported observables for a local comparison",
-            scope="local windows",
-        )
+    if reason:
+        return inapplicable("segments", reason, scope="local windows")
     windows, changes = segment_windows(request, policy)
+    tolerance = segment_tolerance(loaded.definition, policy)
     entries = []
     with tempfile.TemporaryDirectory(prefix="entanglix-segments-") as directory:
         refined = prepare_refinement(loaded, Path(directory), policy)
@@ -191,97 +185,78 @@ def refined_segments(loaded, arrays, policy):
             from entanglix.engines import QuTiPIntegrator
 
             integrator = QuTiPIntegrator()
+
+        def embedded(state):
+            return mapping @ state if request.kets else mapping @ state @ mapping.conj().T
+
         for first, last in windows:
+            stored = arrays["states"][first : last + 1]
+            start = stored[0]
+            checks = []
+            if request.kets:
+                # An unnormalized ket is reported, then compared as the state it represents.
+                norms = np.linalg.norm(stored, axis=1)
+                checks.append(
+                    check(
+                        "stored_norm",
+                        float(np.max(abs(norms - 1))),
+                        policy.thresholds["output"]["norm_atol"],
+                        scope="stored states of this window",
+                    )
+                )
+                start = start / norms[0]
             segment = replace(
                 refined.request,
-                initial_state=mapping @ arrays["states"][first] @ mapping.conj().T,
+                initial_state=embedded(start),
                 times_ns=request.times_ns[first : last + 1],
                 drive_amplitudes_ghz={
                     name: value[first:last] if np.ndim(value) else value
                     for name, value in request.drive_amplitudes_ghz.items()
                 },
             )
-            details = {
-                "start_ns": float(segment.times_ns[0]),
-                "end_ns": float(segment.times_ns[-1]),
-                "engine": refined.definition.engine,
-                "dimensions": list(refined.system.dimensions),
-                "rtol": segment.rtol,
-                "atol": segment.atol,
-                "max_steps": segment.max_steps,
-            }
             try:
                 normalize_input(refined.system, segment)
             except EvolutionInputError as exc:
-                entries.append(
-                    {
-                        **details,
-                        "checks": [
-                            check(
-                                "restart_state",
-                                1,
-                                0,
-                                scope="stored state used to restart this window",
-                                diagnostic=str(exc),
-                            )
-                        ],
-                    }
-                )
-                continue
-            trace = integrator.evolve(refined.system, segment)
-            comparisons, _ = output_checks(
-                np.asarray(trace.states), refined.system.dimensions, policy=policy
-            )
-            for name in request.observables:
-                comparisons.append(
+                checks.append(
                     check(
-                        "observable",
-                        float(
-                            np.max(
-                                abs(
-                                    arrays[f"observable.{name}"][first : last + 1]
-                                    - trace.expectations[name]
-                                )
-                            )
-                        ),
-                        loaded.definition.segment_tolerances.get(
-                            name, policy.thresholds["refinement"]["observable_atol"]
-                        ),
-                        scope="local trajectory",
-                        observable=name,
+                        "restart_state",
+                        1,
+                        0,
+                        scope="stored state used to restart this window",
+                        diagnostic=str(exc),
                     )
                 )
-            for name, definition in loaded.definition.metrics.items():
-                comparisons.append(
-                    check(
-                        "metric",
-                        abs(
-                            metric_values(
-                                {name: definition},
-                                {
-                                    f"observable.{definition.observable}": arrays[
-                                        f"observable.{definition.observable}"
-                                    ][first : last + 1]
-                                },
-                            )[name]
-                            - metric_values(
-                                {name: definition},
-                                {
-                                    f"observable.{definition.observable}": trace.expectations[
-                                        definition.observable
-                                    ]
-                                },
-                            )[name]
-                        ),
-                        metric_tolerance(definition, policy),
-                        scope="local endpoint",
-                        metric=name,
-                    )
+            else:
+                states = integrator.evolve(refined.system, segment).states
+                physical, _ = output_checks(
+                    np.asarray(states),
+                    refined.system.dimensions,
+                    policy=policy,
+                    scope="every state of the window's own solve",
                 )
+                distance = max(
+                    trace_distance(embedded(state), other)
+                    for state, other in zip(stored, states, strict=True)
+                )
+                checks += [
+                    *physical,
+                    check(
+                        "trace_distance",
+                        distance,
+                        tolerance,
+                        scope="the largest over the window's saved times",
+                    ),
+                ]
             entries.append(
                 {
-                    **details,
-                    "checks": comparisons,
+                    "start_ns": float(segment.times_ns[0]),
+                    "end_ns": float(segment.times_ns[-1]),
+                    "engine": refined.definition.engine,
+                    "dimensions": list(refined.system.dimensions),
+                    "rtol": segment.rtol,
+                    "atol": segment.atol,
+                    "max_steps": segment.max_steps,
+                    "checks": checks,
                 }
             )
     return {
@@ -300,32 +275,38 @@ def refined_segments(loaded, arrays, policy):
     }
 
 
+def stored_states(arrays):
+    """The states an output holds, and what they cover."""
+    if "states" in arrays:
+        return arrays["states"], STORED_STATES
+    return arrays["final_state"][None], "the stored final state"
+
+
 def diagnostics(loaded, arrays, policy):
-    warnings = top_level_populations(arrays["states"], loaded.system.dimensions, policy=policy)
+    states, scope = stored_states(arrays)
+    warnings = top_level_populations(states, loaded.system.dimensions, policy=policy, scope=scope)
     values = {"top_level_population": warnings}
+    prepared = prepare_dynamics(loaded.system, normalize_input(loaded.system, loaded.request))
     reason = refinement_reason(loaded, policy)
+    if not reason or prepared.frame_levels_ghz is not None:
+        full, *_ = eigensystem(loaded.system, states=False)
     if reason:
         values["refined_cutoff_omitted"] = reason
     else:
         with tempfile.TemporaryDirectory(prefix="entanglix-diagnostics-") as directory:
             refined = prepare_refinement(loaded, Path(directory), policy)
             mapping = embedding_matrix(loaded.system, refined.system)
-            old = np.linalg.eigvalsh(loaded.system.hamiltonian_ghz)
-            energies, vectors = np.linalg.eigh(refined.system.hamiltonian_ghz)
-            values["cutoff_shifts_ghz"] = (
-                energies[: len(old)] - energies[0] - old + old[0]
-            ).tolist()
+            energies, vectors, _ = eigensystem(refined.system, len(full))
+            values["cutoff_shifts_ghz"] = (energies - energies[0] - full + full[0]).tolist()
             values["outside_weights"] = (
-                1 - np.sum(abs(mapping.conj().T @ vectors[:, : len(old)]) ** 2, axis=0)
+                1 - np.sum(abs(mapping.conj().T @ vectors) ** 2, axis=0)
             ).tolist()
-    prepared = prepare_dynamics(loaded.system, normalize_input(loaded.system, loaded.request))
     if prepared.frame_levels_ghz is not None:
-        full = np.linalg.eigvalsh(loaded.system.hamiltonian_ghz)
-        projected = matrix(prepared.hamiltonian) + np.diag(prepared.frame_levels_ghz)
-        rwa = np.linalg.eigvalsh(projected)
+        projected = full_matrix(prepared.hamiltonian, loaded.system.dimensions).full()
+        rwa = np.linalg.eigvalsh(projected + np.diag(prepared.frame_levels_ghz))
         values["full_against_rwa_shifts_ghz"] = (full - full[0] - rwa + rwa[0]).tolist()
     return {
         "name": "diagnostics",
-        "scope": "top-level populations at stored times; ordered static shifts and weights, not dynamics error estimates",
+        "scope": f"top-level populations of {scope}; ordered static shifts and weights, not dynamics error estimates",
         "values": values,
     }

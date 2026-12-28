@@ -1,7 +1,5 @@
 """Named checks on completed computations, with linked reports and scoped history."""
 
-import json
-import subprocess
 import tempfile
 import time
 from dataclasses import replace
@@ -9,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
+from entanglix import slurm
 from entanglix.corrector import (
     _load_check_source,
     _source_artifact,
@@ -24,34 +23,34 @@ from entanglix.corrector.dynamics import (
     diagnostics,
     refined_segments,
     refinement_reason,
+    stored_states,
 )
-from entanglix.corrector.metrics import metric_values, spectral_arrays
 from entanglix.corrector.reference import prepare_refinement
-from entanglix.evolution import normalize_input
-from entanglix.installation import environment_lease
+from entanglix.evolution import expectations, normalize_input
+from entanglix.models import eigensystem
 from entanglix.protocols.plans import Refinement
+from entanglix.quantities import metrics_of, reported_values
 from entanglix.runner import (
-    _cpu_job_context,
+    PROTOCOLS,
     _digest,
-    _execute_job,
     _load_record,
     _read_attempt,
     _script_result,
     capture_code,
-    process_failure,
+    job_environment,
     publish_toml,
 )
 
 
-def _output(run):
-    result = _script_result(run)
+def _output(run, result):
     with np.load(run / result["artifacts"]["output"]["path"], allow_pickle=False) as archive:
         return {name: np.array(archive[name]) for name in archive.files}
 
 
 def integrity(loaded, arrays, result, policy):
-    states = arrays["states"]
-    scope = "every stored state and reported value"
+    states, covered = stored_states(arrays)
+    whole = "states" in arrays
+    scope = f"{covered}, and every reported value"
     if any(not np.isfinite(value).all() for value in arrays.values()):
         return {
             "name": "integrity",
@@ -59,24 +58,25 @@ def integrity(loaded, arrays, result, policy):
             "scope": scope,
             "checks": [check("finite_outputs", 1, 0, scope=scope)],
         }
-    dimension = int(np.prod(loaded.system.dimensions))
-    if states.shape != (len(loaded.request.times_ns), dimension, dimension):
+    normalized = normalize_input(loaded.system, loaded.request)
+    initial = normalized.initial_state
+    if states.shape != (len(loaded.request.times_ns) if whole else 1, *initial.shape):
         return {
             "name": "integrity",
             "outcome": "fail",
             "scope": scope,
             "checks": [check("state_shape", 1, 0, scope=scope)],
         }
-    checks, _ = output_checks(states, loaded.system.dimensions, policy=policy)
-    initial = normalize_input(loaded.system, loaded.request).initial_density
-    checks.append(
-        check(
-            "initial_state",
-            float(np.linalg.norm(states[0] - initial)),
-            policy.thresholds["output"]["initial_state_atol"],
-            scope="first stored density matrix in the lab basis; Frobenius norm",
+    checks, _ = output_checks(states, loaded.system.dimensions, policy=policy, scope=covered)
+    if whole:
+        checks.append(
+            check(
+                "initial_state",
+                float(np.linalg.norm(states[0] - initial)),
+                policy.thresholds["output"]["initial_state_atol"],
+                scope="first stored state in the lab basis; Frobenius norm",
+            )
         )
-    )
     grid_matches = np.array_equal(arrays["times_ns"], loaded.request.times_ns)
     checks.append(
         check(
@@ -86,12 +86,12 @@ def integrity(loaded, arrays, result, policy):
             scope="declared output grid and stored state count",
         )
     )
-    for name, operator in loaded.request.observables.items():
-        expected = np.einsum("tij,ji->t", states, operator)
+    for name, terms in normalized.observables.items():
+        expected = expectations(terms, states, loaded.system.dimensions)
         reported = arrays[f"observable.{name}"]
         residual = (
-            float(np.max(abs(expected - reported)))
-            if reported.shape == expected.shape
+            float(np.max(abs(expected - reported[-len(states) :])))
+            if reported.shape == loaded.request.times_ns.shape
             else float("inf")
         )
         checks.append(
@@ -99,11 +99,11 @@ def integrity(loaded, arrays, result, policy):
                 "observable_consistency",
                 residual,
                 policy.thresholds["refinement"]["observable_atol"],
-                scope="every stored value",
+                scope="every stored value that a stored state gives",
                 observable=name,
             )
         )
-    expected_metrics = metric_values(loaded.definition.metrics, arrays)
+    expected_metrics = metrics_of(reported_values(loaded.request.observables, arrays))
     for name, value in expected_metrics.items():
         reported = result.get("metrics", {}).get(name)
         residual = abs(value - reported) if isinstance(reported, (int, float)) else float("inf")
@@ -112,7 +112,7 @@ def integrity(loaded, arrays, result, policy):
                 "metric_consistency",
                 residual,
                 policy.thresholds["refinement"]["observable_atol"],
-                scope="reported endpoint formula",
+                scope="reported value against the stored array",
                 metric=name,
             )
         )
@@ -121,7 +121,7 @@ def integrity(loaded, arrays, result, policy):
             "metric_names",
             0 if set(result.get("metrics", {})) == set(expected_metrics) else 1,
             0,
-            scope="trusted metric definitions",
+            scope="final expectations and quantities of the stored arrays",
         )
     )
     return {
@@ -142,31 +142,26 @@ def spectral_refinement(loaded, arrays, policy):
         )
     with tempfile.TemporaryDirectory(prefix="entanglix-spectral-refinement-") as directory:
         refined = prepare_refinement(loaded, Path(directory), policy)
-        refined_arrays = spectral_arrays(
-            refined.system, loaded.definition.levels, loaded.definition.metrics
-        )
-        energies = refined_arrays["energies_ghz"]
+        # Compare excitation energies only; dressed-state labels and quantities are outside
+        # this check.
+        energies, *_ = eigensystem(refined.system, loaded.definition.levels, states=False)
     stored = arrays["energies_ghz"]
     if stored.shape != energies.shape or not np.isfinite(stored).all():
         raise ValueError("stored spectrum does not match the declared reported levels")
     residual = float(np.max(abs(stored - stored[0] - energies + energies[0])))
-    for name, value in metric_values(loaded.definition.metrics, arrays).items():
-        residual = max(
-            residual, abs(value - metric_values(refined.definition.metrics, refined_arrays)[name])
-        )
     return check(
         "spectral_refinement",
         residual,
         policy.thresholds["refinement"]["excitation_convergence_atol_ghz"],
         scope="reported lowest excitation energies at the refined cutoff",
-        engine="qutip-cpu",
+        engine=refined.definition.engine,
         dimensions=list(refined.system.dimensions),
     )
 
 
 def execute_verification(run: Path):
     started = time.monotonic()
-    loaded, binding, request = load_verification(run)
+    loaded, binding, request, result = load_verification(run)
     policy = load_policy(binding["policy_version"])
     # Applying a check's replacement affects only the local definition, never the source identity.
     declaration = {
@@ -177,7 +172,6 @@ def execute_verification(run: Path):
         from entanglix.corrector.control import CONTROL_LIMIT, control_checks
         from entanglix.solvers import Pulse
 
-        result = _script_result(source)
         with np.load(source / _source_artifact(result)["path"], allow_pickle=False) as archive:
             pulse = Pulse(
                 archive["times_ns"], archive["amplitudes_ghz"], str(archive["kind"].item())
@@ -190,26 +184,26 @@ def execute_verification(run: Path):
         from entanglix.corrector.calibration import calibration_checks
 
         kind, has_dynamics = "calibrate", False
-        outcomes = calibration_checks(loaded, run, source, request, declaration, policy)
+        outcomes = calibration_checks(loaded, run, source, result, request, declaration, policy)
     elif hasattr(loaded, "points"):
         from entanglix.corrector.sweeps import sweep_checks
 
         kind = loaded.manifest["kind"]
-        has_dynamics = loaded.points[0].request is not None
-        outcomes = sweep_checks(loaded, source, request, declaration, policy)
+        has_dynamics = loaded.base.request is not None
+        outcomes = sweep_checks(loaded, source, result, request, declaration, policy)
     else:
         kind = loaded.definition.kind
         has_dynamics = loaded.request is not None
         effective = replace(
             loaded, definition=loaded.definition.model_copy(update={"refinement": declaration})
         )
-        arrays = _output(source)
+        arrays = _output(source, result)
         outcomes = []
         for name in request["checks"]:
             if name not in relevant_checks(kind):
                 item = inapplicable(name, f"not applicable to {kind}", scope="source computation")
             elif name == "integrity":
-                item = integrity(effective, arrays, _script_result(source), policy)
+                item = integrity(effective, arrays, result, policy)
             elif name == "segments":
                 item = refined_segments(effective, arrays, policy)
             elif name == "diagnostics":
@@ -246,7 +240,7 @@ def _validate_report_binding(result, binding, request):
 
 
 def verification_result(run):
-    _, binding, request = load_verification(run)
+    _, binding, request, _ = load_verification(run)
     result = _load_record(run / "result.toml")
     _validate_report_binding(result, binding, request)
     return result
@@ -271,7 +265,7 @@ def check_run(
             raise ValueError("a holdout dataset, solution or expectation requires named checks")
         record = _read_attempt(source)
         protocol = record["manifest"]["protocol"]
-        if protocol not in {"plan", "simulate", "sweep", "control", "calibrate"}:
+        if protocol not in PROTOCOLS:
             return {"checks": [], "reason": "run has no trusted built-in computation definition"}
         loaded = _load_check_source(source / "spec", protocol)
         if protocol == "control":
@@ -287,25 +281,12 @@ def check_run(
 
             return sweep_listing(loaded)
         return check_listing(loaded)
-    repository = (repository or Path(__file__).resolve().parents[3]).resolve()
-    # The lease covers resolving the extras set through the check job's end.
-    with environment_lease(repository) as lease:
-        command, environment, extras = _cpu_job_context(repository, "entanglix.corrector._job")
-        gate = subprocess.run(
-            [*command, "check"],
-            input=json.dumps({"repository": str(repository), "extras": extras}),
-            text=True,
-            capture_output=True,
-            env=environment,
-            pass_fds=(lease.fileno(),),
-        )
-        if gate.returncode:
-            raise ValueError(process_failure(gate, "check environment rejected"))
+    with job_environment(repository, "entanglix.corrector._job") as job:
         with create_verification_run(
             source,
             checks=checks,
-            environment=json.loads(gate.stdout),
-            code=capture_code(repository),
+            environment=job.check({}, "check environment rejected"),
+            code=capture_code(job.repository),
             runs_root=source.parent.parent,
             timeout_seconds=timeout_seconds,
             refinement=refinement,
@@ -313,12 +294,10 @@ def check_run(
             solution=solution,
             expect_coverage=expect_coverage,
         ) as owner:
-            environment.update(ENTANGLIX_RUN_DIR=str(owner.path))
+            job.variables.update(ENTANGLIX_RUN_DIR=str(owner.path))
             launch = _load_record(owner.path / "run.toml")["launch"]
-            return _execute_job(
+            result = job.run(
                 owner,
-                command,
-                environment,
                 timeout_seconds=timeout_seconds,
                 job_input=(
                     "control.toml"
@@ -328,8 +307,8 @@ def check_run(
                     else "plan.toml"
                 ),
                 validate_result=verification_result,
-                environment_lock=lease.fileno(),
             )
+    return slurm.wait(result)
 
 
 def verification_history(source):

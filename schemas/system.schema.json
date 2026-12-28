@@ -131,7 +131,14 @@
         },
         "offset_charges": {
           "additionalProperties": {
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "$ref": "#/$defs/ParameterRef"
+              }
+            ]
           },
           "title": "Offset Charges",
           "type": "object"
@@ -584,6 +591,9 @@
               "type": "number"
             },
             {
+              "$ref": "#/$defs/ParameterRef"
+            },
+            {
               "type": "null"
             }
           ],
@@ -647,14 +657,54 @@
           "type": "object"
         },
         "retained_levels": {
-          "exclusiveMinimum": 0,
-          "title": "Retained Levels",
-          "type": "integer"
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retained Levels"
+        },
+        "hierarchy": {
+          "anyOf": [
+            {
+              "items": {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hierarchy"
+        },
+        "hierarchy_levels": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hierarchy Levels"
         }
       },
       "required": [
-        "cutoffs",
-        "retained_levels"
+        "cutoffs"
       ],
       "title": "Truncation",
       "type": "object"
@@ -709,9 +759,9 @@
   "additionalProperties": false,
   "properties": {
     "format_version": {
-      "const": 1,
+      "const": "0.2.0",
       "title": "Format Version",
-      "type": "integer"
+      "type": "string"
     },
     "id": {
       "minLength": 1,

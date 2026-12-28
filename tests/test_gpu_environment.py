@@ -79,6 +79,16 @@ def test_driver_and_native_library_failures_reject(gpu_runtime, monkeypatch):
                 check_gpu_environment(DEVICE, engine="cudensitymat")
 
 
+def test_a_long_library_error_is_reported_by_its_cause(gpu_runtime, monkeypatch):
+    def fail(**_):
+        raise RuntimeError("Failure finding libcurand.so.10\n  listdir(...):\n    libcublas.so.13")
+
+    monkeypatch.setattr(sys.modules["cuquantum.densitymat"], "WorkStream", fail)
+    with pytest.raises(ValueError, match="Failure finding libcurand.so.10; check") as error:
+        check_gpu_environment(DEVICE, engine="cudensitymat")
+    assert "\n" not in str(error.value)
+
+
 def test_missing_gpu_extra_rejects_without_loading_gpu_stack(gpu_runtime, monkeypatch):
     monkeypatch.setitem(sys.modules, "cupy", None)
     with pytest.raises(ValueError, match="cuquantum extra"):
@@ -107,10 +117,8 @@ def test_other_cuda_engines_pass_shared_device_checks_without_cuquantum(gpu_runt
 def test_workstation_gpu_environment(record_property):
     cp = pytest.importorskip("cupy")
     pytest.importorskip("cuquantum.densitymat")
-    import numpy as np
 
     from entanglix.engines.selection import select_engine
-    from entanglix.evolution import EvolutionInput
     from entanglix.models import load_system
 
     properties = cp.cuda.runtime.getDeviceProperties(0)
@@ -118,13 +126,12 @@ def test_workstation_gpu_environment(record_property):
     model = load_system(ROOT / "examples/two-level/system.toml")
     selection = select_engine(
         model,
-        EvolutionInput(np.array([0, 1]), np.array([0, 1])),
         available_engines={"cudensitymat"},
         device="cuda",
     )
     observed = check_gpu_environment(device, engine=selection.engine)
     environment = capture_environment(
-        ROOT / "uv.lock", extras=("cuquantum", "differentiable-cuda12"), gpu=observed["gpu"]
+        ROOT / "uv.lock", extras=("cuquantum", "differentiable-cuda"), gpu=observed["gpu"]
     )
     assert selection.engine == "cudensitymat"
     record_property("gpu_environment", json.dumps(observed, sort_keys=True))
