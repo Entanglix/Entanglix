@@ -439,11 +439,11 @@ supplies or replaces the declaration later.
 
 ### Checks of a sweep
 
-In a sweep of dynamics, `integrity` and `diagnostics` cover every computed point. `segments` and `spectral_refinement`
-cover at most eight: the corners of the grid first, then points with truncation warnings if
-`diagnostics` is in the same request. If the corners alone are more than eight, these two do not
-apply. The report lists the points covered and not covered. A passed check says nothing about
-the others.
+In a sweep of dynamics, `integrity` and `diagnostics` cover every computed point. `segments` and
+`spectral_refinement` cover at most eight: the corners of the grid first, then points with
+truncation warnings if `diagnostics` is in the same request. If the corners alone are more than
+eight, these two do not apply. The report lists the points covered and not covered. A passed
+check says nothing about the others.
 
 ## Repeat a run
 

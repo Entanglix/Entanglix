@@ -146,9 +146,9 @@ build-backend = "uv_build"
 
 `Engine` returns an object with two methods. `evolve(system, request)` returns an
 `EvolutionResult`, and `capabilities()` an `EngineCapabilities`, which states the name, the
-device, and whether the engine handles losses and kets. Entanglix checks these, and uses plugin
-engines for runs without gradients and batches. Control solvers register under
-`entanglix.solvers`.
+device, and whether the engine handles losses and kets. Both types are in `entanglix.engines`.
+Entanglix checks these, and uses plugin engines for runs without gradients and batches. Control
+solvers register under `entanglix.solvers`.
 
 - **Names** must differ from the built-in engines and from each other.
 - **After editing the code,** run `plugins add` again. It reinstalls the plugin, and

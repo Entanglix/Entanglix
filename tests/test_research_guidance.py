@@ -23,6 +23,16 @@ def test_skills_name_existing_operations_references():
         assert all((ROOT / "docs/operations" / Path(path).name).is_file() for path in named)
 
 
+def test_guidance_names_existing_sections():
+    for page in [ROOT / "docs/research-agent.md", *(ROOT / "skills").rglob("*.md")]:
+        text = " ".join(page.read_text().split())
+        for names, path in re.findall(r'("[^|`]*") in `reference/operations/([^`]+\.md)`', text):
+            headings = re.findall(
+                r"^##+ (.+)$", (ROOT / "docs/operations" / path).read_text(), re.M
+            )
+            assert set(re.findall(r'"([^"]+)"', names)) <= set(headings), page
+
+
 def test_shipped_guidance_reaches_connection(tmp_path):
     import sys
 

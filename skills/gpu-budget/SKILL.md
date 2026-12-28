@@ -1,44 +1,53 @@
 ---
 name: gpu-budget
 description: Assess measured Entanglix job costs, optional investigation limits, and GPU ownership before continuing or stopping research.
-version: 0.1.2
+version: 0.2.0
 ---
 
 # Resources and GPU use
 
-Read workspace `reference/operations/investigations.md` for limit, checkpoint,
-and finding fields, and `reference/operations/runs.md` for GPU ownership/recovery.
+| Before you | Read |
+|---|---|
+| Propose a limit, or explain one | "Usage and optional limits" in `reference/operations/investigations.md` |
+| Deal with a busy GPU | "Local GPU ownership" in `reference/operations/runs.md` |
+| Work on a cluster | "Jobs on a Slurm cluster" in `reference/operations/runs.md` |
 
-Read `read_investigation` for actual usage, commitments, uncertain attempts,
-remaining declared limits, checkpoints, and reviews. There is no default budget.
-Ask for a resource limit only when needed; an unknown simulation cost calls for a
-bounded experiment and measured cost, not an invented prediction.
+## Cost
 
-`job_count` counts all admitted jobs, including checks, failed work, and reruns.
-`job_seconds` counts CPU and GPU execution seconds without a GPU
-multiplier. GPU-seconds are recorded usage, not an investigation limit. A job's
-timeout is optional. With a job-seconds limit, admission commits the timeout or,
-without one, remaining allowance; a job without a timeout is ended when that
-commitment is spent. Deadlines also apply before an admitted job starts.
-Unsettled work counts at its commitment; reconciliation cannot confirm usage or
-return allowance. Confirmed terminal usage replaces the commitment.
+If the cost of a computation is unknown, propose a small pilot run and say what it would
+measure. Launch it only when the user agrees, or when the plan or the terms already cover it.
+Estimate from finished runs of the same kind, and state how the size differs. Small systems can
+be faster on CPU.
 
-Keep CUDA hidden in the agent session. Request GPU computation only through
-runner tools and an approved CUDA base. The operator configures the device and
-adds GPU engines to the installation. A busy GPU refuses launch before an attempt exists and consumes
-no allowance. There is no job queue: inspect existing work and wait or hand off,
-rather than repeatedly launching. On a Slurm cluster, GPU jobs wait in Slurm's
-queue instead, and a queued job already counts as admitted. CPU may be faster for
-small systems; make a performance claim only from measurements for the relevant workload.
+## Limits
 
-If ownership is unknown, do not remove locks or clear the runner's environment
-profile. Read the lost attempt and reconcile when the supported operation permits
-it. Stop owned work with `abort_run` or `stop_investigation`; a stop cancels both
-running and not-yet-started attempts, and resume does not revive them.
+There are none unless the user sets them. `read_investigation` shows usage, open commitments
+and what remains.
 
-Resource availability does not justify continued research without learning.
-Assess convergence, meaningful precision, observed cost, and possible next
-experiments. Record a supported stop/review handoff when scope or evidence cannot
-settle the question. Propose complete revised terms for a limit change and give
-the user the operator command. The approval is the user's: run that command only
-as the conduct's human-action rule allows.
+- `job_count` counts every admitted job, including checks, failed jobs and reruns.
+- `job_seconds` counts running time, the same for CPU and GPU. GPU time is recorded, but cannot
+  be limited.
+- Under a `job_seconds` limit, an admitted job reserves its timeout, or everything that remains
+  if it has none. Propose a timeout, so that other jobs can still start. When the job ends, its
+  actual time replaces the reservation. An interrupted job keeps its reservation.
+- A deadline stops running jobs. A job that waits in a Slurm queue can stay there past the
+  deadline. It ends as `aborted` when it starts, without computing.
+
+## GPU
+
+- One job uses a local GPU at a time. While it is busy, a launch is refused before a run
+  exists and uses no allowance. Look at the running job, then wait or hand off. Do not launch
+  repeatedly.
+- On a cluster, GPU jobs wait in Slurm's queue, and a queued job already counts as admitted.
+- If it is unclear who holds the GPU, never remove locks. Read the lost run and reconcile it.
+
+`abort_run` stops one job. `stop_investigation` also cancels jobs that have not started, and
+resuming does not bring them back.
+
+## When to stop and ask
+
+- The next job may not fit in what remains: say so, and propose a smaller job or complete
+  revised terms.
+- The next result could not change the answer, or the precision is no longer meaningful:
+  recommend a stop. Free resources are no reason to continue.
+- The scope or the evidence cannot settle the question: record a review handoff.

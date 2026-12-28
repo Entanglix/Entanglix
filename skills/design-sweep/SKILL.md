@@ -1,57 +1,69 @@
 ---
 name: design-sweep
 description: Plan and execute Entanglix static or dynamic parameter sweeps, interpret sampled trends, and choose bounded follow-up experiments.
-version: 0.1.4
+version: 0.2.0
 ---
 
 # Sweep and search
 
-Read workspace `reference/operations/protocols.md` for sweep fields and quantities;
-use `reference/operations/investigations.md` for terms and finding fields.
-Read `reference/operations/catalog.md` when reusing a catalogued device.
+| Before you | Read |
+|---|---|
+| Write a sweep | "Sweeps" and "Axes" in `reference/operations/protocols.md` |
+| Compute several points at once | "Several points at once" in `reference/operations/protocols.md` |
+| Request a check | "Checks of a sweep" in `reference/operations/protocols.md` |
+| Start from a promoted device | "Reusing a device" in `reference/operations/catalog.md` |
 
-Start from a validated simulation base. A spectrum gives static quantities;
-Lindblad or Schrödinger evolution gives expectations. Either supports a partial research
-workflow without control optimization. Request in the base the quantities the question
-needs, built in or from a Python function beside it, and no others. Declare unique values on each axis using
-supported parameter, drive-amplitude, carrier-frequency, or frame-frequency
-targets. Preserve linked carrier/frame pairings where agreed terms require
-them; do not alter a base file to evade admission.
+## Plan the grid
 
-To reuse a promoted device, inspect it with `read_entry` and set `system_entry`
-instead of `system` in the simulation base. Undeclared parameters keep the
-entry's values; declared overrides and sweep axes still apply. An investigation
-base may name the entry and must bind its complete device digest map.
-The new run records the entry and freezes the device. Checks on the new run are
-its own; the entry's check scope covers only the source candidate.
+1. Start from a simulation file that validates, and that requests only the quantities the
+   question needs.
+2. Give each axis distinct values of a parameter, a drive amplitude, or a carrier or frame
+   frequency. If the agreed terms pair a carrier with a frame, keep the pair.
+3. Choose a grid that resolves the effect. Tell the user the number of points and what each
+   costs, if that is known.
+4. Choose what each point keeps with `store`. Checks cover only that: `segments` needs
+   `store = "all"`, so propose it when the user wants that check, and state its size.
 
-Choose a grid that resolves the reported effect, accounting for known numerical
-and frame limitations. `store` sets what each point keeps, and checks cover only that:
-segments need `store = "all"`, so propose it when the user wants them, with its size.
-Use `sweep` for the declared grid and `simulate` for a small follow-up point when
-appropriate.
+A sweep runs one point at a time, unless you ask for more:
 
-Inspect the retained grid and per-point results, execution outcome, plots, and
-relevant checks. A sweep runs one point at a time unless it declares `workers` (CPU
-only); propose a modest number with its memory cost, and let the user choose. A failed
-point leaves its grid entry empty and the rest run, so a `completed` sweep can have
-failed points: always report `failed_count` with the status, and look into a failed
-point only when asked. Report `unavailable` quantities with their reasons too, and the
-smallest overlap behind a labelled value: near one half the label is ambiguous. Complex
-and array values are in the archive that `archived_only` points to. A rerun recomputes the whole frozen grid, rather than
-continuing it. Resolve pending launches before retrying.
+- **On CPU,** `workers = N` uses N processes. Each needs its own memory, so propose a modest
+  number and let the user choose.
+- **On CUDA,** `batch = "auto"` or `batch = N` solves many points in one call. This helps most
+  for small models. Dynamics then need `engine = "dynamiqs"`, which the user must agree to.
 
-When checks are requested, integrity/diagnostics cover applicable computed points;
-segments and spectral refinement use the grid's corners and requested warnings, within a
-bound. Read actual
-coverage and unavailable reasons in the report. Sampled convergence certifies
-nothing at unsampled points; corners can exhaust the evidence-point bound. Do
-not treat a plot or clean execution code as sufficient scientific evidence.
+## Launch and read
 
-Let numerical search locate points within agreed scope, and use reasoning to
-interpret constraints, uncertainty, and learning. Bracket resolution is not a
-physical error bound. Record derived differences/brackets with source run IDs and
-values. At a checkpoint assess whether another sample can resolve the question.
-When the effect is below supported precision, or a crossing lies outside scope,
-report it and propose a user decision rather than extending the range or
-weakening the evidence. Assessments do not release named reviews.
+Call `sweep`, then `read_run` with the returned path. In an investigation, name an approved base
+and never edit it to get past a refusal.
+
+- A `completed` sweep can have failed points, whose grid entries are empty. Always report
+  `failed_count` with the state.
+- Report `unavailable` quantities with their reasons.
+- Report the smallest overlap behind a labelled value. Near one half, the label is ambiguous.
+- Complex and array values are in the archive, and `archived_only` names them.
+
+## Checks
+
+Issue `check` only when the user asked, for this run or as a standing request. `integrity` and
+`diagnostics` cover every computed point of a sweep of dynamics. `segments` and
+`spectral_refinement` cover at most eight: the corners first, then points with truncation
+warnings if `diagnostics` is in the same request. Name the points that were covered. A sampled
+check says nothing about the others.
+
+## Choose the next step
+
+Let the numbers locate the interesting points, and use your own reasoning for constraints,
+uncertainty and meaning. Use `simulate` for one follow-up point.
+
+A narrower bracket shows where the computed curve crosses a value. It does not show that the
+model, frame or truncation is accurate enough there. Record brackets and differences with their
+source runs.
+
+`rerun` computes the whole grid again; it does not continue it.
+
+## When to stop and ask
+
+- The effect is smaller than the supported precision, or the crossing lies outside the agreed
+  range: report that and propose a decision. Do not extend the range or weaken the evidence.
+- Points failed: report how many and the first reason. Look into them when the user asks.
+- A due checkpoint: judge first whether another sample can answer the question.

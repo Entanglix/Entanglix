@@ -1,177 +1,11 @@
 # Modeling in the session
 
-Session modeling runs on CPU with the Python named in this project's Entanglix
-MCP entry, as `PYTHON script.py`. Start from whatever the user has: a schematic,
-a netlist, capacitances and junction parameters, design targets, or a model to
-explore. `reference/operations/system-spec.md` defines the file fields. Each
-entry gives the purpose, when it applies, the call, what the output means, and
-what it does not check.
+Modeling in the session runs on CPU, with the Python named in this project's Entanglix MCP
+entry: `PYTHON script.py`. Start from what the user has: a schematic, a netlist, component
+values, design targets or an existing model. To evolve a state or take a derivative, see "Evolve
+a state" and "Differentiate with respect to a drive" in `reference/operations/python.md`.
 
-Two kinds of object have different methods:
-
-- Entanglix's `ConstructedSystem`, from `entanglix.models.load_system`;
-- scqubits' objects, such as the `Circuit` from `entanglix.models.load_circuit` or
-  one built in the session.
-
-## Charging and inductive energies
-
-- Purpose: turn capacitances and inductances into the energies constructors take.
-- When: a transmon or fluxonium constructor, or a coupling worked out by hand. A
-  circuit netlist takes `capacitance` (fF) and `inductance` (nH) directly and
-  converts them itself.
-- Call: `E_C/h = e²/(2hC) = 19.370 GHz·fF / C` and
-  `E_L/h = (Φ0/2π)²/(hL) = 163.46 GHz·nH / L`. A node joined to others has the
-  loaded charging energy `E_C,i = (e²/2)(C⁻¹)ᵢᵢ` from the node capacitance matrix,
-  where `Cᵢᵢ` sums every capacitance at node `i`, junction capacitance included,
-  and `Cᵢⱼ` is minus the capacitance between nodes `i` and `j`.
-- Output: GHz values for `charging_energy` and `inductive_energy`.
-- Limits: lumped elements only; stray capacitances are the author's.
-
-## One circuit or a composite
-
-- Purpose: choose how to write a device of several coupled modes.
-- When: the modes share a netlist, such as coupled fluxoniums or transmons.
-- Call: a circuit with a hierarchy of one group per mode, or a composite of
-  per-mode subsystems with derived couplings.
-- Output: either way, the product of the modes' eigenbases with one subsystem per
-  mode, so frames, populations and labels name each mode. A circuit's are its groups,
-  such as `theta1`; a composite's carry the author's IDs.
-- Limits: the circuit needs no coupling derivation, and its operators are node
-  operators such as `node1.charge`, which can act on several groups. The composite
-  needs the couplings from the capacitances, and its operators, such as `a.charge`,
-  belong to one mode each.
-
-## Capacitive coupling coefficients
-
-- Purpose: the coefficient of a `charge`·`charge` interaction between two subsystems.
-- When: two circuit or constructor subsystems joined by a capacitance and
-  composed rather than written as one netlist.
-- Call: `g/h = 4e²(C⁻¹)ᵢⱼ/h = 8 × 19.370 GHz·fF × (C⁻¹)ᵢⱼ`, from the same matrix
-  as the loaded charging energies, as
-  `coefficient = { value = g, unit = "GHz" }` with
-  `factors = ["a.charge", "b.charge"]`.
-- Output: a positive coefficient on the exported offset-relative charges, counted
-  in Cooper pairs.
-- Limits: other interactions multiply the exported dimensionless operators as
-  named (`position` is a + a†), so convert a physical coupling to that
-  normalization. Where the whole circuit fits one netlist, compare the composite
-  with it.
-
-## Truncation
-
-- Purpose: choose `cutoffs`, and `retained_levels` or a multi-node circuit's
-  `hierarchy` and `hierarchy_levels`.
-- When: every circuit or constructor subsystem.
-- Call: the fields in `reference/operations/system-spec.md`; `validate_system`
-  reports the dimensions and offers a default hierarchy.
-- Output: the retained basis that jobs and session code share.
-- Limits: validation does not show that a truncation suffices; see "Checking a
-  numerical claim".
-
-## The loaded model
-
-- Purpose: the model exactly as a job builds it.
-- When: inspecting a model, or computing from it in the session.
-- Call: `system = load_system("system.toml")`; at other declared parameter values,
-  `load_system("system.toml", parameters={"EJ": 15.2})`, which sets them as a
-  job's `[parameters]` does.
-- Output: a `ConstructedSystem` with `hamiltonian_ghz` and the named dimensionless
-  `operators`, QuTiP operators in the retained basis, `dimensions`,
-  `subsystem_ids`, and `provenance` (converted branch energies under
-  `converted_branches`, and `system_sha256`). `.full()` gives an operator's NumPy
-  array; NumPy functions do not take the operator itself.
-- Limits: `parameters` sets declared parameters only; change truncation or
-  topology in a copy of the spec.
-
-## A model's spectrum and dressed-state labels
-
-- Purpose: the loaded model's energies and states and, on the user's request, each
-  dressed state's bare product label.
-- When: any model; labels need a composite or a hierarchical circuit.
-- Call: `spectrum = solve_spectrum(system, levels)` from `entanglix.quantities`, then
-  `spectrum.energies_ghz`, `spectrum.bare_label(k)` and
-  `spectrum.dressed_index((1, 0))`. It solves only the `levels` lowest states. For
-  `LX`, pass `Labels(method="LX", order=[...])` as the third argument and the model's
-  dimension as `levels`.
-- Output: energies in GHz, eigenvectors in the columns of `spectrum.vectors`, in the
-  model's basis, and labels in tensor order, one entry per subsystem.
-  `bare_label` gives `None` for an unassigned state, and `dressed_index` raises.
-- Limits: the method and unassigned-state rules in `SKILL.md`.
-
-## Low states of a scqubits object
-
-- Purpose: a few eigenstates of a scqubits object without building its native
-  matrices by hand.
-- When: exploring a scqubits object in the session.
-- Call: `circuit.eigensys(evals_count=4)`; `eigenvals` for energies only.
-- Output: energies in GHz, and eigenvectors in that object's own basis.
-- Limits: these eigenvectors do not apply to the loaded model's matrices, which are
-  in the retained basis.
-
-## A circuit's symbolic Hamiltonian
-
-- Purpose: read a circuit's Hamiltonian as an expression, with its coordinates,
-  loaded charging energies and couplings.
-- When: any circuit file.
-- Call: `load_circuit("system.toml").sym_hamiltonian_expr()`, from
-  `entanglix.models`. The circuit carries the spec's transformation, closure
-  branches, fluxes and offsets, and takes `parameters` as `load_system` does.
-- Output: a sympy expression in GHz with charges, phases, offset symbols `n_gK`
-  and flux symbols `ΦK`.
-- Limits: scqubits' `n_gK` is the negative of Entanglix's offset. Energies alone
-  cannot confirm a flux sign; compare a signed expectation such as the phase.
-  Reading an expression needs no truncation study.
-
-## Derivations with sympy
-
-- Purpose: analytic work such as series expansions, perturbative estimates, or
-  parameters solved from targets.
-- When: any derivation; sympy is an Entanglix dependency.
-- Call: `import sympy`.
-- Output: exact or symbolic results.
-- Limits: nothing ties an expression to the model; evaluate it at one point and
-  compare with the loaded model.
-
-## Checking a numerical claim
-
-- Purpose: measure how a reported number depends on truncation.
-- When: a numerical claim, such as a small coupling, a transition frequency or a
-  shift.
-- Call: load a copy of the spec with larger cutoffs, `hierarchy_levels` or
-  `retained_levels` and recompute that quantity.
-- Output: its sensitivity to the tested truncations, reported with it.
-- Limits: a job's built-in spectral refinement compares excitation energies only,
-  so a coupling or a derived shift still needs its own recomputation; request a
-  built-in check when the user authorizes it and it is relevant to the claim.
-  Compare with a reference only when the user has one, such as measured data or a
-  published value; fit measured spectra with the `calibrate` protocol.
-
-## Sign conventions
-
-- Offsets: `offset_charges` and a transmon's `ng` give the `ng` in `n − ng`, and
-  exported `charge` operators are offset-relative. scqubits' `Circuit` writes
-  `n + n_g`, so its `ngK` has the opposite sign.
-- Flux: a fluxonium constructor's `flux` follows scqubits' sign; the matching
-  circuit depends on its closure-branch direction (`system-spec.md`).
-- Eigenvector phases are arbitrary: across separately built models compare
-  energies, matrix-element magnitudes or projectors, not signed matrix elements.
-- A capacitive `charge`·`charge` coefficient is positive.
-- Oscillator `position` is a + a†.
-
-## Tracing a derived parameter
-
-- Purpose: connect a value in a system file to the session script that derived it.
-- When: a parameter came from session work.
-- Call: `[parameters.EJ]` with `value`, `unit` and
-  `source = "derivations/ej_from_target.py"`, the script's project-relative path;
-  a finding may name the same path.
-- Output: the path stays in the spec, and in every run that freezes it.
-- Limits: the script itself is not frozen; `run_script` freezes a script with its
-  outputs once a valid system spec exists.
-
-## Example
-
-A session script for a composite whose spec declares `EJ`:
+## Load the model a job would use
 
 ```python
 import entanglix
@@ -183,3 +17,95 @@ spectrum = solve_spectrum(system, levels=4)
 energies = spectrum.energies_ghz
 print(entanglix.__version__, energies[1] - energies[0], spectrum.bare_label(1))
 ```
+
+- `parameters` sets parameters the file declares, as a job's `[parameters]` does. To change
+  the truncation or topology, edit a copy of the file.
+- `system` has `hamiltonian_ghz` and the named dimensionless `operators`, all QuTiP
+  operators in the retained basis, and `dimensions`, `subsystem_ids` and `provenance`, which
+  includes a circuit's `converted_branches`. NumPy functions need the array, from `.full()`.
+- `solve_spectrum` computes only the lowest `levels` states. `spectrum.vectors` holds them in
+  columns, in the model's basis.
+- `spectrum.bare_label(k)` is state k's product label, or `None` if it has none, and
+  `spectrum.dressed_index((1, 0))` is the state with that label, or an error. Labels need a
+  composite or a circuit with a hierarchy.
+- For `LX` labels, pass `Labels(method="LX", order=[...])` from `entanglix.quantities` as the
+  third argument, and the model's full dimension as `levels`. `SKILL.md` says when to use it.
+
+## From capacitances and inductances to energies
+
+A circuit netlist takes `capacitance` in fF and `inductance` in nH and converts them. A
+constructor takes energies:
+
+- `charging_energy`: `E_C/h = e²/(2hC) = 19.370 GHz·fF / C`
+- `inductive_energy`: `E_L/h = (Φ0/2π)²/(hL) = 163.46 GHz·nH / L`
+
+A node joined to others has the loaded charging energy `E_C,i = (e²/2)(C⁻¹)ᵢᵢ`. In the
+capacitance matrix, `Cᵢᵢ` sums every capacitance at node `i`, junctions included, and `Cᵢⱼ`
+is minus the capacitance between nodes `i` and `j`. These are lumped elements; stray
+capacitance is for the author to add.
+
+## Coupled modes: one circuit or a composite
+
+Both give the product of the modes' eigenbases, with one subsystem per mode, so frames,
+populations and labels name each mode.
+
+| | One circuit, one group per mode | Composite of single modes |
+|---|---|---|
+| Couplings | Follow from the netlist | You derive them |
+| Subsystems | Named after coordinates, such as `theta1` | Named by you |
+| Operators | Belong to nodes, such as `node1.charge`, and can act on several groups | Belong to one mode, such as `a.charge` |
+
+In a composite, the capacitive coupling between two circuit or constructor subsystems is a
+product of their charges. Its coefficient comes from the same matrix as the loaded charging
+energies: `g/h = 4e²(C⁻¹)ᵢⱼ/h = 8 × 19.370 GHz·fF × (C⁻¹)ᵢⱼ`. Write it as
+`coefficient = { value = g, unit = "GHz" }` with `factors = ["a.charge", "b.charge"]`.
+Charges count Cooper pairs and are relative to the offset. For another coupling, convert the
+physical one to the normalization of the operators it uses. If the whole device fits in one
+netlist, compare the composite with that circuit.
+
+## Explore with scqubits and sympy
+
+- **The symbolic Hamiltonian of a circuit:**
+  `load_circuit("system.toml").sym_hamiltonian_expr()`, from `entanglix.models`, gives a
+  sympy expression in GHz with charges, phases, offsets `n_gK` and fluxes `ΦK`.
+  `load_circuit` takes `parameters` like `load_system`.
+- **A few states of a scqubits object:** `circuit.eigensys(evals_count=4)`, or `eigenvals`
+  for energies only. The vectors are in that object's own basis, so do not apply them to the
+  loaded model's matrices.
+- **Derivations:** nothing ties a sympy expression to the model. Evaluate it at one point and
+  compare with the loaded model.
+
+## Check a number
+
+Before reporting a small coupling, a transition frequency or a shift, compute it again from a
+copy of the file with larger cutoffs, `hierarchy_levels` or `retained_levels`, and report the
+change with the number. The built-in spectral refinement compares excitation energies only,
+so a coupling or a derived shift always needs this. Reading an expression does not.
+
+Compare with a reference only when the user has one, such as a published value. To fit
+measured spectra, use the `calibrate` protocol.
+
+## Signs
+
+- **Offset charge:** Entanglix uses `n − ng`, for `offset_charges` and a transmon's `ng`.
+  scqubits' `Circuit` uses `n + n_g`, so its `ngK` has the opposite sign.
+- **Flux:** a fluxonium constructor follows scqubits' sign. The matching circuit depends on
+  the direction of its closure branch. Energies alone cannot confirm a flux sign; compare a
+  signed expectation, such as the phase.
+- **Eigenvectors:** their phases are arbitrary. Between separately built models, compare
+  energies, magnitudes of matrix elements or projectors, not signed matrix elements.
+- **Capacitive coupling:** the coefficient of a charge product is positive.
+
+## Record where a value came from
+
+When a parameter comes from a session script, name the script in the system file:
+
+```toml
+[parameters.EJ]
+value = 14.0
+unit = "GHz"
+source = "derivations/ej_from_target.py"
+```
+
+Every run that uses the file keeps the path, but not the script. To keep a script together
+with its outputs, run it with `run_script`.
