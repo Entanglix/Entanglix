@@ -216,8 +216,10 @@ def check_gpu_environment(device_uuid: str, *, engine: str | None = None) -> dic
         }
     except Exception as exc:
         extra = ", the cuquantum extra," if engine == "cudensitymat" else ""
+        # A library that fails to load names the cause first, then lists every file searched.
+        cause = str(exc).partition("\n")[0]
         raise ValueError(
-            f"GPU environment rejected for {device_uuid}: {exc}; "
+            f"GPU environment rejected for {device_uuid}: {cause}; "
             f"check device visibility, driver access{extra} and free memory"
         ) from exc
 

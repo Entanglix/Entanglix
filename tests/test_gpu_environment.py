@@ -79,6 +79,16 @@ def test_driver_and_native_library_failures_reject(gpu_runtime, monkeypatch):
                 check_gpu_environment(DEVICE, engine="cudensitymat")
 
 
+def test_a_long_library_error_is_reported_by_its_cause(gpu_runtime, monkeypatch):
+    def fail(**_):
+        raise RuntimeError("Failure finding libcurand.so.10\n  listdir(...):\n    libcublas.so.13")
+
+    monkeypatch.setattr(sys.modules["cuquantum.densitymat"], "WorkStream", fail)
+    with pytest.raises(ValueError, match="Failure finding libcurand.so.10; check") as error:
+        check_gpu_environment(DEVICE, engine="cudensitymat")
+    assert "\n" not in str(error.value)
+
+
 def test_missing_gpu_extra_rejects_without_loading_gpu_stack(gpu_runtime, monkeypatch):
     monkeypatch.setitem(sys.modules, "cupy", None)
     with pytest.raises(ValueError, match="cuquantum extra"):
