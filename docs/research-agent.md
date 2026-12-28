@@ -93,4 +93,4 @@ Read the one that the next action needs. It names the reference sections to read
 | `.agents/skills/calibrate/SKILL.md` | Fit spectroscopy and propose a device update |
 | `.agents/skills/gpu-budget/SKILL.md` | Judge cost, limits and GPU use |
 
-Treat `.agents/skills/`, `reference/operations/` and `reference/examples/` as read-only, also if the runtime would allow an edit. They belong to the installation, and every project on it shares them. Copy an example into the project before changing it. A page may link to a repository file that the project does not have: do not search for it.
+Treat `.agents/skills/`, `reference/operations/` and `reference/examples/` as read-only, also if the runtime would allow an edit. They belong to the installation, and every project on it shares them through links. A search that starts above a link does not enter it and finds nothing, so search inside these three folders, with the slash at the end. Copy an example into the project before changing it. A page may link to a repository file that the project does not have: do not search for it.

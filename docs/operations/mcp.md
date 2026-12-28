@@ -62,7 +62,7 @@ That the tools run without asking does not mean that jobs start without you: by 
 
 ### Claude Code
 
-Choose "Use this MCP server" when Claude Code asks about Entanglix. In an unattended session, name the tools it may use:
+Choose "Use this MCP server" when Claude Code asks about Entanglix. An unattended session ignores what the project's settings allow until you have opened the project once and trusted it. So name every tool that it may use:
 
 ```sh
 cd DIR
@@ -71,6 +71,7 @@ CUDA_VISIBLE_DEVICES="" claude -p '<task>' \
   --mcp-config .mcp.json --strict-mcp-config --setting-sources project \
   --tools Read,Glob,Grep,Write --permission-mode dontAsk \
   --allowedTools Read Glob Grep Write \
+    mcp__entanglix__list_capabilities mcp__entanglix__list_investigations \
     mcp__entanglix__list_runs mcp__entanglix__read_run \
     mcp__entanglix__validate_system mcp__entanglix__simulate mcp__entanglix__check
 ```
