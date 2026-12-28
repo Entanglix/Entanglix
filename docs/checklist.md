@@ -290,15 +290,17 @@ The [M4 guide](m4-guide.md) records the implementation approach; [ADR-0005](adr/
 
 **Depends on:** Blocks 3–5. Schedule when remote compute is needed; local exploration and control do not wait for this block.
 
-- [ ] Scheduler target and environment confirmed when this capability is scheduled
-- [ ] Slurm or Kubernetes executor behind the local `Executor` interface
-- [ ] Artifact mirroring: small arrays back; large arrays by path + digest with integrity checks
-- [ ] Warming and lost-contact timeouts; abort; documented recovery/rerun path
-- [ ] Scheduler time limits, GPU allocation, cancellation, and accounting used instead of Entanglix equivalents; run ownership, audit, and lineage preserved; site-specific access controls and any stronger deployment guarantees defined before claiming them
-- [ ] One executor test suite runs on the workstation against the local executor and a stubbed scheduler (fake submit/status/accounting commands)
-- [ ] One documented smoke run on the target cluster
+- [x] Scheduler target confirmed and the design tried on a Slurm cluster ([S1 guide](s1-guide.md#4-settled-on-a-cluster))
+- [ ] Every kind of launch runs through Slurm with the same commands, MCP tools and input files; a wrong input is refused before submission, and edits after submission do not change the job
+- [ ] Run status, waiting, abort, and reconciliation cover queued, running, refused, cancelled, and lost jobs; a lost job is never completed
+- [ ] Investigation stops, deadlines, and limits hold for queued and running jobs
+- [ ] GPU jobs launch without a local GPU, check their GPU before computing, and record the versions observed there; the GPU component can be added and checked from a login node
+- [ ] The installation cannot change while its jobs are queued or running
+- [ ] Without Slurm settings, the existing tests pass unchanged; the Slurm tests run on a workstation with stand-in Slurm commands
+- [ ] Contract, roadmap, ADRs, and operational references describe cluster execution
+- [ ] One documented smoke run on a real cluster from a clean installation
 - [ ] Applicable quality evidence recorded
-- [ ] **Done:** `sweep` runs unchanged locally and on the cluster; the executor test suite passes against the stubbed scheduler; a lost job is aborted, never completed; usage comes from scheduler accounting and recovery diagnostics are recorded
+- [ ] **Done:** the same sweep files run on a workstation and through Slurm with matching results; the Slurm tests pass with the stand-in commands; a lost job reads as interrupted, never as completed; usage is measured on the compute node, and every submitted job's Slurm number is recorded with its run
 
 ---
 
