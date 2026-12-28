@@ -656,6 +656,7 @@ def compile_control(
     gpu_check = None
     device = loaded.definition.needs.device
     if repository is not None:
+        from entanglix import slurm
         from entanglix.runner import check_gpu_environment
         from entanglix.solvers import select_solver
 
@@ -666,6 +667,7 @@ def compile_control(
         if device == "cuda":
             if capabilities.get("gpu") is not True:
                 raise ValueError(f"solver {selection['actual']!r} does not support device cuda")
+        if device == "cuda" and slurm.settings() is None:
             descriptor = os.environ.get("ENTANGLIX_GPU_LOCK_FD")
             if descriptor is None:
                 raise ValueError("GPU launch check requires the inherited device lock")

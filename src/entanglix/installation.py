@@ -19,6 +19,8 @@ from pathlib import Path
 
 import tomli_w
 
+from entanglix import slurm
+
 ROOT = Path(__file__).resolve().parents[2]
 STATE = ".installation"
 COMPONENT_EXTRAS = {
@@ -212,6 +214,8 @@ def environment_lease(root: Path = ROOT, *, exclusive: bool = False) -> Lease:
             ) from exc
         if not exclusive:
             _refuse_incomplete(root)
+        elif record(root) is not None:
+            slurm.refuse_queued_jobs()
         return Lease(descriptor)
     except BaseException:
         os.close(descriptor)
@@ -296,8 +300,15 @@ def gpus() -> list[dict[str, str]]:
     return devices
 
 
+def _slurm_gpu() -> list[str]:
+    """Slurm's options for a GPU job, where jobs go to Slurm."""
+    return (slurm.settings() or {}).get("cuda", [])
+
+
 def gpu_obstacle(devices: list[dict[str, str]]) -> str:
-    """What this machine lacks for the GPU component; empty when nothing."""
+    """What this machine lacks for the GPU component; empty when nothing or with GPUs in Slurm."""
+    if _slurm_gpu():
+        return ""
     if not devices:
         return f"NVIDIA driver {GPU_DRIVER} or newer (none found)"
     driver = devices[0]["driver"]
@@ -482,6 +493,33 @@ def _gpu_check(root: Path, lease: Lease) -> list[dict]:
     return results
 
 
+def _slurm_gpu_check(root: Path, options: list[str]) -> list[dict]:
+    """The same check on a compute node, as a job that Slurm lists as Entanglix's."""
+    print(
+        "Checking a GPU in a Slurm job, which can wait in the queue. The component is added; "
+        "an interruption ends only the check.",
+        file=sys.stderr,
+        flush=True,
+    )
+    check = subprocess.run(
+        [
+            *("srun", *options, "--time=5", "--job-name=entanglix-gpu-check"),
+            *(str(root / ".venv-runner/bin/python"), "-c"),
+            "from entanglix.runner import check_gpu_environment, select_gpu; "
+            "check_gpu_environment(select_gpu(), engine='cudensitymat')",
+        ],
+        env=uv_environment(os.environ, root),
+        capture_output=True,
+        text=True,
+    )
+    if check.returncode == 0:
+        return [{"status": "passed"}]
+    lines = check.stderr.strip().splitlines() or [""]
+    # srun reports the exit code after the check's own message.
+    own = [line for line in lines if not line.startswith("srun:")]
+    return [{"status": "failed", "detail": (own or lines)[-1]}]
+
+
 def add_component(name: str, root: Path = ROOT) -> dict:
     """Add GPU engines or Piccolo; refused while any launch or job uses the environment."""
     installed = _require(root)
@@ -516,9 +554,13 @@ def add_component(name: str, root: Path = ROOT) -> dict:
         _publish(root / STATE / "components.toml", updated)
         mark.unlink()
         result = {"component": name, "status": "added"}
-        if name == "gpu":
+        options = _slurm_gpu()
+        if name == "gpu" and not options:
             # Under the change's lease, so no other change alters the checked environment.
             result["gpu_check"] = _gpu_check(root, lease)
+    if name == "gpu" and options:
+        # Without the lease, because the queue can be long; the queued check refuses changes.
+        result["gpu_check"] = _slurm_gpu_check(root, options)
     return result
 
 
@@ -718,6 +760,7 @@ def remove_version(version: str, root: Path = ROOT, bin_directory: Path | None =
                     "a job; remove it after they end",
                 )
             )
+        slurm.refuse_queued_jobs()
         # The rename hides the version from the launcher before its files go.
         removing = data / f".removing-{version}-{secrets.token_hex(4)}"
         target.rename(removing)
@@ -824,7 +867,8 @@ def install(*, uv: str, cache: str, bin_directory: Path, root: Path = ROOT) -> l
         lines.append(
             f"CPU engines and GRAPE control are installed; GPU engines need {obstacle}"
             if obstacle
-            else f"NVIDIA GPU found ({', '.join(device['name'] for device in devices)}); add GPU "
+            else "NVIDIA GPU found "
+            f"({', '.join(device['name'] for device in devices) or 'in Slurm'}); add GPU "
             f"engines with: {command} components add gpu ({GPU_SIZE})"
         )
     if "piccolo" not in current:

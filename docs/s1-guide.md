@@ -164,7 +164,7 @@ src/entanglix/runner.py           # submission, status, abort, reconciliation
 src/entanglix/protocols/          # launches without a local GPU, and the job's GPU record
 src/entanglix/investigations.py   # stopping queued jobs
 src/entanglix/installation.py     # GPU component on a login node, refusal during jobs
-tests/test_slurm.py               # with the stand-in sbatch, squeue and scancel of tests/data/slurm_stand_in.py
+tests/test_slurm.py               # with the stand-in Slurm commands of tests/data/slurm_stand_in.py
 ```
 
 All Slurm calls stay in `slurm.py`, so another scheduler could replace them. No interface is built for that now.

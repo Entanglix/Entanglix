@@ -1,8 +1,10 @@
-"""Stand-ins for sbatch, squeue and scancel: a job is a record in a folder and a local process.
+"""Stand-ins for Slurm's commands: a job is a record in a folder and a local process.
 
 Installed under each command's name. The file `mode` in the folder chooses how Slurm behaves:
 `hold` queues jobs until `release`, `refuse` rejects them, `accept-unclear` and `lose-unclear`
 time out with and without having accepted the job, and `silent` answers nothing.
+
+`nvidia-smi` finds a GPU only inside a job, with the driver version of the file `driver`.
 """
 
 import json
@@ -40,15 +42,18 @@ def options(arguments):
     return dict(item[2:].partition("=")[::2] for item in arguments if item.startswith("--"))
 
 
+def node(record):
+    return {**os.environ, "SLURM_JOB_ID": record["number"], "CUDA_VISIBLE_DEVICES": "0"}
+
+
 def start(path, record):
-    environment = {**os.environ, "SLURM_JOB_ID": record["number"]}
     with open(record["output"], "ab") as log:
         process = subprocess.Popen(
             ["/bin/sh", str(path.with_suffix(".sh"))],
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=log,
-            env=environment,
+            env=node(record),
             start_new_session=True,
         )
     save(path, {**record, "state": "RUNNING", "group": process.pid})
@@ -76,6 +81,27 @@ def sbatch(arguments):
             print(number)
             return
     fail("sbatch: error: Batch job submission failed: Socket timed out on send/recv operation")
+
+
+def srun(arguments):
+    count = next(i for i, item in enumerate(arguments) if not item.startswith("--"))
+    number = str(time.time_ns())
+    path = ROOT / f"{number}.json"
+    name = options(arguments)["job-name"]
+    record = {"number": number, "name": name, "state": "RUNNING", "arguments": arguments[:count]}
+    save(path, record)
+    code = subprocess.run(arguments[count:], env=node(record)).returncode
+    save(path, {**record, "state": "COMPLETED"})
+    if code:
+        fail(f"srun: error: node: task 0: Exited with exit code {code}")
+
+
+def nvidia_smi(arguments):
+    if "SLURM_JOB_ID" not in os.environ:
+        fail("No devices were found")
+    driver = ROOT / "driver"
+    version = driver.read_text() if driver.exists() else "595.1"
+    print("GPU-node" + (f", {version}" if "driver_version" in str(arguments) else ""))
 
 
 def alive(group):
@@ -117,6 +143,6 @@ if __name__ == "__main__":
     command = Path(sys.argv[0]).name
     with (ROOT / "calls").open("a") as calls:
         calls.write(f"{command}\n")
-    if mode() == "silent" and command != "release":
+    if mode() == "silent" and command not in {"release", "nvidia-smi"}:
         fail(f"{command}: error: Unable to contact slurm controller (connect failure)")
-    globals()[command](sys.argv[1:])
+    globals()[command.replace("-", "_")](sys.argv[1:])

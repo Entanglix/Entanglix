@@ -39,7 +39,12 @@ def main(operation="simulate"):
             os.fstat(int(sys.argv[3]))
             if sys.stdin.buffer.read(1) != b"1":
                 return 64
-            from entanglix.runner import _load_record, check_frozen, check_gpu_environment
+            from entanglix.runner import (
+                _load_record,
+                check_frozen,
+                check_gpu_environment,
+                publish_toml,
+            )
 
             run = Path(os.environ["ENTANGLIX_RUN_DIR"])
             record = _load_record(run / "run.toml")
@@ -50,7 +55,9 @@ def main(operation="simulate"):
                     os.environ["CUDA_VISIBLE_DEVICES"],
                     engine=record["engine"] if operation in {"simulate", "sweep"} else None,
                 )
-                if observed["gpu"] != record["environment"]["gpu"]:
+                if record["executor"] == "slurm":
+                    publish_toml(run / "runner/gpu.toml", observed)
+                elif observed["gpu"] != record["environment"]["gpu"]:
                     raise ValueError("GPU runtime changed after launch validation")
             execute(Path(sys.argv[2]))
     except Exception as exc:

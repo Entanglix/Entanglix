@@ -1450,6 +1450,7 @@ def _read_attempt(run: Path) -> dict:
             ("reconciliation", "runner/reconciled.toml"),
             ("abort_request", "runner/abort.toml"),
             ("slurm", "runner/slurm.toml"),
+            ("gpu_check", "runner/gpu.toml"),
             ("result", "result.toml"),
         ):
             if (run / name).exists():

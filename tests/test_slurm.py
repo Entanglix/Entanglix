@@ -17,10 +17,14 @@ import pytest
 import tomli_w
 from test_calibrate import sweep_points, write_spec
 from test_control import control_files as control_files
+from test_control_investigations import plugin_repository as plugin_repository
+from test_installation import fake_installation, plugin_project
 from test_investigation_admission import study as study
+from test_simulate import gpu_repository as gpu_repository
 from test_simulate import protocol_files
 from test_sweep import sweep_files
 
+from entanglix import installation
 from entanglix import slurm as slurm_jobs
 from entanglix.corrector.verification import check_run
 from entanglix.investigations import read_investigation, stop_investigation
@@ -37,6 +41,7 @@ from entanglix.runner import (
     publish_toml,
     read_run,
     record_reconciliation,
+    rerun,
     run_script,
 )
 
@@ -105,7 +110,7 @@ def slurm(tmp_path, monkeypatch):
     commands = folder / "bin"
     commands.mkdir(parents=True)
     source = (Path(__file__).parent / "data/slurm_stand_in.py").read_text()
-    for name in ("sbatch", "squeue", "scancel", "release"):
+    for name in ("sbatch", "squeue", "scancel", "srun", "nvidia-smi", "release"):
         (commands / name).write_text(f"#!{sys.executable}\n{source}")
         (commands / name).chmod(0o755)
     settings = tmp_path / "config/entanglix/slurm.toml"
@@ -130,8 +135,8 @@ def slurm(tmp_path, monkeypatch):
     stand_in = Slurm(folder, settings)
     yield stand_in
     for job in stand_in.jobs():
-        run = Path(job["output"]).parents[1]
         if "group" in job:
+            run = Path(job["output"]).parents[1]
             stand_in.signal(run, signal.SIGCONT)
             stand_in.signal(run, signal.SIGKILL)
 
@@ -521,3 +526,130 @@ def test_a_queued_job_does_not_compute_after_a_stop_or_deadline(
     record = finished(run)
     assert record["status"] == "aborted" and "start" not in record
     assert ("deadline has passed" if reason == "deadline" else "stop") in record["log_tail"]
+
+
+@pytest.fixture
+def gpu_control(slurm, control_files, plugin_repository, tmp_path, monkeypatch):
+    """Launch a control job for a GPU from a login node without one."""
+    protocol, definition = control_files
+    definition.update(solver={"backend": "fixture"}, needs={"device": "cuda"})
+    definition["pulse"]["T"] = 10.0
+    protocol.write_text(tomli_w.dumps(definition))
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+
+    def launch():
+        return control(protocol, runs_root=tmp_path / "runs", repository=plugin_repository)
+
+    with pytest.raises(ValueError, match=r"slurm\.toml needs cuda = \[...\]"):
+        launch()
+    assert slurm.jobs() == []
+    with slurm.settings.open("a") as settings:
+        settings.write('cuda = ["--gres=gpu:1"]\n')
+    return launch
+
+
+def test_a_gpu_job_records_its_nodes_gpu_and_a_replay_compares_it(
+    slurm, gpu_control, plugin_repository
+):
+    done = gpu_control()
+    record = read_run(Path(done["path"]))
+    assert done["exit_code"] == 0, record["log_tail"]
+    assert "--gres=gpu:1" in slurm.jobs()[0]["arguments"]
+    assert record["manifest"]["environment"]["gpu"]["driver"] == "unobserved"
+    assert record["gpu_check"]["device_uuid"] == "GPU-node"
+    assert record["gpu_check"]["gpu"]["driver"] == "595.1"
+    assert record["start"]["gpu_devices"] == ["GPU-node"]
+    assert record["finished"]["usage"]["gpu_seconds"] > 0
+    replays = []
+    for driver in ("595.1", "600.2"):
+        (slurm.folder / "driver").write_text(driver)
+        replays.append(rerun(Path(done["path"]), repository=plugin_repository)["replay"])
+    assert [replay["environment_matches"] for replay in replays] == [True, False]
+
+
+@pytest.mark.parametrize("fault", ["no device", "failed check"])
+def test_a_failed_gpu_check_ends_the_job_before_it_computes(slurm, gpu_control, fault):
+    query = slurm.folder / "bin/nvidia-smi"
+    if fault == "no device":
+        query.write_text("#!/bin/sh\necho 'driver not loaded' >&2\nexit 9\n")
+    else:
+        query.write_text("#!/bin/sh\ncase $* in *driver*) exit 9;; esac\necho GPU-node\n")
+    done = gpu_control()
+    record = read_run(Path(done["path"]))
+    assert (done["status"], done["exit_code"]) == ("failed", 64)
+    expected = "GPU selection failed" if fault == "no device" else "GPU environment rejected"
+    assert expected in record["log_tail"], record["log_tail"]
+    assert "gpu_check" not in record
+    assert not (Path(done["path"]) / "artifacts/plugin-started").exists()
+
+
+@pytest.fixture
+def installed(tmp_path, monkeypatch):
+    """An installed version on a login node, whose job environment reports what `report` holds."""
+    root = fake_installation(tmp_path / "data/0.1.0")
+    python = root / ".venv-runner/bin/python"
+    python.parent.mkdir(parents=True)
+    python.write_text('#!/bin/sh\nif [ -f "$0.report" ]; then cat "$0.report" >&2; exit 1; fi\n')
+    python.chmod(0o755)
+    monkeypatch.setattr(installation, "_sync_runner", lambda *_: None)
+    return root
+
+
+@pytest.mark.parametrize("report", [None, "ValueError: GPU check failed: no library"])
+def test_the_gpu_component_is_checked_in_a_slurm_job(slurm, installed, monkeypatch, report):
+    with pytest.raises(ValueError, match="needs NVIDIA driver 580 or newer .none found"):
+        installation.add_component("gpu", installed)
+    slurm.settings.write_text('cuda = ["--gres=gpu:1", "--time=600"]\n')
+    assert "components add gpu" in installation.status(installed)["can_add"]["gpu"]
+    if report:
+        (installed / ".venv-runner/bin/python.report").write_text(f"Traceback\n{report}\n")
+    run = subprocess.run
+
+    def while_checking(command, **options):
+        if command[0] == "srun":
+            # The component is recorded, and other launches go on, before the queue is over.
+            assert installation.components(installed)["components"] == ["base", "gpu"]
+            installation.environment_lease(installed).close()
+        return run(command, **options)
+
+    monkeypatch.setattr(subprocess, "run", while_checking)
+    [check] = installation.add_component("gpu", installed)["gpu_check"]
+    assert check == ({"status": "failed", "detail": report} if report else {"status": "passed"})
+    [job] = slurm.jobs()
+    assert job["name"] == "entanglix-gpu-check"
+    assert job["arguments"][:3] == ["--gres=gpu:1", "--time=600", "--time=5"]
+
+
+def test_the_installation_is_kept_while_slurm_has_a_job(slurm, installed, script, tmp_path):
+    slurm.behave("hold")
+    run = submitted(script())
+    project = plugin_project(tmp_path / "plugin")
+    changes = [
+        lambda: installation.add_component("piccolo", installed),
+        lambda: installation.add_plugin(project, installed),
+        lambda: installation.remove_plugin("my-plugin", installed),
+        lambda: installation.remove_version("0.1.0", installed),
+    ]
+    for change in changes:
+        with pytest.raises(ValueError, match=r"Slurm still has 1 Entanglix job\(s\)"):
+            change()
+    slurm.behave("silent")
+    with pytest.raises(OSError, match="Unable to contact"):
+        changes[0]()
+    slurm.release()
+    assert finished(run)["status"] == "completed"
+    wait_for(lambda: not slurm_jobs.jobs())
+    assert installation.remove_version("0.1.0", installed, tmp_path)["removed"] == "0.1.0"
+
+
+@pytest.mark.gpu
+def test_a_gpu_simulation_in_slurm_records_its_libraries(slurm, gpu_repository, tmp_path):
+    (slurm.folder / "bin/nvidia-smi").unlink()
+    slurm.settings.write_text('cuda = ["--gres=gpu:1"]\n')
+    path, _ = protocol_files(tmp_path / "files", device="cuda")
+    done = simulate(path, runs_root=tmp_path / "runs", repository=gpu_repository)
+    record = read_run(Path(done["path"]))
+    assert done["exit_code"] == 0, record["log_tail"]
+    assert record["result"]["engine"] == "cudensitymat"
+    assert "unobserved" not in record["gpu_check"]["gpu"].values()
+    assert rerun(Path(done["path"]), repository=gpu_repository)["replay"]["environment_matches"]

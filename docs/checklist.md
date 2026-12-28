@@ -294,9 +294,9 @@ The [M4 guide](m4-guide.md) records the implementation approach; [ADR-0005](adr/
 - [x] Every kind of launch runs through Slurm with the same commands, MCP tools and input files; a wrong input is refused before submission, and edits after submission do not change the job ([tests](../tests/test_slurm.py), [MCP](../tests/test_mcp.py))
 - [x] Run status, waiting, abort, and reconciliation cover queued, running, refused, cancelled, and lost jobs; a lost job is never completed ([tests](../tests/test_slurm.py))
 - [x] Investigation stops, deadlines, and limits hold for queued and running jobs ([tests](../tests/test_slurm.py))
-- [ ] GPU jobs launch without a local GPU, check their GPU before computing, and record the versions observed there; the GPU component can be added and checked from a login node
-- [ ] The installation cannot change while its jobs are queued or running
-- [ ] Without Slurm settings, the existing tests pass unchanged; the Slurm tests run on a workstation with stand-in Slurm commands
+- [x] GPU jobs launch without a local GPU, check their GPU before computing, and record the versions observed there; the GPU component can be added and checked from a login node ([tests](../tests/test_slurm.py))
+- [x] The installation cannot change while its jobs are queued or running ([tests](../tests/test_slurm.py))
+- [x] Without Slurm settings, the existing tests pass unchanged; the Slurm tests run on a workstation with stand-in Slurm commands ([stand-ins](../tests/data/slurm_stand_in.py))
 - [ ] Contract, roadmap, ADRs, and operational references describe cluster execution
 - [ ] One documented smoke run on a real cluster from a clean installation
 - [ ] Applicable quality evidence recorded

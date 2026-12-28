@@ -8,6 +8,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -81,6 +82,15 @@ def jobs() -> dict[str, dict]:
             }
     _answer = time.monotonic(), found
     return found
+
+
+def refuse_queued_jobs() -> None:
+    """Refuse a change of the installation while Slurm has jobs, whose locks are not visible here."""
+    if _settings_path().exists() and (found := jobs()):
+        raise ValueError(
+            f"Slurm still has {len(found)} Entanglix job(s), listed by `squeue --me`; "
+            "change the installation after they end"
+        )
 
 
 def status(run: Path, records: dict) -> str:
@@ -200,6 +210,7 @@ def cancel(run: Path) -> None:
 def main() -> int:
     """Run a submitted job on its compute node, as its launch recorded it."""
     from entanglix.installation import hold_use_lock
+    from entanglix.protocols.simulate import device_lease
 
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     run = Path(sys.argv[1])
@@ -216,7 +227,10 @@ def main() -> int:
         try:
             hold_use_lock()
             repository = Path(submission["repository"])
-            with runner.job_environment(repository, submission["module"]) as job:
+            with (
+                runner.job_environment(repository, submission["module"]) as job,
+                tempfile.TemporaryDirectory(prefix="entanglix-") as state,
+            ):
                 installed = runner.installed_distributions(runner.runner_packages(repository))
                 if installed != manifest["environment"]["distributions"]:
                     raise ValueError("installed packages changed after the launch")
@@ -225,12 +239,18 @@ def main() -> int:
                 )
                 if "subsystems" in submission:
                     job.variables["ENTANGLIX_SUBSYSTEMS"] = submission["subsystems"]
-                result = job.execute(
-                    owner,
-                    timeout_seconds=submission.get("timeout_seconds"),
-                    job_input=submission["job_input"],
-                    validate_result=validate_result,
-                )
+                # Slurm gives the GPU to this job alone; earlier jobs' records do not concern it.
+                os.environ["XDG_STATE_HOME"] = state
+                with device_lease(manifest["device"], job) as gpu:
+                    if gpu is not None:
+                        gpu.bind_run(owner)
+                    result = job.execute(
+                        owner,
+                        timeout_seconds=submission.get("timeout_seconds"),
+                        job_input=submission["job_input"],
+                        gpu=gpu,
+                        validate_result=validate_result,
+                    )
         except (Exception, KeyboardInterrupt) as exc:
             status = "aborted" if isinstance(exc, KeyboardInterrupt) else "failed"
             result = _end_unstarted(owner, runner.failure_message(exc), status)

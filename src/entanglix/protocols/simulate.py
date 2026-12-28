@@ -6,7 +6,7 @@ import os
 import sys
 import tempfile
 import tomllib
-from contextlib import nullcontext
+from contextlib import contextmanager
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Annotated, Literal
@@ -262,7 +262,7 @@ def compile_base(
     canonical = spec.frozen_document()
     (directory / "simulate.toml").write_text(tomli_w.dumps(canonical))
     gpu_check = None
-    if spec.needs.device == "cuda":
+    if spec.needs.device == "cuda" and slurm.settings() is None:
         descriptor = os.environ.get("ENTANGLIX_GPU_LOCK_FD")
         if descriptor is None:
             raise ValueError("GPU launch check requires the inherited device lock")
@@ -335,6 +335,22 @@ def simulate(
     )
 
 
+@contextmanager
+def device_lease(device: str, job):
+    """The GPU of a CUDA job, named in the job's variables; with Slurm, its compute node takes it."""
+    if slurm.executor(device) == "slurm" or device != "cuda":
+        yield None
+        return
+    with acquire_gpu(select_gpu()) as gpu:
+        job.variables.update(
+            CUDA_VISIBLE_DEVICES=gpu.device,
+            JAX_PLATFORMS="cuda,cpu",
+            XLA_PYTHON_CLIENT_PREALLOCATE="false",
+            ENTANGLIX_GPU_LOCK_FD=str(gpu.fileno()),
+        )
+        yield gpu
+
+
 def _launch_protocol(
     protocol,
     *,
@@ -370,18 +386,11 @@ def _launch_protocol(
             device = SimulationSpec.model_validate(document).needs.device
     except (OSError, ValueError) as exc:
         raise ValueError(f"{operation} rejected: {exc}") from exc
+    # The gate loads plugins, so it sees the job's CUDA settings.
     with (
         job_environment(repository, f"entanglix.protocols._{operation}_job") as job,
-        acquire_gpu(select_gpu()) if device == "cuda" else nullcontext() as gpu,
+        device_lease(device, job) as gpu,
     ):
-        # The gate loads plugins, so it sees the job's CUDA settings.
-        if gpu is not None:
-            job.variables.update(
-                CUDA_VISIBLE_DEVICES=gpu.device,
-                JAX_PLATFORMS="cuda,cpu",
-                XLA_PYTHON_CLIENT_PREALLOCATE="false",
-                ENTANGLIX_GPU_LOCK_FD=str(gpu.fileno()),
-            )
         with tempfile.TemporaryDirectory(prefix=f"entanglix-{operation}-") as scratch:
             gate = job.check(
                 {
@@ -524,9 +533,12 @@ def _rerun_protocol(run, *, operation, repository=None, runs_root=None):
         else None,
         replay_source=run,
     )
-    replay = _read_attempt(Path(result["path"]))["manifest"]
+    replayed = _read_attempt(Path(result["path"]))
+    replay = replayed["manifest"]
     result["replay"] = {
-        "code_matches": replay["code"] == record["manifest"]["code"],
-        "environment_matches": replay["env_hash"] == record["manifest"]["env_hash"],
+        "code_matches": replay["code"] == manifest["code"],
+        # A compute node's GPU is not known when the manifest is written.
+        "environment_matches": replay["env_hash"] == manifest["env_hash"]
+        and replayed.get("gpu_check", {}).get("gpu") == record.get("gpu_check", {}).get("gpu"),
     }
     return result
