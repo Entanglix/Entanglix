@@ -265,6 +265,15 @@ def test_refresh_moves_the_project_to_the_newer_installation(tmp_path):
     (directory / ".entanglix/project.toml").write_text(tomli_w.dumps(previous))
     (directory / "notes.md").write_text("mine\n")
     newer = installed(tmp_path / "0.2.0", version="0.2.0")
+    # The user's own folder or link among the copies stops the refresh before any change.
+    mine = directory / "reference/operations/mine"
+    for add, remove in ((mine.mkdir, mine.rmdir), (lambda: mine.symlink_to(root), mine.unlink)):
+        add()
+        before = sorted(directory.rglob("*"))
+        with pytest.raises(ValueError, match="reference/operations exists"):
+            setup_project(directory, refresh=True, root=newer)
+        assert sorted(directory.rglob("*")) == before
+        remove()
     (directory / ".mcp.json").unlink()  # A missing file is restored, not a conflict.
     setup_project(directory, refresh=True, root=newer)
     record = project_record(directory)

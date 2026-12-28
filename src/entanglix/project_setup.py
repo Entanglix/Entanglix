@@ -206,8 +206,8 @@ def setup_project(
             continue
         if name in links and state[0] == "other":
             # A folder that holds only files setup wrote gives way to the link.
-            inside = [path for path in (directory / name).rglob("*") if not path.is_dir()]
-            if inside and {str(path.relative_to(directory)) for path in inside} <= owned.keys():
+            inside = {f"{name}/{path.name}" for path in (directory / name).iterdir()}
+            if inside and inside <= owned.keys():
                 continue
         if name not in owned:
             conflicts.append(f"{name} exists and was not written by setup")
