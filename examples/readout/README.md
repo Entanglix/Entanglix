@@ -34,6 +34,7 @@ The loss grows with the drive and with |χ|, as expected. Twice the amplitude ca
 
 - **Levels and integration.** More levels and tighter tolerances changed the tested readout and decay results by less than `1e-6`. A second program, dynamiqs, agreed within the same limit at the points that were compared.
 - **Rotating frame.** The coherence grid uses the rotating-wave approximation. Against the lab frame, the coherence after 100 ns was wrong by up to `4e-4` at the points compared. So the first step at `EJ = 12 GHz`, a loss of `8e-4`, is not resolved.
+- **Signs of the levels.** They are [arbitrary](../../docs/operations/protocols.md#an-initial-state-from-a-file). The coherences here, also in the threshold study, belong to a negative ⟨0|`q.charge`|1⟩ at each `EJ`, as on the x86 machine that computed them. On an Arm machine it was positive at 12 and 13.5 GHz. The qubit then starts in another superposition and loses less: at 13.5 GHz, the coherence is 0.995949 at a drive of 0.001 GHz, and 0.992639 at 0.002 GHz.
 - **Checks.** The requested checks passed. They test short pieces of the evolution within its own frame, and they do not test the rotating-wave approximation.
 
 **What this does not show.** The drive is weak, with at most 0.12 photons in the resonator. A real measurement uses many more. The coherence also contains relaxation, so it is not a pure dephasing rate.

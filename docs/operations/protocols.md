@@ -121,6 +121,8 @@ resonator[0] = 1
 np.savez("state.npz", psi=np.kron(qubit, resonator))
 ```
 
+**The signs of the kept levels are arbitrary.** They can differ between machines, and between the points of a sweep. So the same array can mean |0⟩ − |1⟩ instead of |0⟩ + |1⟩, which is another state, and a drive can affect it differently. No check reports this. Before you compare such results, compare the sign of a matrix element between the two levels, such as ⟨0|`q.charge`|1⟩, from [`load_system`](python.md#load-a-model) with the same parameters.
+
 ### Carriers
 
 A drive without a carrier is constant within each interval. With one, its coefficient is `A(t) cos(2π f t + φ)`, where `A` is the amplitude above, `f` is `frequency_ghz` and φ is `phase_rad`, zero by default. The phase runs with absolute time, across intervals too.
