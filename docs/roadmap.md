@@ -70,10 +70,10 @@ Run plane        research_runs/<system_id>/<run_id>/ … FINISHED   (amicode run
 Verify plane     corrector, on request: integrity, convergence, pulse replay, holdout    (versioned, outside candidate workspace)
 Evidence plane   run ledger (all attempts, lineage, attempt counts) + human-promoted results catalog
 Harness plane    entanglix CLI  ⇄  MCP server  ⇄  skills + research instructions  ⇄  Codex (or any runtime)
-Executors        local GPU │ Slurm │ Kubernetes   (artifacts mirrored back; large arrays stay on the cluster)
+Executors        local │ Slurm   (run directories on storage that login and compute nodes share)
 ```
 
-Development and testing run on the owner's workstation with one coordinating agent and one active GPU job by default; a job may still batch calculations. Research runs may also use a cluster through its scheduler (Block 9). Both follow the cooperative trust model in contract §7: unique run directories, frozen inputs, runner-owned history, cancellation, and executor-native timeouts and GPU allocation prevent accidental interference. Supported CLI/MCP paths enforce declared checks and any configured limits. This deployment does not claim containment of arbitrary shell/code bypass. Multi-agent concurrency, a grant issuer, a reservation service, and OS-enforced GPU/credential separation are not prerequisites; stronger deployment guarantees are scoped when needed.
+Development and testing run on the owner's workstation with one coordinating agent and one active GPU job by default; a job may still batch calculations. Research runs may also use a cluster through Slurm (Block 9). Both follow the cooperative trust model in contract §7: unique run directories, frozen inputs, runner-owned history, cancellation, and executor-native timeouts and GPU allocation prevent accidental interference. Supported CLI/MCP paths enforce declared checks and any configured limits. This deployment does not claim containment of arbitrary shell/code bypass. Multi-agent concurrency, a grant issuer, a reservation service, and OS-enforced GPU/credential separation are not prerequisites; stronger deployment guarantees are scoped when needed.
 
 The workflow plane composes available protocols around a research question. Sweep/search is usable independently; control and calibration extend the available workflows. The detailed invariants behind this diagram — object model, engine-selection table, run directory and exit codes, solver and integrator protocols, corrector checks — belong in [`../HARNESS_CONTRACT.md`](../HARNESS_CONTRACT.md) §1–§3.
 
@@ -205,9 +205,10 @@ The evaluation protocol names a scripted experiment-selection policy, comparable
 ### Block 9 — Cluster Executor
 
 - **Depends on:** Blocks 3–5. Build when remote compute is needed; it does not gate local exploration or control.
-- Slurm or Kubernetes executor behind the same `Executor` interface as local; artifact mirroring (small arrays back, large arrays referenced by path + digest); warming and lost-contact timeouts; abort. Use the scheduler's time limits, GPU allocation, cancellation, and accounting rather than Entanglix equivalents; retain lineage. Define any stronger access/isolation guarantees required by the deployment before claiming them.
-- Development and tests stay on the workstation: one executor test suite runs against the local executor and a stubbed scheduler (fake submit/status/accounting commands). Acceptance adds one documented smoke run on the target cluster.
-- **Done when:** `sweep` runs unchanged on the cluster and locally; the executor test suite passes locally against the stubbed scheduler; a lost job terminates as `aborted`, never as `completed`; usage comes from scheduler accounting and recovery diagnostics are recorded.
+- Jobs go to Slurm from the user's session on a login node, with the same commands, MCP tools, input files and records as on a workstation. Checks and admission stay in the session, and the same runner computes on a compute node. The site's options are one settings file; no site is named in code.
+- Use Slurm's queue, time limits, GPU allocation, and cancellation rather than Entanglix equivalents; the runner measures usage. Define any stronger access/isolation guarantees required by the deployment before claiming them.
+- Development and tests stay on the workstation, with stand-in Slurm commands. Acceptance adds one documented smoke run on a real cluster.
+- **Done when:** every kind of launch gives the same result on the cluster and locally; status, waiting, abort, and recovery cover queued and running jobs; a lost job is never read as `completed`; the tests pass locally with the stand-ins, and the smoke run passes.
 
 ### Block 10 — Protocol `calibrate`
 
@@ -280,7 +281,7 @@ Supporting milestones are scheduled by their dependencies and research need:
 
 | Milestone | Blocks | Exit |
 |---|---|---|
-| S1 — Cluster execution | Block 9 | same sweep on the scheduler; executor tests pass locally against a stubbed scheduler; scheduler accounting and failure handling demonstrated |
+| S1 — Cluster execution | Block 9 | same sweep through Slurm; tests pass locally with stand-in Slurm commands; failure handling demonstrated |
 | S2 — Calibration | Block 10 | standalone synthetic round trip with uncertainty and holdout evaluation; inspectable model-update proposal |
 | S3 — Results catalog | Block 11 | promoted candidate reused with lineage; pulse warm-start demonstrated when control is available |
 
@@ -313,7 +314,7 @@ Settled: project name Entanglix; command `entanglix`; runner in Python (`uv`), s
 - **Settled in [ADR-0007](adr/0007-calibration-from-spectroscopy.md):** spectroscopy first, the uniform measurement format, extraction, assignment, the fit and its uncertainty report, holdout and the calibration checks, flux binding, device-update proposals, and calibration in investigations and tools ([probe results](../tests/probes/s2_calibration_results.json)).
 - **Settled in [ADR-0008](adr/0008-results-catalog.md):** candidates as design objects, catalog records, staging and promotion with the scope of the checks that covered a candidate, lineage reads without a trial count, device reuse in jobs and investigation bases, starting pulses for control, and the catalog tools.
 - **Settled in [ADR-0009](adr/0009-published-formats.md):** one accepted input format, records that change only at a major release, implicit version 1 for formats that historically omitted `record_version`, and deferred publication of standalone formats ([probe results](../tests/probes/s4_formats_results.json)).
-- **Before Block 9:** scheduler target (Slurm or Kubernetes), remote environment, and site execution requirements when needed.
+- **Settled in [ADR-0003 §2.7](adr/0003-runs-verification-and-dispatch.md#27-jobs-in-slurm):** Slurm as the scheduler, the site's options as a settings file, submission and the state of a run, ending queued and running jobs, the GPU check on the compute node, and changes of the installation.
 - **When stronger deployment guarantees are needed:** threat model, authorization/identity mechanism, process/filesystem/network/device controls, and evidence of bypass resistance. This is not a Decision-0 or M3 prerequisite.
 
 ---

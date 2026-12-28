@@ -182,6 +182,33 @@ The stable `<UUID>.lock` file is never unlinked. Once the attempt exists, `<UUID
 
 The launch check and then the job hold the device lock continuously through `FINISHED`, so a job that survives its runner blocks reuse. Once the lock is free, a live or indeterminate recorded group still blocks reuse, and an allocation without `FINISHED` needs reconciliation even after its group disappears; missing history also blocks reuse. This is cooperative ownership, not device containment or a scheduler.
 
+## Jobs on a Slurm cluster
+
+On a cluster, work in a session on a login node. The installation, the project and your settings must be on storage that login and compute nodes share, and both must have the same processor type, because they use one job environment. One file, `~/.config/entanglix/slurm.toml` (or `entanglix/slurm.toml` under `$XDG_CONFIG_HOME`), sends jobs to Slurm. It holds your `sbatch` options for each device:
+
+```toml
+cpu = ["--account=ACCOUNT", "--partition=PARTITION", "--time=04:00:00", "--cpus-per-task=8", "--mem=16G"]
+cuda = ["--account=ACCOUNT", "--partition=PARTITION", "--time=04:00:00", "--gres=gpu:1", "--mem=32G"]
+```
+
+Every launch and requested check then goes to Slurm, with the same commands and files. The line of the declared device applies; checks run on CPU. Request one GPU. The options choose resources: ones that change how `sbatch` submits, such as `--array`, `--test-only` and `--wait`, are not supported. Without the file, and inside a Slurm job, jobs run where they are launched. For a model too large to check on the login node, launch from inside a Slurm job.
+
+**Launch.** The launch check, the frozen inputs and admission stay in your session, so a wrong input is refused at once. Then the computation is queued as `entanglix-<run_id>`. A command waits for its job and returns its exit code; Ctrl-C aborts the run, also while it is queued, and a lost connection leaves it. A declared timeout also sets the job's Slurm time limit, with five minutes for the start.
+
+**Status.** `read-run` and `list-runs` show Slurm's job number, state and reason under `slurm`.
+
+| Status | Meaning in Slurm |
+|---|---|
+| `active` | The job is queued, running or suspended |
+| `interrupted` | Slurm no longer has the job, and the run has no recorded end |
+| `unknown` | Slurm does not answer, or it may have accepted a submission whose job it does not show. Read the run again later; do not launch it again |
+
+**Ending.** `abort-run` ends a queued, running or suspended job. When Slurm's time limit ends a job, the run is aborted, and the log tail shows Slurm's reason. A job cancelled with `scancel` while it is queued reads as interrupted. `reconcile-run` settles an interrupted or unknown run, once Slurm confirms that it has no such job. A job that starts after its run was settled does not compute.
+
+**GPU.** The login node needs no GPU. `entanglix components add gpu` accepts a `cuda` line in its place, and checks the installed libraries in a short GPU job, which can wait in the queue. Interrupting the wait ends only the check. Each GPU job checks its own GPU before it computes, and records it in `runner/gpu.toml`.
+
+**Changes.** Components, plugins and versions cannot be changed while Slurm has one of your Entanglix jobs, and a job refuses packages that changed after its launch. Launch, decide on investigations and change the installation from one login node at a time: file locks may not be visible on another node. Reading and aborting work from any node.
+
 ## Location and identity
 
 The default runs root is `research_runs/` relative to the caller's working directory; `--runs-root` (Python: `runs_root=`) changes it. An attempt directory holds:
@@ -213,8 +240,10 @@ Runner records are published once and made read-only. Jobs own `result.toml` and
 
 | Record | Fields and meaning |
 |---|---|
-| `run.toml` | `record_version = 1`; `run_id`, `system_id`, `protocol`, UTC `created_at`, `parent_run_ids`, declared `needs`, selected `engine`, `device` (`cpu` or `cuda`), `executor = "local"`, `spec_sha256`, `code`, `env_hash`, and `environment`. Script `[launch]` records explicit additional `input_names` and optional `timeout_seconds`; absence means no timeout |
+| `run.toml` | `record_version = 1`; `run_id`, `system_id`, `protocol`, UTC `created_at`, `parent_run_ids`, declared `needs`, selected `engine`, `device` (`cpu` or `cuda`), `executor` (`local` or `slurm`), `spec_sha256`, `code`, `env_hash`, and `environment`. Script `[launch]` records explicit additional `input_names` and optional `timeout_seconds`; absence means no timeout |
 | `runner/started.toml` | `record_version`, UTC `started_at`, positive `process_group`, and `gpu_devices` (device identifiers; empty for CPU). Published before computation starts |
+| `runner/submission.toml`, `runner/slurm.toml` | In Slurm: what the compute node runs, and the `job` number. Slurm's messages go to `runner/slurm.log` |
+| `runner/gpu.toml` | In Slurm: the job's `device_uuid`, and under `gpu` its driver and library versions |
 | `runner/abort.toml` | UTC `requested_at`, published once by the abort operation; a request, not a terminal outcome |
 | `FINISHED` | `record_version`, `status`, `exit_code`, UTC `ended_at`, and `usage`: nonnegative finite `wall_seconds`, `gpu_seconds`, and `uncertain = false` |
 | `runner/reconciled.toml` | `record_version`, UTC `observed_at`, `last_observed_state`, and `usage.uncertain = true`. When a start record exists, includes its `started_at`, `process_group`, and `gpu_devices`; otherwise these fields are absent. Unknown usage is not replaced with zero |
@@ -240,7 +269,7 @@ Each run's `environment` records the lockfile SHA-256, Python version, OS, archi
 
 `env_hash` is the SHA-256 of the environment table before `env_hash` is added, serialized as UTF-8 JSON with sorted keys and compact separators, so every field above participates in the identity.
 
-Before a CUDA launch, the runner checks the selected GPU in the job environment. For every engine it confirms NVIDIA-SMI's canonical UUID and observes the driver; device ownership and the refusal of a busy device are [shared](#local-gpu-ownership). Only for `cudensitymat` does it import CuPy and cuQuantum (the `cuquantum` extra), match a CUDA-visible device, observe the loaded CUDA and native cuDensityMat versions, and initialize the native library on that device; other engines record `cuda` and `cuquantum` as `"unobserved"` and need no cuQuantum stack. Failures explain device visibility, driver access, and, for cuDensityMat, the extra. The device UUID and index are dispatch data, separate from `env_hash`. CPU runs neither run this check nor import GPU packages.
+Before a CUDA launch, the runner checks the selected GPU in the job environment. For every engine it confirms NVIDIA-SMI's canonical UUID and observes the driver; device ownership and the refusal of a busy device are [shared](#local-gpu-ownership). Only for `cudensitymat` does it import CuPy and cuQuantum (the `cuquantum` extra), match a CUDA-visible device, observe the loaded CUDA and native cuDensityMat versions, and initialize the native library on that device; other engines record `cuda` and `cuquantum` as `"unobserved"` and need no cuQuantum stack. Failures explain device visibility, driver access, and, for cuDensityMat, the extra. The device UUID and index are dispatch data, separate from `env_hash`. A job in Slurm makes this check on its compute node, so its `environment` leaves the GPU unobserved and `runner/gpu.toml` holds the versions; `rerun` compares both. CPU runs neither run this check nor import GPU packages.
 
 Code provenance requires a Git repository with a committed `HEAD`. The `code` table records `revision`, `dirty`, `patch_sha256`, and `untracked_sha256`. `changes.patch` contains the combined staged and unstaged diff from `HEAD`, including binary changes, with color disabled and fixed `a/` and `b/` prefixes regardless of Git configuration; `code/untracked/` retains all non-ignored untracked files. Untracked symlinks are rejected rather than silently copied as regular files. Ignored scripts and data must be supplied explicitly as inputs. Capture a stable working tree before dispatch.
 

@@ -36,7 +36,10 @@ A bounded `read_run` wait, capped as its tool description states, does not
 supervise or cancel that job. Each read usually costs a model request: while a
 job runs, pass the longest wait the cap allows instead of reading repeatedly.
 When the user will resume the session after the job, end the turn with the run
-path instead of waiting. Read effective terms, usage, checkpoints and open reviews
+path instead of waiting. On a Slurm cluster, a queued job is also `active`, and
+the queue can take hours: report the state shown under `slurm` and end the turn.
+`unknown` means that Slurm did not confirm the job: read the run again later and
+do not launch it again. Read effective terms, usage, checkpoints and open reviews
 at session entry. Within a session do not re-read the investigation before each
 admission: admission enforces them, and a refusal names the limit, checkpoint or
 review that blocks it. Read again after a refusal or a lost reply.

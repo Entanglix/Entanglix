@@ -25,7 +25,7 @@ Supporting milestones, scheduled by dependency and research need:
 
 | Milestone | Blocks | Status |
 |---|---|---|
-| S1 — Cluster execution | Block 9 | open |
+| S1 — Cluster execution | Block 9 | **complete** |
 | S2 — Calibration | Block 10 | **complete** |
 | S3 — Results catalog | Block 11 | **complete** |
 
@@ -286,7 +286,7 @@ The [M4 guide](m4-guide.md) records the implementation approach; [ADR-0005](adr/
 
 ## S1 — Cluster Execution (Block 9)
 
-### [ ] Block 9 — Cluster Executor
+### [x] Block 9 — Cluster Executor
 
 **Depends on:** Blocks 3–5. Schedule when remote compute is needed; local exploration and control do not wait for this block.
 
@@ -297,10 +297,10 @@ The [M4 guide](m4-guide.md) records the implementation approach; [ADR-0005](adr/
 - [x] GPU jobs launch without a local GPU, check their GPU before computing, and record the versions observed there; the GPU component can be added and checked from a login node ([tests](../tests/test_slurm.py))
 - [x] The installation cannot change while its jobs are queued or running ([tests](../tests/test_slurm.py))
 - [x] Without Slurm settings, the existing tests pass unchanged; the Slurm tests run on a workstation with stand-in Slurm commands ([stand-ins](../tests/data/slurm_stand_in.py))
-- [ ] Contract, roadmap, ADRs, and operational references describe cluster execution
-- [ ] One documented smoke run on a real cluster from a clean installation
-- [ ] Applicable quality evidence recorded
-- [ ] **Done:** the same sweep files run on a workstation and through Slurm with matching results; the Slurm tests pass with the stand-in commands; a lost job reads as interrupted, never as completed; usage is measured on the compute node, and every submitted job's Slurm number is recorded with its run
+- [x] Contract, roadmap, ADRs, and operational references describe cluster execution ([contract §7](../HARNESS_CONTRACT.md#7-execution-environments-and-trust-boundaries), [ADR-0003 §2.7](adr/0003-runs-verification-and-dispatch.md#27-jobs-in-slurm), [run reference](operations/runs.md#jobs-on-a-slurm-cluster))
+- [x] One documented smoke run on a real cluster from a clean installation ([script](../tests/probes/slurm_smoke.py), [results](../tests/probes/slurm_smoke_results.json))
+- [x] Applicable quality evidence recorded ([tests](../tests/test_slurm.py), [smoke run](../tests/probes/slurm_smoke_results.json))
+- [x] **Done:** the same sweep files run on a workstation and through Slurm with matching results; the Slurm tests pass with the stand-in commands; a lost job reads as interrupted, never as completed; usage is measured on the compute node, and every submitted job's Slurm number is recorded with its run
 
 ---
 

@@ -192,7 +192,8 @@ the runner rechecks the admitted attempt's deadline under the investigation lock
 and publishes its start record before releasing the lock. Expiry before start ends
 the attempt as aborted with no computation; expiry during execution terminates its
 process group. Admitted jobs retain their original revision and deadline when a
-new revision is approved. The local executor polls at 10 ms and gives termination
+new revision is approved. A job in Slurm can stay queued past the deadline; it ends
+as aborted when it starts. The supervisor polls at 10 ms and gives termination
 2 seconds before escalating to SIGKILL. `FINISHED` records actual wall/GPU seconds
 and deadline and job-commitment overruns; termination and cleanup can extend past
 a ceiling. Overruns compare completion time with the deadline, and execution time
@@ -308,9 +309,9 @@ Stop reasons are `evidence_completion`, `insufficient_progress`,
 `interruption`, and `review_handoff`; the note explains the case. Stopping closes
 admission and records the outstanding run IDs before cancelling their jobs.
 Running jobs and their descendants are stopped through the runner's process-group
-cancellation. A delayed attempt checks its permanent cancellation before computing
-and ends aborted, even if the investigation has since resumed. Stop output lists
-any cancellation errors; retained records and logs remain inspectable.
+cancellation, and queued ones are removed from Slurm. A delayed attempt checks its
+permanent cancellation before computing and ends aborted, even if the investigation
+has since resumed. Stop output lists any cancellation errors; retained records and logs remain inspectable.
 
 Resume is an operator decision on the effective revision, after all open reviews
 are released. It allows new admissions without reviving cancelled attempts or

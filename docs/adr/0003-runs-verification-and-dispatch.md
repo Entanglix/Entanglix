@@ -136,6 +136,19 @@ Measurements: [verification feasibility probe](../../tests/probes/m2_verificatio
 
 **Rationale:** a frame is a choice of computation, not a device property, so it belongs to the evolution input rather than the system specification. The rotating frame reduces cost; §2.4 states that no built-in check measures its approximation.
 
+### 2.7 Jobs in Slurm
+
+- A settings file in the user's home holds the site's `sbatch` options for each device. With it, every job goes to Slurm; without it, and inside a Slurm job, jobs run where they are launched. The code names no site, account, or partition, and does not interpret the options.
+- The launch gate, the frozen inputs, and admission stay in the user's session. Only the computation is submitted. The compute node takes over the recorded run in the same run directory, on storage that both nodes share, and supervises the job as a local runner does. The subsystems that the gate solved pass through the run directory and are deleted when the job ends.
+- A run is submitted once. Its job is named after the run, so a submission whose outcome is unclear can be found. A finished or reconciled run does not compute when a job for it starts late.
+- The state of a submitted run comes from Slurm and the run's own records, never from locks or process groups. Slurm is asked again before a job counts as missing. A missing job reads as `interrupted`, or as `unknown` if its submission was never confirmed, and so does a run while Slurm does not answer.
+- A runner ends its own running job. Slurm removes a queued or suspended one, and the session then records the end. Timeouts, deadlines, and usage are the runner's; Slurm's time limit follows a declared timeout.
+- The compute node checks its GPU before the job computes and records it in `runner/gpu.toml`. A replay compares this record as well as `env_hash`.
+- The installation does not change while Slurm has one of the user's Entanglix jobs. A job also refuses installed packages that differ from those recorded at its launch.
+- Launches, investigation decisions, and installation changes come from one login node at a time. Reading and aborting work from any node.
+
+**Rationale:** a check in the session answers a wrong input at once, not after the queue. Submitting again after an unclear answer could compute a run twice. File locks and process groups may be visible only on their own node, so they say nothing about a job elsewhere; locks that work between nodes would change every lock on a workstation too, for a case that one user on one login node does not meet. Slurm's accounting is not available everywhere and measures the allocation, not the job. Slurm's own deadline refuses a job whose time limit reaches past it, even one that would finish in time, so the runner checks the deadline when the job starts. No GPU is assigned when the manifest is written. All calls to Slurm are in one module; an interface for other schedulers would have one implementation.
+
 ## 3. Alternatives not adopted
 
 | Alternative | Reason |
@@ -192,6 +205,8 @@ Measurements: [verification feasibility probe](../../tests/probes/m2_verificatio
 | Solved subsystems kept in the run directory | Another stored format to keep readable, for a result that the frozen inputs give again |
 | The extras set captured when a server starts | A component added later would need every server restarted |
 | An installation using the uv, settings, and variables it inherits | An incompatible uv, a user setting, or an inherited variable could select another environment or skip synchronization |
+| Copying results back from a cluster | Login and compute nodes share the storage, so the run directory is one place |
+| Submission as an option of each launch | A forgotten option would compute on the login node |
 | Engines usable only through their installation component | A user's own CUDA engine would need the bundled GPU stack |
 
 ## 4. Consequences

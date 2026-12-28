@@ -27,8 +27,9 @@ Keep CUDA hidden in the agent session. Request GPU computation only through
 runner tools and an approved CUDA base. The operator configures the device and
 adds GPU engines to the installation. A busy GPU refuses launch before an attempt exists and consumes
 no allowance. There is no job queue: inspect existing work and wait or hand off,
-rather than repeatedly launching. CPU may be faster for small systems; make a
-performance claim only from measurements for the relevant workload.
+rather than repeatedly launching. On a Slurm cluster, GPU jobs wait in Slurm's
+queue instead, and a queued job already counts as admitted. CPU may be faster for
+small systems; make a performance claim only from measurements for the relevant workload.
 
 If ownership is unknown, do not remove locks or clear the runner's environment
 profile. Read the lost attempt and reconcile when the supported operation permits

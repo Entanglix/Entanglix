@@ -1,6 +1,6 @@
 # S1 Guide — Cluster Execution
 
-**Status:** Proposed implementation guide, for review before building.
+**Status:** Completed implementation guide. The decisions are recorded in [ADR-0003 §2.7](adr/0003-runs-verification-and-dispatch.md#27-jobs-in-slurm); completion and acceptance evidence belong to the checklist.
 **Scope:** S1, Block 9 (cluster executor), as part of 0.2.0.
 **Authority:** [roadmap](roadmap.md#block-9--cluster-executor), [ADR-0003](adr/0003-runs-verification-and-dispatch.md), and [harness contract](../HARNESS_CONTRACT.md#7-execution-environments-and-trust-boundaries). [The checklist](checklist.md#s1--cluster-execution-block-9) owns completion status and acceptance evidence.
 **Audience:** the owner and implementation agents. This is a planning document; operational docs and production agents must work without it.
@@ -154,7 +154,7 @@ Block 9 was written before a target was known. The checklist's S1 section alread
 | Contract §7, coordination | One coordinating agent | On a cluster, its launches, investigation decisions and installation changes come from one login node at a time |
 | Roadmap, Block 9 | Slurm or Kubernetes, an `Executor` interface, mirroring, warming and lost-contact timeouts | The scope of this guide |
 | ADR-0001 | The scheduler is deferred | Slurm |
-| ADR-0003 §2.2 | Local execution only | The decisions of §2, with their reasons |
+| ADR-0003 | Local execution only | The decisions of §2, with their reasons |
 
 ## 6. Layout and validation
 

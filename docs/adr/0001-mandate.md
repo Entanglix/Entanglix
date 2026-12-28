@@ -1,6 +1,6 @@
 # ADR-0001: Mandate and Constraints
 
-**Date:** 2026-09-28, revised 2026-11-15
+**Date:** 2026-09-28, revised 2026-12-27
 **Status:** Accepted — Decision 0 closed on 2026-09-28. The agreed modeling mandate, local target, numerical conventions, license, and installation are recorded in §3; concrete model schemas, supported representation details, and fixtures are recorded in [ADR-0002](0002-system-model-representation.md).
 **Purpose:** record the foundation choices needed before model construction and engine integration. Implementation starting points are distinguished from mandate decisions. Sweep metrics, investigation design, and deployment mechanisms are decided when their prerequisites are available (§4).
 
@@ -24,7 +24,7 @@ Entanglix supports expert-guided superconducting-circuit research through indepe
 | Research direction | Expert-guided formulation, bounded autonomy, independent entry points, professional quality | Accepted foundation mandate |
 | Preferred sequence | Local sweep with checks → bounded exploration → control → co-design; technical dependencies govern availability | Accepted foundation mandate |
 | Initial exploration | Runner investigations, then cooperative agent integration; progress-based continuation/stopping; calibration and cluster execution are independently scheduled | Accepted foundation mandate |
-| Execution environments | Development and testing on the owner's workstation; research runs may also use a cluster through its scheduler. One coordinating agent, one active GPU job by default on the workstation; usage recorded, limits optional, progress checkpoints govern continuation; stronger authorization/isolation follows an explicit deployment need | Accepted foundation mandate; contract §4, §7 |
+| Execution environments | Development and testing on the owner's workstation; research runs may also use a cluster through Slurm. One coordinating agent, one active GPU job by default on the workstation; usage recorded, limits optional, progress checkpoints govern continuation; stronger authorization/isolation follows an explicit deployment need | Accepted foundation mandate; contract §4, §7 |
 | First end-to-end sweep | Open-system dynamics on the local GPU; its metric is the readout example's [endpoint coherence](../../examples/readout/README.md#readout-and-purcell-cases) | Accepted foundation mandate |
 | Posture | Stage-never-promote; supported tools enforce scope/review checks, configured limits, and run ownership, and run verification checks on request, under a cooperative trust model | contract §3–§7 |
 | Out of scope | Gate-model algorithms, circuit compilation, hardware drivers, UI | Accepted foundation mandate |
@@ -42,7 +42,7 @@ Entanglix supports expert-guided superconducting-circuit research through indepe
 ### 3.2 Target local machine and environment policy
 
 - **Binds:** supported development environment and where GPU validation runs. Local execution is settled; a scheduler is not required for foundation.
-- **Decision — agreed 2026-09-28:** use the owner's current Linux workstation with an NVIDIA RTX 5090 (owner-confirmed) as the initial verification environment. Support one documented local GPU environment and CPU-only installation; checks run on this workstation. Select a scheduler when cluster execution is needed. GPU identity is supplied by the owner; sandbox access is not a prerequisite for selecting this target.
+- **Decision — agreed 2026-09-28:** use the owner's current Linux workstation with an NVIDIA RTX 5090 (owner-confirmed) as the initial verification environment. Support one documented local GPU environment and CPU-only installation; checks run on this workstation. Cluster execution uses Slurm ([ADR-0003 §2.7](0003-runs-verification-and-dispatch.md#27-jobs-in-slurm)). GPU identity is supplied by the owner; sandbox access is not a prerequisite for selecting this target.
 - Actual GPU/driver/toolkit compatibility and package versions are verified with engine integration: compatible package versions are pinned in `uv.lock`, and GPU, driver, CUDA, cuQuantum, Python, and engine-package observations are recorded in `docs/environment.md`. The hashed run environment record is introduced with the runner. Hardware observations do not block scaffolding; GPU agreement tests must pass before engine integration completes.
 
 ### 3.3 Units, time grid, and truncation defaults
@@ -86,7 +86,7 @@ These do not block acceptance of this foundation ADR:
 | What the harness contract leaves open: how user decisions are recorded, progress-assessment fields, checkpoints, resume behaviour, and the evaluation protocol; ordinary investigations remain research records | Decided in [ADR-0004](0004-investigations-and-agent-sessions.md) |
 | Runtime integration and research-agent instruction delivery; user-input event handling, progress reporting, runtime permission settings, and cooperative execution checks; no separate grant issuer or OS-enforced security boundary | Decided in [ADR-0004 §2.8](0004-investigations-and-agent-sessions.md#28-agent-sessions) |
 | ProblemSpec OSS verbatim vs. an additive `solver.options` table | Decided in [ADR-0005](0005-control-problems-and-solvers.md) |
-| Scheduler target, remote environment, and site execution requirements; the executor reuses the scheduler's time limits, GPU allocation, and accounting and is tested on the workstation against a stubbed scheduler | Deferred until cluster execution is needed |
+| Scheduler target, remote environment, and site execution requirements; Slurm's time limits, GPU allocation, and cancellation are reused, and the tests use stand-in Slurm commands on the workstation | Decided in [ADR-0003 §2.7](0003-runs-verification-and-dispatch.md#27-jobs-in-slurm) |
 | Explicit threat model and identity/process/filesystem/credential/network/device controls, reusing suitable platform facilities; bypass-resistance evidence is separate from cooperative conformance | Deferred until stronger deployment guarantees are needed |
 
 Agent-integration acceptance requires a declared sweep/search investigation with logged tools, evidence-driven refinement, supported reporting or review handoff, and a stagnation case that stops with useful results and next experiments. Compare scientific outcome, cost, human intervention, and continuation/stop evidence against a scripted baseline. Correct execution, declared evidence, local reliability, independent usability, and completion of the comparison are required; outperforming the baseline is not. Acceleration claims require measured comparative benefit.

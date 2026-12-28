@@ -58,7 +58,8 @@ research_runs/<system_id>/<run_id>/
   run.toml           # runner writes first: run_id, parent run IDs, spec digests,
                      # code provenance, env_hash, engine, device, executor
   runner/            # runner-owned, read-only: started.toml before the job computes
-                     # (start, GPU allocation, process group); reconciled.toml after runner loss
+                     # (start, GPU allocation, process group); reconciled.toml after runner loss;
+                     # in Slurm also the job number and gpu.toml, the GPU observed there
   spec/              # frozen system and protocol specs, authored code and data
   run.log            # job output and diagnostics
   result.toml        # job writes atomically: metrics, actual engine/solver; no check outcomes
@@ -67,12 +68,12 @@ research_runs/<system_id>/<run_id>/
 ```
 
 - The runner writes each applicable record once; jobs write only `result.toml` and `artifacts/`. Formats that historically omitted `record_version` remain implicitly version 1; their first incompatible revision carries an explicit version. Existing version fields remain required. `FINISHED.status` is `completed`, `failed`, or `aborted`. Without a valid terminal marker, a run is incomplete and cannot substantiate a completed scientific result. After runner loss, reconciliation records the last observed state and uncertain usage in `runner/reconciled.toml` and never writes `FINISHED`. Completed execution does not show that a result is accurate; requested checks provide evidence within their scope (§3).
-- `result.toml` is published by temporary-file rename. Frozen inputs include authored code and data references with versions or content digests, and a patch of uncommitted code. Record seeds, solver settings, the installed Python distributions with versions and install-record digests, and `env_hash` covering them and the pinned CUDA, cuQuantum, and driver versions. A Piccolo run also records the Julia version and executable and the digest of its pinned Julia project. Jobs sharing an environment run with the same declared extras, which change only while no launch or job uses the environment; locked dependencies are synchronized at each launch, and distributions the user installs persist.
+- `result.toml` is published by temporary-file rename. Frozen inputs include authored code and data references with versions or content digests, and a patch of uncommitted code. Record seeds, solver settings, the installed Python distributions with versions and install-record digests, and `env_hash` covering them and the pinned CUDA, cuQuantum, and driver versions. The GPU of a job in Slurm is not known when `run.toml` is written, so `runner/gpu.toml` holds its versions, and a replay compares them too. A Piccolo run also records the Julia version and executable and the digest of its pinned Julia project. Jobs sharing an environment run with the same declared extras, which change only while no launch or job uses the environment; locked dependencies are synchronized at each launch, and distributions the user installs persist.
 - A sweep is one run. Its points run inside the job, completed points remain in `artifacts/` after interruption, and a rerun is a new linked run.
 - Units and time-grid conventions are explicit; no implicit conversion. Every completed scientific result records its truncation and solver settings; convergence is checked only on request (§3). Reproduction uses determinism checks where supported and declared tolerances otherwise.
 - Exit codes follow amicode: `0` completed; `130` aborted; `64` usage/configuration/orchestrator fault; otherwise the job's return code. Run directories follow amicode's layout, terminal marker, atomic result, run-ID form, and exit codes; amicode's Julia- and control-specific fields and Run Inspector files (`index`, `latest`) are not adopted.
 - Abrupt termination retains diagnostics and incomplete-attempt history. Recovery cannot fabricate success; a rerun receives a new ID linked to the prior attempt. Each executor provides a documented recovery/rerun path.
-- Local and cluster executors share these semantics. Large arrays remain on execution storage; mirrored artifacts are integrity-checked. Lost contact never implies completion. The ledger preserves uncertain outcomes and resource accounting until reconciled.
+- Local jobs and jobs in Slurm share these semantics. Login and compute nodes see the same run directory, on shared storage. A run is submitted once, and lost contact never implies completion. The ledger preserves uncertain outcomes and resource accounting until reconciled.
 
 ## 3. Verification
 
@@ -121,8 +122,8 @@ Usage is always recorded from executor reports (§7). Limits are optional, and t
 
 | Limit | Scope | Meaning and enforcement |
 |---|---|---|
-| `timeout_seconds` | Run | Executor-native timeout: a process timer on the workstation, the scheduler time limit on a cluster |
-| `deadline` | Investigation | Absolute calendar timestamp enforced by the executor, including queued jobs: no new dispatch or job start after it; cancel pending jobs and terminate active jobs at expiry. Cap each run's timeout at the time remaining when it starts |
+| `timeout_seconds` | Run | The runner's process timer, wherever the job runs; a job in Slurm also gets a scheduler time limit from it |
+| `deadline` | Investigation | Absolute calendar timestamp: no new dispatch or job start after it, and active jobs are terminated at expiry. A job still queued in Slurm is refused when it starts. Cap each run's timeout at the time remaining when it starts |
 | `job_seconds` | Investigation | Total execution time of admitted jobs, CPU and GPU alike, including verification, retries, and failed work |
 | `job_count` | Investigation | Admitted submissions, including queued jobs, retries, and verification jobs |
 
@@ -176,16 +177,16 @@ Audit records are append-only through supported APIs and stored outside candidat
 
 ## 7. Execution environments and trust boundaries
 
-Development and testing run on a single-owner workstation; research runs may also use a cluster through its scheduler. Both follow a cooperative trust model: one owner, one coordinating agent, and scripts that use the supported runner path. This contract does not claim containment of arbitrary code, protection from an agent deliberately bypassing tools through its shell, or tamper-proof history against the owner. Coding-agent development permissions remain separate from research workflow roles.
+Development and testing run on a single-owner workstation; research runs may also use a cluster through Slurm. Both follow a cooperative trust model: one owner, one coordinating agent, and scripts that use the supported runner path. On a cluster, launches, investigation decisions and installation changes come from one login node at a time, because their file locks may not be visible on another node. This contract does not claim containment of arbitrary code, protection from an agent deliberately bypassing tools through its shell, or tamper-proof history against the owner. Coding-agent development permissions remain separate from research workflow roles.
 
 Executors provide the same guarantees from facilities that already exist:
 
-| Need | Workstation | Cluster |
+| Need | Workstation | Cluster (Slurm) |
 |---|---|---|
-| GPU exclusivity | Runner lock: one active GPU job by default, including across runner instances; a job may batch calculations; unknown process state blocks reuse until reconciled; a launch on a busy device is refused before an attempt exists | Scheduler GPU allocation |
-| Timeout and cancellation | Runner timer; signal to the job's process group and descendants | Scheduler time limit and cancellation |
-| Usage | Measured start/end times and assigned GPUs | Scheduler accounting |
-| Outputs | Local run directory | Execution storage; small artifacts mirrored back with integrity checks |
+| GPU exclusivity | Runner lock: one active GPU job by default, including across runner instances; a job may batch calculations; unknown process state blocks reuse until reconciled; a launch on a busy device is refused before an attempt exists | Slurm's GPU allocation |
+| Timeout and cancellation | Runner timer; signal to the job's process group and descendants | The same on the compute node; Slurm's time limit, and its cancellation for queued jobs |
+| Usage | Measured start/end times and assigned GPUs | The same on the compute node; the run records Slurm's job number |
+| Outputs | Local run directory | The run directory, on storage that login and compute nodes share |
 
 | Boundary | Requirement |
 |---|---|
