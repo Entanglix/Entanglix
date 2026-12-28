@@ -489,6 +489,8 @@ def create_run(
             "environment": environment,
             **investigation,
         }
+        if record["executor"] == "local" and "SLURM_JOB_ID" in os.environ:
+            record["allocation"] = {"job": os.environ["SLURM_JOB_ID"], "host": platform.node()}
         if source_entry_ids:
             record["source_entry_ids"] = list(dict.fromkeys(source_entry_ids))
         if launch is not None:
@@ -555,6 +557,11 @@ def create_run(
         return owner
 
 
+def settled(run: Path) -> bool:
+    """Whether an attempt has a recorded end or was reconciled."""
+    return any((run / name).exists() for name in ("FINISHED", "runner/reconciled.toml"))
+
+
 def record_start(
     owner: RunHandle, *, process_group: int, gpu_devices: tuple[str, ...] = ()
 ) -> None:
@@ -562,7 +569,7 @@ def record_start(
         raise ValueError("process_group must be positive")
     owner.fileno()
     run = owner.path
-    if (run / "FINISHED").exists() or (run / "runner/reconciled.toml").exists():
+    if settled(run):
         raise ValueError("a finished or reconciled attempt cannot start")
     publish_toml(
         run / "runner" / "started.toml",
@@ -657,24 +664,22 @@ def record_reconciliation(run: Path, *, last_observed_state: str) -> None:
             raise ValueError("attempt is still owned by its runner or inheriting job") from exc
         if not (run / "run.toml").exists():
             raise ValueError("attempt has no published run.toml")
+        start_path = run / "runner" / "started.toml"
+        elsewhere = slurm.elsewhere(run)
+        if elsewhere and slurm.find(run.resolve(), slurm.jobs()):
+            raise ValueError("Slurm still has the attempt's job")
+        # The run can end on another node until Slurm has answered.
         if (run / "FINISHED").exists():
             raise ValueError("a finished attempt does not need reconciliation")
-        start_path = run / "runner" / "started.toml"
-        submitted = slurm.submitted(run)
-        if submitted and run.resolve().name in slurm.jobs():
-            raise ValueError("Slurm still has the attempt's job")
         if start_path.exists():
             with start_path.open("rb") as stream:
                 start = tomllib.load(stream)
             try:
-                if submitted:
-                    raise ProcessLookupError  # Its group was another node's.
-                os.killpg(start["process_group"], 0)
-            except ProcessLookupError:
-                pass
+                # A group of another node means nothing here.
+                alive = not elsewhere and _group_alive(start["process_group"])
             except PermissionError as exc:
                 raise ValueError("cannot confirm recorded process group is gone") from exc
-            else:
+            if alive:
                 raise ValueError("recorded process group is still alive")
             start = {key: start[key] for key in ("started_at", "process_group", "gpu_devices")}
         else:
@@ -690,6 +695,7 @@ def record_reconciliation(run: Path, *, last_observed_state: str) -> None:
                 "usage": {"uncertain": True},
             },
         )
+        (run / "runner/subsystems.pickle").unlink(missing_ok=True)
     finally:
         os.close(descriptor)
 
@@ -881,9 +887,7 @@ def acquire_gpu(device: str) -> GpuLease:
             previous_run = Path(previous["run"])
             if previous.get("process_group") and _group_alive(previous["process_group"]):
                 raise ValueError(f"GPU {device} has a live recorded process group")
-            if not any(
-                (previous_run / name).exists() for name in ("FINISHED", "runner/reconciled.toml")
-            ):
+            if not settled(previous_run):
                 raise ValueError(f"GPU {device} requires reconciliation of {previous_run}")
         return GpuLease(device, None, descriptor, record_path, time.monotonic())
     except BaseException:
@@ -908,26 +912,29 @@ def _terminate_group(group: int, alive: Callable[[], bool]) -> None:
         _signal_group(group, signal.SIGKILL)
 
 
-def abort_run(run: Path) -> dict:
-    """Request abort and end this attempt's job, including orphaned and queued ones."""
-    record = _read_attempt(run)
-    submitted = slurm.submitted(run)
-    # The runner on a compute node sees the request, even while Slurm does not answer.
-    if not (
-        record["status"] in {"active", "unknown"}
-        if submitted
-        else record["status"] == "active" and "start" in record
-    ):
-        raise ValueError("only an active, started attempt can be aborted")
-    run = Path(record["path"])
-    group = None if submitted else record["start"]["process_group"]
-    if group and not _group_alive(group):
-        raise ValueError("recorded job group has already exited")
+def request_abort(run: Path) -> None:
+    """Ask a job's runner to end it; repeated requests do not replace the first event."""
     try:
         publish_toml(run / "runner/abort.toml", {"requested_at": datetime.now(UTC)})
     except FileExistsError:
-        pass  # Repeated requests do not replace the first event.
-    if submitted:
+        pass
+
+
+def abort_run(run: Path) -> dict:
+    """Request abort and end this attempt's job, including orphaned and queued ones."""
+    run = run.resolve()
+    if elsewhere := slurm.elsewhere(run):
+        # The runner on a compute node sees the request, so it does not wait for Slurm's answer.
+        possible = not settled(run)
+    else:
+        record = _read_attempt(run)
+        possible = record["status"] == "active" and "start" in record
+    if not possible:
+        raise ValueError("only an active, started attempt can be aborted")
+    if not elsewhere and not _group_alive(group := record["start"]["process_group"]):
+        raise ValueError("recorded job group has already exited")
+    request_abort(run)
+    if elsewhere:
         slurm.cancel(run)
     else:
         _terminate_group(group, lambda: _group_alive(group))
@@ -1180,8 +1187,13 @@ class JobEnvironment:
 
     def run(self, owner: RunHandle, **options) -> dict:
         """Run an admitted job here, or hand it to Slurm where its launch recorded that."""
-        if slurm.submitted(owner.path):
-            return slurm.submit(owner, self, **options)
+        if slurm.elsewhere(owner.path):
+            try:
+                return slurm.submit(owner, self, **options)
+            except KeyboardInterrupt:
+                # Slurm may have accepted the job; wait() cancels it.
+                request_abort(owner.path)
+                return {"path": str(owner.path), "exit_code": 130, "status": "unknown"}
         return self.execute(owner, **options)
 
     def execute(self, owner: RunHandle, **options) -> dict:
@@ -1464,7 +1476,7 @@ def _read_attempt(run: Path) -> dict:
             records["result"]["metrics"] = _empty_as_none(records["result"]["metrics"])
         if "finished" in records:
             status = records["finished"]["status"]
-        elif slurm.submitted(run):
+        elif slurm.elsewhere(run):
             status = slurm.status(run, records)
             if active:  # Its launch is still submitting it, or this node sees its runner.
                 status = "active"

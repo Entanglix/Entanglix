@@ -82,7 +82,7 @@ def _print_installation_result(command: str, action: str | None, result: dict) -
             label = "GPU engines" if result["component"] == "gpu" else "Piccolo solver"
             print(f"{label} {result['status']}.")
             for check in result.get("gpu_check", []):
-                print(f"GPU check on {check['device']}: {check['status']}.")
+                print(f"GPU check on {check.get('device', 'a compute node')}: {check['status']}.")
                 if check.get("detail"):
                     print(check["detail"])
         else:

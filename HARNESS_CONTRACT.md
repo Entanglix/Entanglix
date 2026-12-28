@@ -177,7 +177,7 @@ Audit records are append-only through supported APIs and stored outside candidat
 
 ## 7. Execution environments and trust boundaries
 
-Development and testing run on a single-owner workstation; research runs may also use a cluster through Slurm. Both follow a cooperative trust model: one owner, one coordinating agent, and scripts that use the supported runner path. On a cluster, launches, investigation decisions and installation changes come from one login node at a time, because their file locks may not be visible on another node. This contract does not claim containment of arbitrary code, protection from an agent deliberately bypassing tools through its shell, or tamper-proof history against the owner. Coding-agent development permissions remain separate from research workflow roles.
+Development and testing run on a single-owner workstation; research runs may also use a cluster through Slurm. Both follow a cooperative trust model: one owner, one coordinating agent, and scripts that use the supported runner path. On a cluster, launches, reconciliation, investigation decisions and installation changes come from one login node at a time, because their file locks may not be visible on another node. The same run is never aborted and reconciled at the same time. This contract does not claim containment of arbitrary code, protection from an agent deliberately bypassing tools through its shell, or tamper-proof history against the owner. Coding-agent development permissions remain separate from research workflow roles.
 
 Executors provide the same guarantees from facilities that already exist:
 

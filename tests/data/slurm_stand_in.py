@@ -2,7 +2,8 @@
 
 Installed under each command's name. The file `mode` in the folder chooses how Slurm behaves:
 `hold` queues jobs until `release`, `refuse` rejects them, `accept-unclear` and `lose-unclear`
-time out with and without having accepted the job, and `silent` answers nothing.
+time out with and without having accepted the job, `accept-killed` dies after accepting it, and
+`silent` answers nothing.
 
 `nvidia-smi` finds a GPU only inside a job, with the driver version of the file `driver`.
 """
@@ -43,7 +44,8 @@ def options(arguments):
 
 
 def node(record):
-    return {**os.environ, "SLURM_JOB_ID": record["number"], "CUDA_VISIBLE_DEVICES": "0"}
+    job = {"SLURM_JOB_ID": record["number"], "SLURMD_NODENAME": "node"}
+    return {**os.environ, **job, "CUDA_VISIBLE_DEVICES": "0"}
 
 
 def start(path, record):
@@ -77,6 +79,8 @@ def sbatch(arguments):
         save(path, record)
         if not mode():
             start(path, record)
+        if mode() == "accept-killed":
+            os.kill(os.getpid(), signal.SIGKILL)
         if mode() != "accept-unclear":
             print(number)
             return

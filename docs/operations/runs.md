@@ -191,11 +191,11 @@ cpu = ["--account=ACCOUNT", "--partition=PARTITION", "--time=04:00:00", "--cpus-
 cuda = ["--account=ACCOUNT", "--partition=PARTITION", "--time=04:00:00", "--gres=gpu:1", "--mem=32G"]
 ```
 
-Every launch and requested check then goes to Slurm, with the same commands and files. The line of the declared device applies; checks run on CPU. Request one GPU. The options choose resources: ones that change how `sbatch` submits, such as `--array`, `--test-only` and `--wait`, are not supported. Without the file, and inside a Slurm job, jobs run where they are launched. For a model too large to check on the login node, launch from inside a Slurm job.
+Every launch and requested check then goes to Slurm, with the same commands and files. The line of the declared device applies; checks run on CPU. Request one GPU. The options choose resources: ones that change how `sbatch` submits, such as `--array`, `--test-only` and `--wait`, are not supported. Without the file, and on the node of a Slurm job, jobs run where they are launched. For a model too large to check on the login node, launch from inside a Slurm job. The shell that `salloc` opens can still be on the login node; start the launch there with `srun`.
 
 **Launch.** The launch check, the frozen inputs and admission stay in your session, so a wrong input is refused at once. Then the computation is queued as `entanglix-<run_id>`. A command waits for its job and returns its exit code; Ctrl-C aborts the run, also while it is queued, and a lost connection leaves it. A declared timeout also sets the job's Slurm time limit, with five minutes for the start.
 
-**Status.** `read-run` and `list-runs` show Slurm's job number, state and reason under `slurm`.
+**Status.** `read-run` and `list-runs` show Slurm's job number, state and reason under `slurm`. A run launched inside a Slurm job records that job's number and node. Read from another node, it is `active` while the job lasts, unless it has a recorded end.
 
 | Status | Meaning in Slurm |
 |---|---|
@@ -207,7 +207,7 @@ Every launch and requested check then goes to Slurm, with the same commands and 
 
 **GPU.** The login node needs no GPU. `entanglix components add gpu` accepts a `cuda` line in its place, and checks the installed libraries in a short GPU job, which can wait in the queue. Interrupting the wait ends only the check. Each GPU job checks its own GPU before it computes, and records it in `runner/gpu.toml`.
 
-**Changes.** Components, plugins and versions cannot be changed while Slurm has one of your Entanglix jobs, and a job refuses packages that changed after its launch. Launch, decide on investigations and change the installation from one login node at a time: file locks may not be visible on another node. Reading and aborting work from any node.
+**Changes.** Components, plugins and versions cannot be changed while Slurm has one of your Entanglix jobs, and a job refuses packages that changed after its launch. Runs launched inside a Slurm job are not seen by this check: change the installation when none is running. Launch, reconcile, decide on investigations and change the installation from one login node at a time: file locks may not be visible on another node. Reading and aborting work from any node, but never abort and reconcile the same run at the same time.
 
 ## Location and identity
 
@@ -240,7 +240,7 @@ Runner records are published once and made read-only. Jobs own `result.toml` and
 
 | Record | Fields and meaning |
 |---|---|
-| `run.toml` | `record_version = 1`; `run_id`, `system_id`, `protocol`, UTC `created_at`, `parent_run_ids`, declared `needs`, selected `engine`, `device` (`cpu` or `cuda`), `executor` (`local` or `slurm`), `spec_sha256`, `code`, `env_hash`, and `environment`. Script `[launch]` records explicit additional `input_names` and optional `timeout_seconds`; absence means no timeout |
+| `run.toml` | `record_version = 1`; `run_id`, `system_id`, `protocol`, UTC `created_at`, `parent_run_ids`, declared `needs`, selected `engine`, `device` (`cpu` or `cuda`), `executor` (`local` or `slurm`), for a run launched inside a Slurm job `allocation` (that job's number `job` and node `host`), `spec_sha256`, `code`, `env_hash`, and `environment`. Script `[launch]` records explicit additional `input_names` and optional `timeout_seconds`; absence means no timeout |
 | `runner/started.toml` | `record_version`, UTC `started_at`, positive `process_group`, and `gpu_devices` (device identifiers; empty for CPU). Published before computation starts |
 | `runner/submission.toml`, `runner/slurm.toml` | In Slurm: what the compute node runs, and the `job` number. Slurm's messages go to `runner/slurm.log` |
 | `runner/gpu.toml` | In Slurm: the job's `device_uuid`, and under `gpu` its driver and library versions |

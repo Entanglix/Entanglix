@@ -6,7 +6,7 @@ import os
 import pwd
 import re
 import secrets
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
@@ -496,7 +496,7 @@ def _lifecycle(record, runs):
 
 def stop_investigation(path: Path, reason: str, *, note: str = "") -> dict:
     """Close admission and permanently cancel outstanding attempts before signalling jobs."""
-    from entanglix.runner import abort_run
+    from entanglix.runner import abort_run, request_abort
 
     if reason not in STOP_REASONS:
         raise ValueError(f"stop reason must be one of: {', '.join(STOP_REASONS)}")
@@ -518,6 +518,11 @@ def stop_investigation(path: Path, reason: str, *, note: str = "") -> dict:
             note=note,
             runs=[run.name for run in outstanding],
         )
+    for run in outstanding:
+        # Runners see this even while Slurm does not answer. A failure is reported below.
+        with suppress(OSError, ValueError):
+            if slurm.elsewhere(run):
+                request_abort(run)
     failures = []
     for run in outstanding:
         try:
@@ -525,12 +530,12 @@ def stop_investigation(path: Path, reason: str, *, note: str = "") -> dict:
         except (OSError, ValueError) as exc:
             failures.append({"run_id": run.name, "diagnostic": str(exc)})
             continue
-        submitted = slurm.submitted(run)
-        if read["status"] == "unknown" and not submitted:
+        elsewhere = slurm.elsewhere(run)
+        if read["status"] == "unknown" and not elsewhere:
             failures.append(
                 {"run_id": run.name, "diagnostic": "cannot confirm job process-group liveness"}
             )
-        elif submitted or (read["status"] == "active" and "start" in read):
+        elif elsewhere or (read["status"] == "active" and "start" in read):
             try:
                 abort_run(run)
             except ValueError:

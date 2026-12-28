@@ -2,6 +2,7 @@
 
 import math
 import os
+import platform
 import re
 import shlex
 import shutil
@@ -34,8 +35,8 @@ def _settings_path() -> Path:
 def settings() -> dict | None:
     """The user's sbatch options by device, or None where jobs run in this session."""
     path = _settings_path()
-    # A launch made inside a Slurm job runs in that job.
-    if "SLURM_JOB_ID" in os.environ or not path.exists():
+    # A launch made on a job's node runs in that job. An allocation's shell can be elsewhere.
+    if "SLURMD_NODENAME" in os.environ or not path.exists():
         return None
     return runner._load_record(path)
 
@@ -51,9 +52,12 @@ def executor(device: str) -> str:
     return "slurm"
 
 
-def submitted(run: Path) -> bool:
-    """Whether a run's job belongs to Slurm, so that this node's locks and processes say nothing."""
-    return runner._load_record(run / "run.toml").get("executor") == "slurm"
+def elsewhere(run: Path) -> bool:
+    """Whether a run's job is another node's, so that this node's locks and processes say nothing."""
+    manifest = runner._load_record(run / "run.toml")
+    # A launch made inside a Slurm job recorded its node: one job can have several.
+    host = manifest.get("allocation", {}).get("host", platform.node())
+    return manifest.get("executor") == "slurm" or host != platform.node()
 
 
 def _slurm(*command: str, **arguments) -> str:
@@ -63,32 +67,36 @@ def _slurm(*command: str, **arguments) -> str:
         raise NoAnswer(f"{command[0]} did not answer within 60 seconds") from exc
     if done.returncode:
         message = f"{command[0]}: {done.stderr.strip()}"
-        raise (NoAnswer if UNCLEAR.search(message) else OSError)(message)
+        unclear = done.returncode < 0 or UNCLEAR.search(message)  # Killed, or without an answer.
+        raise (NoAnswer if unclear else OSError)(message)
     return done.stdout.strip()
 
 
 def jobs() -> dict[str, dict]:
-    """Ask Slurm for the user's Entanglix jobs, by run ID."""
+    """Ask Slurm for the user's jobs, by name and by number."""
     global _answer
     listing = _slurm("squeue", "--me", "-h", f"--states={STATES}", "-o", "%A|%T|%r|%j")
     found = {}
     for line in listing.splitlines():
         number, state, reason, name = line.split("|", 3)
-        if name.startswith("entanglix-"):
-            found[name.removeprefix("entanglix-")] = {
-                "job": number,
-                "state": state,
-                "reason": reason,
-            }
+        found[name] = found[number] = {"job": number, "state": state, "reason": reason}
     _answer = time.monotonic(), found
     return found
 
 
+def find(run: Path, found: dict[str, dict]) -> dict | None:
+    """A run's job in Slurm's answer: its own, or the one it was launched in."""
+    allocation = runner._load_record(run / "run.toml").get("allocation", {})
+    return found.get(f"entanglix-{run.name}") or found.get(allocation.get("job"))
+
+
 def refuse_queued_jobs() -> None:
     """Refuse a change of the installation while Slurm has jobs, whose locks are not visible here."""
-    if _settings_path().exists() and (found := jobs()):
+    if not (_settings_path().exists() or shutil.which("squeue")):
+        return
+    if named := [name for name in jobs() if name.startswith("entanglix-")]:
         raise ValueError(
-            f"Slurm still has {len(found)} Entanglix job(s), listed by `squeue --me`; "
+            f"Slurm still has {len(named)} Entanglix job(s), listed by `squeue --me`; "
             "change the installation after they end"
         )
 
@@ -100,16 +108,17 @@ def status(run: Path, records: dict) -> str:
     asked, found = _answer
     try:
         # Only an answer that shows the job is used again: a missing job may be a new one.
-        if run.name not in found or time.monotonic() - asked > REUSE_SECONDS:
+        if find(run, found) is None or time.monotonic() - asked > REUSE_SECONDS:
             found = jobs()
     except OSError as exc:
         records["slurm"] = {**records.get("slurm", {}), "error": str(exc)}
         return "unknown"
-    if run.name in found:
-        records["slurm"] = found[run.name]
+    if job := find(run, found):
+        records["slurm"] = job
         return "active"
     # Without a recorded job number or start, the submission may still be under way.
-    return "interrupted" if records.keys() & {"slurm", "start"} else "unknown"
+    known = records.keys() & {"slurm", "start"} or "allocation" in records["manifest"]
+    return "interrupted" if known else "unknown"
 
 
 def _record_job(run: Path, number: str) -> None:
@@ -160,7 +169,7 @@ def submit(
         ).partition(";")[0]
     except NoAnswer as exc:
         try:
-            number = jobs().get(run.name, {}).get("job")
+            number = (find(run, jobs()) or {}).get("job")
         except OSError:
             number = None
         if number is None and not (run / "runner/slurm.toml").exists():
@@ -168,8 +177,6 @@ def submit(
             return {"path": str(run), "exit_code": 64, "status": "unknown", "reason": reason}
     except OSError as exc:
         return _end_unstarted(owner, f"not submitted: {exc}", "failed")
-    except KeyboardInterrupt:
-        return _end_unstarted(owner, "interrupted while submitting", "aborted")
     if number is not None:
         _record_job(run, number)
     return {"path": str(run), "exit_code": 0, "status": "active"}
@@ -179,9 +186,13 @@ def wait(result: dict) -> dict:
     """Wait for a submitted run, unless its launch is detached; Ctrl-C aborts the run."""
     from entanglix.launches import current_launch
 
-    if result["status"] != "active" or current_launch.get() is not None:
-        return result
     run = Path(result["path"])
+    if result["status"] not in {"active", "unknown"}:
+        return result
+    if (run / "runner/abort.toml").exists():
+        cancel(run)  # Requested before the submission was over.
+    elif result["status"] == "unknown" or current_launch.get() is not None:
+        return result
     while True:
         try:
             record = runner._read_attempt(run)
@@ -200,11 +211,32 @@ def cancel(run: Path) -> None:
     for state in ("PENDING", "SUSPENDED"):
         # The controller applies the filter, so a job that starts meanwhile is left to its runner.
         _slurm("scancel", "--ctld", "--me", f"--state={state}", f"--name=entanglix-{run.name}")
-    if run.name in jobs():
+    if find(run, jobs()):
         return
     with runner.own(run) as owner:
-        if not (run / "runner/started.toml").exists():
+        if not ((run / "runner/started.toml").exists() or runner.settled(run)):
             _end_unstarted(owner, "aborted while queued", "aborted")
+
+
+def check_gpu(python: Path, options: list[str], environment: dict[str, str]) -> dict:
+    """Run the GPU check in a short job and wait for it."""
+    check = subprocess.run(
+        [
+            *("srun", *options, "--time=5", "--job-name=entanglix-gpu-check"),
+            *(str(python), "-c"),
+            "from entanglix.runner import check_gpu_environment, select_gpu; "
+            "check_gpu_environment(select_gpu(), engine='cudensitymat')",
+        ],
+        env=environment,
+        capture_output=True,
+        text=True,
+    )
+    if check.returncode == 0:
+        return {"status": "passed"}
+    lines = check.stderr.strip().splitlines() or [""]
+    # srun reports the exit code after the check's own message.
+    own = [line for line in lines if not line.startswith("srun:")]
+    return {"status": "failed", "detail": (own or lines)[-1]}
 
 
 def main() -> int:
@@ -221,7 +253,7 @@ def main() -> int:
     if manifest["protocol"] == "verification":
         from entanglix.corrector.verification import verification_result as validate_result
     with runner.own(run) as owner:
-        if (run / "FINISHED").exists() or (run / "runner/reconciled.toml").exists():
+        if runner.settled(run):
             print("entanglix: the run was settled before its job started", file=sys.stderr)
             return 64
         try:

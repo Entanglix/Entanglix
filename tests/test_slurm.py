@@ -4,11 +4,14 @@ import fcntl
 import json
 import math
 import os
+import platform
 import shutil
 import signal
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -24,8 +27,9 @@ from test_simulate import gpu_repository as gpu_repository
 from test_simulate import protocol_files
 from test_sweep import sweep_files
 
-from entanglix import installation
+from entanglix import installation, launches, runner
 from entanglix import slurm as slurm_jobs
+from entanglix.cli import _print_installation_result
 from entanglix.corrector.verification import check_run
 from entanglix.investigations import read_investigation, stop_investigation
 from entanglix.launches import launch_job
@@ -34,6 +38,7 @@ from entanglix.protocols.control import control
 from entanglix.protocols.simulate import simulate
 from entanglix.protocols.sweep import sweep
 from entanglix.runner import (
+    RunHandle,
     _load_record,
     _read_attempt,
     abort_run,
@@ -120,6 +125,7 @@ def slurm(tmp_path, monkeypatch):
     monkeypatch.setenv("SLURM_STAND_IN", str(folder))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.delenv("SLURM_JOB_ID", raising=False)
+    monkeypatch.delenv("SLURMD_NODENAME", raising=False)
     monkeypatch.setattr(slurm_jobs, "_answer", (-math.inf, {}))
     flock = fcntl.flock
 
@@ -172,6 +178,11 @@ def submitted(run):
     """The admission of a detached launch comes just before its submission."""
     wait_for((run / "runner/slurm.toml").exists)
     return run
+
+
+def unlocked(run):
+    """Own a run on another node, which does not see this one's locks."""
+    return RunHandle(run, os.open(run, os.O_RDONLY))
 
 
 def only_run(root):
@@ -292,6 +303,8 @@ def test_a_job_that_starts_during_its_abort_is_recorded_once(slurm, script, monk
     ask = slurm_jobs._slurm
 
     def started_first(*command, **arguments):
+        # The runner can see the request before Slurm is asked anything.
+        assert (run / "runner/abort.toml").exists()
         if command[0] == "scancel" and slurm.jobs()[0]["state"] == "PENDING":
             slurm.release()
         return ask(*command, **arguments)
@@ -301,6 +314,102 @@ def test_a_job_that_starts_during_its_abort_is_recorded_once(slurm, script, monk
     record = finished(run)
     assert record["status"] == "aborted" and "start" in record
     assert "entanglix: abort; terminating" in record["log_tail"]
+
+
+@pytest.mark.parametrize(("node", "quiet"), [("same", 0), ("same", 1), ("another", 1)])
+def test_an_abort_during_the_submission_leaves_no_job(slurm, script, monkeypatch, node, quiet):
+    slurm.behave("hold")
+    ask = slurm_jobs._slurm
+    asked = []
+
+    def aborted_meanwhile(*command, **arguments):
+        if command[0] == "sbatch":
+            run = only_run(Path(slurm.folder).parent / "runs")
+            if node == "another":  # The launch's lock is not visible there.
+                monkeypatch.setattr(runner, "own", unlocked)
+            aborting.submit(abort_run, run)
+            # Slurm accepts the job after the abort's first question, or after it asks no more.
+            wait_for(lambda: asked and time.monotonic() - asked[-1] >= quiet)
+        answer = ask(*command, **arguments)
+        asked.append(time.monotonic())
+        return answer
+
+    monkeypatch.setattr(slurm_jobs, "_slurm", aborted_meanwhile)
+    # A detached launch does not wait for its job.
+    launch = Path(slurm.folder).parent / "launch"
+    launch.mkdir()
+    monkeypatch.setattr(launches, "current_launch", ContextVar("launch", default=launch))
+    with ThreadPoolExecutor() as aborting:
+        run = Path(script(LOOP, detached=False)["path"])
+    assert _read_attempt(run)["status"] == "aborted"
+    assert [job["state"] for job in slurm.jobs()] == ["CANCELLED"]
+
+
+def test_an_abort_leaves_a_run_that_was_reconciled_meanwhile(slurm, script, monkeypatch):
+    slurm.behave("hold")
+    run = submitted(script())
+    ask = slurm_jobs._slurm
+
+    def reconciled_meanwhile(*command, **arguments):
+        answer = ask(*command, **arguments)
+        if command[0] == "squeue" and slurm.jobs()[0]["state"] == "CANCELLED":
+            monkeypatch.setattr(slurm_jobs, "_slurm", ask)
+            record_reconciliation(run, last_observed_state="cancelled")
+        return answer
+
+    monkeypatch.setattr(slurm_jobs, "_slurm", reconciled_meanwhile)
+    abort_run(run)
+    assert (run / "runner/reconciled.toml").exists() and not (run / "FINISHED").exists()
+
+
+def test_a_run_that_ends_during_its_reconciliation_is_not_reconciled(slurm, script, monkeypatch):
+    slurm.behave("lose-unclear")
+    run = Path(script(detached=False)["path"])
+    ask = slurm_jobs._slurm
+
+    def ended_meanwhile(*command, **arguments):
+        runner.record_unstarted(unlocked(run), "ended on another node", status="aborted")
+        slurm.behave()
+        return ask(*command, **arguments)
+
+    monkeypatch.setattr(slurm_jobs, "_slurm", ended_meanwhile)
+    with pytest.raises(ValueError, match="finished attempt"):
+        record_reconciliation(run, last_observed_state="unknown")
+    assert not (run / "runner/reconciled.toml").exists()
+
+
+@pytest.mark.parametrize("state", ["not accepted", "queued", "running", "finished"])
+def test_an_interrupted_submission_is_aborted_wherever_its_job_is(
+    slurm, script, monkeypatch, state
+):
+    slurm.behave("hold" if state == "queued" else "")
+    ask = slurm_jobs._slurm
+
+    def interrupted(*command, **arguments):
+        if command[0] != "sbatch":
+            return ask(*command, **arguments)
+        if state != "not accepted":
+            ask(*command, **arguments)
+        if state == "finished":  # Another node does not see this launch's lock.
+            run = only_run(Path(slurm.folder).parent / "runs")
+            owner = unlocked(run)
+            job = subprocess.Popen(["true"], start_new_session=True)
+            job.wait()
+            runner.record_start(owner, process_group=job.pid)
+            usage = {"wall_seconds": 1, "gpu_seconds": 0}
+            runner.record_finish(owner, status="completed", exit_code=0, **usage)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(slurm_jobs, "_slurm", interrupted)
+    result = script(LOOP, detached=False)
+    if state == "finished":
+        assert (result["status"], result["exit_code"]) == ("completed", 0)
+        return
+    assert (result["status"], result["exit_code"]) == ("aborted", 130)
+    record = _read_attempt(Path(result["path"]))
+    assert "abort_request" in record and ("start" in record) == (state == "running")
+    assert (record["finished"]["usage"]["wall_seconds"] > 0) == (state == "running")
+    wait_for(lambda: not slurm_jobs.jobs())
 
 
 def test_a_lost_job_reads_as_interrupted_and_ends_a_waiting_command(slurm, script, tmp_path):
@@ -321,7 +430,9 @@ def test_a_lost_job_reads_as_interrupted_and_ends_a_waiting_command(slurm, scrip
     slurm.signal(run, signal.SIGKILL)
     output, _ = command.communicate(timeout=30)
     assert command.returncode == 64 and json.loads(output)["status"] == "interrupted"
+    (run / "runner/subsystems.pickle").touch()
     record_reconciliation(run, last_observed_state="lost")
+    assert not (run / "runner/subsystems.pickle").exists()
     record = read_run(run)
     assert record["status"] == "interrupted" and record["reconciliation"]["usage"]["uncertain"]
 
@@ -344,8 +455,9 @@ def test_a_refused_submission_is_a_failed_run_with_slurms_message(slurm, script)
     assert "Invalid account specified" in record["log_tail"] and "slurm" not in record
 
 
-def test_an_unclear_submission_is_found_by_name(slurm, script):
-    slurm.behave("accept-unclear")
+@pytest.mark.parametrize("answer", ["unclear", "killed"])
+def test_an_unclear_submission_is_found_by_name(slurm, script, answer):
+    slurm.behave(f"accept-{answer}")
     run = submitted(script())
     assert _load_record(run / "runner/slurm.toml")["job"] == slurm.jobs()[0]["number"]
     slurm.release()
@@ -476,10 +588,62 @@ def test_a_job_refuses_packages_changed_after_its_launch(slurm, script, runner_r
 
 
 def test_a_launch_inside_a_slurm_job_runs_there(slurm, script, monkeypatch):
+    # The shell of an allocation has the job's number, but can be on the login node.
     monkeypatch.setenv("SLURM_JOB_ID", "1")
+    assert slurm_jobs.executor("cpu") == "slurm"
+    monkeypatch.setenv("SLURMD_NODENAME", "node")
     result = script(detached=False)
     assert result["exit_code"] == 0 and slurm.jobs() == []
-    assert _read_attempt(Path(result["path"]))["manifest"]["executor"] == "local"
+    manifest = _read_attempt(Path(result["path"]))["manifest"]
+    assert manifest["executor"] == "local"
+    # The first published record says where the run is.
+    assert manifest["allocation"] == {"job": "1", "host": platform.node()}
+
+
+@pytest.mark.parametrize("ending", ["abort", "loss"])
+def test_a_run_of_an_allocation_is_not_judged_by_another_nodes_processes(
+    slurm, tmp_path, runner_repository, monkeypatch, ending
+):
+    (tmp_path / "job.py").write_text(LOOP)
+    allocation = slurm.folder / "1.json"
+    allocation.write_text(json.dumps({"number": "1", "name": "session", "state": "RUNNING"}))
+    command = subprocess.Popen(
+        [
+            *("entanglix", "run-script", str(tmp_path / "job.py"), "--system", str(SYSTEM)),
+            *("--runs-root", str(tmp_path / "runs")),
+        ],
+        env=os.environ
+        | {"PYTHONPATH": str(runner_repository / "src"), "SLURM_JOB_ID": "1"}
+        | {"SLURMD_NODENAME": "node"},
+        stdout=subprocess.DEVNULL,
+    )
+    run = wait_for(lambda: only_run(tmp_path / "runs"), 60)
+    wait_for((run / "artifacts/ready").exists, 60)
+    group = _load_record(run / "runner/started.toml")["process_group"]
+    with monkeypatch.context() as login_node:
+        login_node.setattr(os, "killpg", lambda *_: pytest.fail("signalled another node's group"))
+        login_node.setattr(slurm_jobs, "REUSE_SECONDS", 0)
+        # The shell that asked for the allocation has its number too.
+        login_node.setenv("SLURM_JOB_ID", "1")
+        login_node.setattr(platform, "node", lambda: "login")
+        login_node.setattr(fcntl, "flock", lambda *_: None)
+        assert _read_attempt(run)["status"] == "active"
+        assert list_runs(tmp_path / "runs")[0]["slurm"]["state"] == "RUNNING"
+        with pytest.raises(ValueError, match="Slurm still has"):
+            record_reconciliation(run, last_observed_state="too early")
+        if ending == "abort":
+            abort_run(run)
+            assert command.wait(timeout=30) == 130
+            assert _read_attempt(run)["status"] == "aborted"
+        else:
+            command.kill()
+            os.kill(group, signal.SIGKILL)
+            command.wait()
+            allocation.unlink()
+            assert _read_attempt(run)["status"] == "interrupted"
+            (run / "runner/started.toml").unlink()  # Lost before its job started.
+            assert _read_attempt(run)["status"] == "interrupted"
+            record_reconciliation(run, last_observed_state="lost")
 
 
 def linked(study, repository):
@@ -494,7 +658,9 @@ def linked(study, repository):
     return submitted(Path(launch_job("simulate", arguments)["path"]))
 
 
-def test_stopping_an_investigation_ends_queued_and_running_jobs(slurm, study, runner_repository):
+def test_stopping_an_investigation_ends_queued_and_running_jobs(
+    slurm, study, runner_repository, monkeypatch
+):
     worker = runner_repository / "src/entanglix/protocols/_plan_job.py"
     worker.write_text(
         f"{worker.read_text()}\n\ndef execute(path):\n    __import__('time').sleep(60)\n"
@@ -503,9 +669,27 @@ def test_stopping_an_investigation_ends_queued_and_running_jobs(slurm, study, ru
     wait_for((running / "runner/started.toml").exists)
     slurm.behave("hold")
     queued = linked(study, runner_repository)
+    ask = slurm_jobs._slurm
+
+    def after_the_requests(*command, **arguments):
+        assert all((run / "runner/abort.toml").exists() for run in (running, queued))
+        return ask(*command, **arguments)
+
+    monkeypatch.setattr(slurm_jobs, "_slurm", after_the_requests)
     assert stop_investigation(study[4], "user_cancellation")["cancellation_errors"] == []
     assert {finished(run)["status"] for run in (running, queued)} == {"aborted"}
     assert read_investigation(study[4])["usage"]["committed_job_seconds"] == 0
+
+
+def test_a_damaged_run_does_not_keep_an_investigation_from_stopping_the_others(
+    slurm, study, runner_repository
+):
+    slurm.behave("hold")
+    damaged, queued = (linked(study, runner_repository) for _ in range(2))
+    (damaged / "runner").rename(damaged / "lost")
+    failures = stop_investigation(study[4], "user_cancellation")["cancellation_errors"]
+    assert [failure["run_id"] for failure in failures] == [damaged.name]
+    assert finished(queued)["status"] == "aborted"
 
 
 @pytest.mark.parametrize("reason", ["stop", "deadline"])
@@ -596,7 +780,7 @@ def installed(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("report", [None, "ValueError: GPU check failed: no library"])
-def test_the_gpu_component_is_checked_in_a_slurm_job(slurm, installed, monkeypatch, report):
+def test_the_gpu_component_is_checked_in_a_slurm_job(slurm, installed, monkeypatch, capsys, report):
     with pytest.raises(ValueError, match="needs NVIDIA driver 580 or newer .none found"):
         installation.add_component("gpu", installed)
     slurm.settings.write_text('cuda = ["--gres=gpu:1", "--time=600"]\n')
@@ -613,14 +797,19 @@ def test_the_gpu_component_is_checked_in_a_slurm_job(slurm, installed, monkeypat
         return run(command, **options)
 
     monkeypatch.setattr(subprocess, "run", while_checking)
-    [check] = installation.add_component("gpu", installed)["gpu_check"]
+    result = installation.add_component("gpu", installed)
+    _print_installation_result("components", "add", result)
+    assert f"on a compute node: {'failed' if report else 'passed'}." in capsys.readouterr().out
+    [check] = result["gpu_check"]
     assert check == ({"status": "failed", "detail": report} if report else {"status": "passed"})
     [job] = slurm.jobs()
     assert job["name"] == "entanglix-gpu-check"
     assert job["arguments"][:3] == ["--gres=gpu:1", "--time=600", "--time=5"]
 
 
-def test_the_installation_is_kept_while_slurm_has_a_job(slurm, installed, script, tmp_path):
+def test_the_installation_is_kept_while_slurm_has_a_job(
+    slurm, installed, script, tmp_path, monkeypatch
+):
     slurm.behave("hold")
     run = submitted(script())
     project = plugin_project(tmp_path / "plugin")
@@ -633,6 +822,16 @@ def test_the_installation_is_kept_while_slurm_has_a_job(slurm, installed, script
     for change in changes:
         with pytest.raises(ValueError, match=r"Slurm still has 1 Entanglix job\(s\)"):
             change()
+    # Without the settings, new jobs run here, but Slurm still has this one.
+    settings = slurm.settings.read_text()
+    slurm.settings.unlink()
+    with pytest.raises(ValueError, match=r"Slurm still has 1 Entanglix job\(s\)"):
+        changes[0]()
+    # With them, a missing command is no evidence that there are no jobs.
+    slurm.settings.write_text(settings)
+    with monkeypatch.context() as bare, pytest.raises(FileNotFoundError, match="squeue"):
+        bare.setenv("PATH", str(tmp_path))
+        changes[0]()
     slurm.behave("silent")
     with pytest.raises(OSError, match="Unable to contact"):
         changes[0]()
