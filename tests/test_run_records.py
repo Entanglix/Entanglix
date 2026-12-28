@@ -19,6 +19,7 @@ from entanglix.runner import (
     capture_environment,
     create_run,
     publish_toml,
+    read_run,
     record_finish,
     record_reconciliation,
     record_start,
@@ -452,7 +453,8 @@ def test_live_group_blocks_reconciliation_even_when_lock_is_free(run_kwargs, chi
     assert read(owner.path / "runner/reconciled.toml")["process_group"] == child.pid
 
 
-def test_unknown_group_state_blocks_reconciliation(run_kwargs, monkeypatch):
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_unknown_group_state_blocks_reconciliation(run_kwargs, monkeypatch, platform):
     owner = create_run(**run_kwargs)
     record_start(owner, process_group=123)
     owner.close()
@@ -461,9 +463,11 @@ def test_unknown_group_state_blocks_reconciliation(run_kwargs, monkeypatch):
         raise PermissionError("not permitted")
 
     monkeypatch.setattr(os, "killpg", deny)
-    with pytest.raises(ValueError, match="cannot confirm"):
+    monkeypatch.setattr(sys, "platform", platform)
+    with pytest.raises(ValueError, match="cannot confirm|still alive"):
         record_reconciliation(owner.path, last_observed_state="unknown")
     assert not (owner.path / "runner/reconciled.toml").exists()
+    assert read_run(owner.path)["status"] == "unknown"
 
 
 def test_ownership_precedes_manifest_publication(run_kwargs, monkeypatch):

@@ -111,6 +111,8 @@ class Slurm:
 
 @pytest.fixture
 def slurm(tmp_path, monkeypatch):
+    if sys.platform != "linux":
+        pytest.skip("Slurm runs its jobs on Linux")
     folder = tmp_path / "slurm"
     commands = folder / "bin"
     commands.mkdir(parents=True)

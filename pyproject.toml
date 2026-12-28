@@ -22,7 +22,7 @@ differentiable-cuda = ["dynamiqs==0.3.7", "jax[cuda13]==0.12.2; sys_platform == 
 cuquantum = [
     # cuDensityMat links to CUDA libraries that its package does not declare; ctk brings them.
     "cupy-cuda13x[ctk]; sys_platform == 'linux'",
-    "qutip-cuquantum[cuda13] @ git+https://github.com/Jecinoris/qutip-cuquantum@3f4351f185b8e18ee0b647235188b225068bd4e3 ; sys_platform == 'linux'",
+    "qutip-cuquantum[cuda13] @ git+https://github.com/Jecinoris/qutip-cuquantum@960a649aae5dbace200f3125686d309ebcb1a430 ; sys_platform == 'linux'",
 ]
 mcp = ["mcp>=2.3,<3"]
 

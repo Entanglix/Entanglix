@@ -194,6 +194,34 @@ def test_interrupting_supervisor_aborts_job_and_descendants(cpu_job, stop_signal
         os.killpg(record["start"]["process_group"], 0)
 
 
+@pytest.mark.parametrize("runner_lost", [False, True])
+def test_abort_from_another_sandbox_on_macos(cpu_job, monkeypatch, runner_lost):
+    """The caller may not signal the job, but its runner sees the request."""
+    launch, runs = cpu_job
+    supervisor = launch(LOOP)
+    run = wait_for(lambda: active_attempt(runs))
+    if runner_lost:
+        supervisor.kill()
+        supervisor.communicate(timeout=5)
+    killpg = os.killpg
+
+    def deny(group, _):
+        killpg(group, 0)  # Raises if the group is gone.
+        raise PermissionError("not permitted")
+
+    with monkeypatch.context() as sandbox:
+        sandbox.setattr(os, "killpg", deny)
+        sandbox.setattr(sys, "platform", "darwin")
+        if runner_lost:
+            with pytest.raises(PermissionError, match="run it outside"):
+                abort_run(run)
+            assert read_run(run)["status"] == "active"
+            return
+        abort_run(run)
+    supervisor.communicate(timeout=5)
+    assert read_run(run)["status"] == "aborted"
+
+
 def test_runner_loss_keeps_job_active_until_abort_and_reconciliation(cpu_job):
     launch, runs = cpu_job
     supervisor = launch(LOOP)
@@ -427,6 +455,7 @@ def test_unknown_group_liveness_blocks_gpu_reuse(allocation, tmp_path, monkeypat
         raise PermissionError("process state unavailable")
 
     monkeypatch.setattr("entanglix.runner.os.killpg", unknown)
+    monkeypatch.setattr(sys, "platform", "linux")  # macOS gives this answer for an ended group.
     with pytest.raises(PermissionError, match="state unavailable"):
         acquire_gpu(DEVICE)
     assert gpu.record_path.read_bytes() == retained

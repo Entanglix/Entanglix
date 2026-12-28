@@ -789,7 +789,11 @@ def _group_alive(group: int) -> bool:
         os.killpg(group, 0)
     except ProcessLookupError:
         return False
-    return True  # Permission errors leave ownership uncertain and propagate.
+    except PermissionError:
+        # macOS also answers this while ended processes wait to be collected. They still count.
+        if sys.platform != "darwin":
+            raise  # Whose group it is stays uncertain.
+    return True
 
 
 @dataclass
@@ -904,7 +908,12 @@ def _signal_group(group: int, sig: int) -> None:
 
 def _terminate_group(group: int, alive: Callable[[], bool]) -> None:
     """Stop the group, allowing a fixed grace before forced termination."""
-    _signal_group(group, signal.SIGTERM)
+    try:
+        _signal_group(group, signal.SIGTERM)
+    except PermissionError:
+        # On macOS the group may have just ended, or only its runner may be allowed to end it.
+        if sys.platform != "darwin":
+            raise
     deadline = time.monotonic() + TERMINATION_GRACE_SECONDS
     while alive() and time.monotonic() < deadline:
         time.sleep(0.01)
@@ -937,7 +946,12 @@ def abort_run(run: Path) -> dict:
     if elsewhere:
         slurm.cancel(run)
     else:
-        _terminate_group(group, lambda: _group_alive(group))
+        try:
+            _terminate_group(group, lambda: _group_alive(group))
+        except PermissionError as exc:
+            raise PermissionError(
+                "not permitted to stop the job; if this command runs in a sandbox, run it outside"
+            ) from exc
     return {"path": str(run), "abort_requested": True}
 
 
@@ -977,6 +991,10 @@ def _execute_job(
         child = None
         clock = None
         stopped = None
+
+        def alive():
+            return child.poll() is None or _group_alive(child.pid)
+
         try:
             # The job inherits the environment lock, so it outlives a lost runner too.
             descriptors = (
@@ -1003,7 +1021,7 @@ def _execute_job(
                     gpu.bind_process(child.pid)
                 child.stdin.write(b"1")
                 child.stdin.close()
-            while child.poll() is None or _group_alive(child.pid):
+            while alive():
                 if (run / "runner/abort.toml").exists():
                     stopped = "abort"
                 elif timeout_seconds is not None and time.monotonic() - clock >= timeout_seconds:
@@ -1015,9 +1033,7 @@ def _execute_job(
                 if stopped:
                     log.write(f"entanglix: {stopped}; terminating job process group\n")
                     log.flush()
-                    _terminate_group(
-                        child.pid, lambda: child.poll() is None or _group_alive(child.pid)
-                    )
+                    _terminate_group(child.pid, alive)
                     break
                 time.sleep(0.01)
             code = child.wait()
@@ -1038,7 +1054,7 @@ def _execute_job(
             if child is not None:
                 log.write("entanglix: interrupt; terminating job process group\n")
                 log.flush()
-                _terminate_group(child.pid, lambda: child.poll() is None or _group_alive(child.pid))
+                _terminate_group(child.pid, alive)
                 child.wait()
             code = 130 if stopped else 64
         except Exception as exc:
@@ -1047,7 +1063,7 @@ def _execute_job(
             if child is not None:
                 if not child.stdin.closed:
                     child.stdin.close()
-                _signal_group(child.pid, signal.SIGKILL)
+                _terminate_group(child.pid, alive)
                 child.wait()
             code = 64
         if child is not None:

@@ -443,7 +443,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=2.3,<3" },
     { name = "pydantic", specifier = ">=2.12,<3" },
     { name = "qutip", specifier = ">=5.4,<6" },
-    { name = "qutip-cuquantum", extras = ["cuda13"], marker = "sys_platform == 'linux' and extra == 'cuquantum'", git = "https://github.com/Jecinoris/qutip-cuquantum?rev=3f4351f185b8e18ee0b647235188b225068bd4e3" },
+    { name = "qutip-cuquantum", extras = ["cuda13"], marker = "sys_platform == 'linux' and extra == 'cuquantum'", git = "https://github.com/Jecinoris/qutip-cuquantum?rev=960a649aae5dbace200f3125686d309ebcb1a430" },
     { name = "scipy", specifier = ">=1.15,<2" },
     { name = "scqubits", git = "https://github.com/scqubits/scqubits?rev=a5e44b4dd717868624f8cc524e5b28202ec29d31" },
     { name = "sympy", specifier = ">=1.14,<2" },
@@ -1370,8 +1370,8 @@ wheels = [
 
 [[package]]
 name = "qutip-cuquantum"
-version = "0.3.0.dev6+3f4351f"
-source = { git = "https://github.com/Jecinoris/qutip-cuquantum?rev=3f4351f185b8e18ee0b647235188b225068bd4e3#3f4351f185b8e18ee0b647235188b225068bd4e3" }
+version = "0.3.0.dev6+960a649"
+source = { git = "https://github.com/Jecinoris/qutip-cuquantum?rev=960a649aae5dbace200f3125686d309ebcb1a430#960a649aae5dbace200f3125686d309ebcb1a430" }
 dependencies = [
     { name = "platformdirs" },
     { name = "qutip" },
