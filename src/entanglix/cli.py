@@ -215,9 +215,13 @@ def _reconcile_run(args):
 
 def _launch(args, function, *positional, **arguments):
     """Supervise a job here, or hand it to a separate session."""
-    # A supervising command stops its job on termination or hangup, as on Ctrl-C.
+    from entanglix import slurm
+
+    # A supervising command stops its job on termination or hangup, as on Ctrl-C. A job in
+    # Slurm does not depend on this connection, so there a hangup ends only the command.
     signal.signal(signal.SIGTERM, signal.default_int_handler)
-    signal.signal(signal.SIGHUP, signal.default_int_handler)
+    if slurm.settings() is None:
+        signal.signal(signal.SIGHUP, signal.default_int_handler)
     if not args.detach:
         return function(*positional, **arguments)
     import inspect

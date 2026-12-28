@@ -22,6 +22,8 @@ from test_detached_launches import slow_worker, wait_for
 from test_investigation_admission import study as study
 from test_run_records import run_kwargs as run_kwargs
 from test_simulate import gpu_repository as gpu_repository
+from test_slurm import slurm as slurm
+from test_slurm import submitted
 
 from entanglix.investigations import read_investigation
 from entanglix.launches import read_launch
@@ -466,6 +468,32 @@ def test_launch_wait_cancel_and_concurrent_abort(
         _load_record(p)["outcome"] == "interrupted"
         for p in (runs / "_audit/calls").glob("*/outcome.toml")
     )
+
+
+def test_queued_slurm_runs_outlive_the_server_that_launched_them(
+    slurm, study, runner_repository, tmp_path
+):
+    protocol, _, _, runs, _ = study
+    slurm.behave("hold")
+
+    async def launch():
+        async with client(runner_repository, runs, tmp_path / "state") as session:
+            launches = [
+                await call(session, "simulate", {"protocol": str(protocol)}) for _ in range(2)
+            ]
+            return [submitted(Path(launch["path"])) for launch in launches]
+
+    async def follow(first, second):
+        async with client(runner_repository, runs, tmp_path / "state") as session:
+            queued = await call(session, "read_run", {"run": str(first), "wait_seconds": 0.5})
+            assert (queued["status"], queued["slurm"]["state"]) == ("active", "PENDING")
+            await call(session, "abort_run", {"run": str(second)})
+            slurm.release()
+            for run, status in ((first, "completed"), (second, "aborted")):
+                ended = await call(session, "read_run", {"run": str(run), "wait_seconds": 60})
+                assert ended["status"] == status, ended["log_tail"]
+
+    asyncio.run(follow(*asyncio.run(launch())))
 
 
 @pytest.mark.parametrize("linked", [False, True])

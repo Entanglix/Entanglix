@@ -60,7 +60,7 @@ cuda = ["--account=ACCOUNT", "--partition=PARTITION", "--time=04:00:00", "--gres
 
 ### 2.3 State of a run
 
-The Slurm job is named after the run, `entanglix-<run ID>`, and its number is recorded right after the submission. The name finds the job when the launch was lost before it could record the number.
+The Slurm job is named after the run, `entanglix-<run ID>`, and its number is recorded right after the submission, and again by the compute node when the launch could not. The name finds the job when the launch was lost before it could record the number.
 
 | What is found | Status |
 |---|---|
@@ -100,7 +100,7 @@ The Slurm job is named after the run, `entanglix-<run ID>`, and its number is re
 
 ### 2.6 Changing the installation
 
-Adding a component or plugin, or removing a version, is refused while the user has an Entanglix job in Slurm. The environment lock cannot show this, because it is not visible between nodes.
+Adding a component or plugin, or removing a version, is refused while the user has an Entanglix job in Slurm. The environment lock cannot show this, because it is not visible between nodes. As a second guard, a job compares the installed packages with those recorded at its launch when it starts, and does not compute if they differ. This covers a submission whose outcome was unclear, and a change made from another login node.
 
 ## 3. Build by step
 
@@ -164,7 +164,7 @@ src/entanglix/runner.py           # submission, status, abort, reconciliation
 src/entanglix/protocols/          # launches without a local GPU, and the job's GPU record
 src/entanglix/investigations.py   # stopping queued jobs
 src/entanglix/installation.py     # GPU component on a login node, refusal during jobs
-tests/test_slurm.py               # stand-in sbatch, squeue and scancel
+tests/test_slurm.py               # with the stand-in sbatch, squeue and scancel of tests/data/slurm_stand_in.py
 ```
 
 All Slurm calls stay in `slurm.py`, so another scheduler could replace them. No interface is built for that now.

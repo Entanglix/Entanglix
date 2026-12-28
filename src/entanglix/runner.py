@@ -27,6 +27,8 @@ from typing import Literal
 
 import tomli_w
 
+from entanglix import slurm
+
 TERMINATION_GRACE_SECONDS = 2.0
 
 
@@ -44,9 +46,16 @@ def record_digest(dist) -> str:
     return _digest(content.encode())
 
 
-def installed_distributions() -> dict[str, dict]:
-    """Record every distribution installed in this environment; refuse unidentifiable ones."""
-    paths = list(dict.fromkeys(sysconfig.get_path(name) for name in ("purelib", "platlib")))
+def runner_packages(repository: Path) -> list[str]:
+    """Where the shared job environment keeps its installed packages."""
+    return [str(path) for path in (repository / ".venv-runner/lib").glob("python*/site-packages")]
+
+
+def installed_distributions(paths: list[str] | None = None) -> dict[str, dict]:
+    """Record every distribution of an environment, by default this one; refuse unidentifiable ones."""
+    paths = paths or list(
+        dict.fromkeys(sysconfig.get_path(name) for name in ("purelib", "platlib"))
+    )
     record = {}
     for dist in distributions(path=paths):
         name = re.sub(r"[-_.]+", "-", dist.metadata["Name"]).lower()
@@ -354,6 +363,13 @@ class RunHandle:
         self.close()
 
 
+def own(path: Path) -> RunHandle:
+    """Hold a record directory's lock, once any earlier holder has let go."""
+    owner = RunHandle(path, os.open(path, os.O_RDONLY | os.O_DIRECTORY))
+    fcntl.flock(owner.fileno(), fcntl.LOCK_EX)
+    return owner
+
+
 def _scope_defaults(read, protocol):
     # Choose by operation: an authored system may itself be named simulate.toml.
     name = {"simulate": "simulate.toml", "sweep": "simulate.toml", "control": "control.toml"}
@@ -465,7 +481,7 @@ def create_run(
             "parent_run_ids": list(parent_run_ids),
             "engine": engine,
             "device": device,
-            "executor": "local",
+            "executor": slurm.executor(device),
             "needs": needs,
             "spec_sha256": digests,
             "code": code.provenance(),
@@ -490,8 +506,7 @@ def create_run(
         run.mkdir()
         owner = None
         try:
-            owner = RunHandle(run, os.open(run, os.O_RDONLY | os.O_DIRECTORY))
-            fcntl.flock(owner.fileno(), fcntl.LOCK_EX)
+            owner = own(run)
             if launch_path is not None:
                 publish_toml(
                     launch_path / "attempt.toml",
@@ -547,8 +562,8 @@ def record_start(
         raise ValueError("process_group must be positive")
     owner.fileno()
     run = owner.path
-    if (run / "FINISHED").exists():
-        raise ValueError("a finished attempt cannot start")
+    if (run / "FINISHED").exists() or (run / "runner/reconciled.toml").exists():
+        raise ValueError("a finished or reconciled attempt cannot start")
     publish_toml(
         run / "runner" / "started.toml",
         {
@@ -611,6 +626,28 @@ def record_finish(
     )
 
 
+def record_unstarted(
+    owner: RunHandle,
+    reason: str,
+    *,
+    status: Literal["failed", "aborted"] = "failed",
+    gpu: "GpuLease | None" = None,
+) -> dict:
+    """End an attempt whose job did not run, with the reason in its log, unless it has an end."""
+    code = 130 if status == "aborted" else 64
+    if not (owner.path / "FINISHED").exists():
+        with (owner.path / "run.log").open("a") as log:
+            log.write(f"{reason}\n")
+        record_finish(
+            owner,
+            status=status,
+            exit_code=code,
+            wall_seconds=0,
+            gpu_seconds=time.monotonic() - gpu.allocated_at if gpu else 0,
+        )
+    return {"path": str(owner.path), "exit_code": code, "status": status}
+
+
 def record_reconciliation(run: Path, *, last_observed_state: str) -> None:
     descriptor = os.open(run, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -623,10 +660,15 @@ def record_reconciliation(run: Path, *, last_observed_state: str) -> None:
         if (run / "FINISHED").exists():
             raise ValueError("a finished attempt does not need reconciliation")
         start_path = run / "runner" / "started.toml"
+        submitted = slurm.submitted(run)
+        if submitted and run.resolve().name in slurm.jobs():
+            raise ValueError("Slurm still has the attempt's job")
         if start_path.exists():
             with start_path.open("rb") as stream:
                 start = tomllib.load(stream)
             try:
+                if submitted:
+                    raise ProcessLookupError  # Its group was another node's.
                 os.killpg(start["process_group"], 0)
             except ProcessLookupError:
                 pass
@@ -867,19 +909,28 @@ def _terminate_group(group: int, alive: Callable[[], bool]) -> None:
 
 
 def abort_run(run: Path) -> dict:
-    """Request abort and signal this attempt's group, including orphaned jobs."""
+    """Request abort and end this attempt's job, including orphaned and queued ones."""
     record = _read_attempt(run)
-    if record["status"] != "active" or "start" not in record:
+    submitted = slurm.submitted(run)
+    # The runner on a compute node sees the request, even while Slurm does not answer.
+    if not (
+        record["status"] in {"active", "unknown"}
+        if submitted
+        else record["status"] == "active" and "start" in record
+    ):
         raise ValueError("only an active, started attempt can be aborted")
     run = Path(record["path"])
-    group = record["start"]["process_group"]
-    if not _group_alive(group):
+    group = None if submitted else record["start"]["process_group"]
+    if group and not _group_alive(group):
         raise ValueError("recorded job group has already exited")
     try:
         publish_toml(run / "runner/abort.toml", {"requested_at": datetime.now(UTC)})
     except FileExistsError:
         pass  # Repeated requests do not replace the first event.
-    _terminate_group(group, lambda: _group_alive(group))
+    if submitted:
+        slurm.cancel(run)
+    else:
+        _terminate_group(group, lambda: _group_alive(group))
     return {"path": str(run), "abort_requested": True}
 
 
@@ -1106,6 +1157,7 @@ class JobEnvironment:
     """The locked environment of one launch, held from its check to the job's end."""
 
     repository: Path
+    module: str
     command: list[str]
     variables: dict[str, str]
     extras: list[str]
@@ -1127,6 +1179,12 @@ class JobEnvironment:
         return json.loads(process.stdout)
 
     def run(self, owner: RunHandle, **options) -> dict:
+        """Run an admitted job here, or hand it to Slurm where its launch recorded that."""
+        if slurm.submitted(owner.path):
+            return slurm.submit(owner, self, **options)
+        return self.execute(owner, **options)
+
+    def execute(self, owner: RunHandle, **options) -> dict:
         return _execute_job(
             owner, self.command, self.variables, environment_lock=self.lease, **options
         )
@@ -1140,7 +1198,7 @@ def job_environment(repository: Path | None, module: str):
     # The lease covers resolving the extras set, the check and the job's whole life.
     with environment_lease(repository) as lease:
         command, variables, extras = _cpu_job_context(repository, module)
-        yield JobEnvironment(repository, command, variables, extras, lease.fileno())
+        yield JobEnvironment(repository, module, command, variables, extras, lease.fileno())
 
 
 def run_script(
@@ -1189,13 +1247,12 @@ def run_script(
         ) as owner:
             run = owner.path
             if _load_record(run / "run.toml")["spec_sha256"] != gate["spec_sha256"]:
-                (run / "run.log").write_text("entanglix: inputs changed after launch validation\n")
-                record_finish(owner, status="failed", exit_code=64, wall_seconds=0, gpu_seconds=0)
-                return {"path": str(run), "exit_code": 64, "status": "failed"}
+                return record_unstarted(owner, "entanglix: inputs changed after launch validation")
             job.variables.update(
                 ENTANGLIX_RUN_DIR=str(run), ENTANGLIX_SYSTEM_SPEC=str(run / "spec/system.toml")
             )
-            return job.run(owner, timeout_seconds=timeout_seconds)
+            result = job.run(owner, timeout_seconds=timeout_seconds)
+    return slurm.wait(result)
 
 
 def rerun(
@@ -1262,8 +1319,7 @@ def _rerun_script(
 def list_capabilities(repository: Path | None = None) -> dict:
     """Inspect the runner environment without creating or synchronizing it."""
     repository = (repository or Path(__file__).resolve().parents[2]).resolve()
-    paths = [str(path) for path in (repository / ".venv-runner/lib").glob("python*/site-packages")]
-    installed = list(distributions(path=paths))
+    installed = list(distributions(path=runner_packages(repository)))
     found = {package.metadata["Name"].lower(): package.version for package in installed}
     # Plugin capabilities are resolved at admission, without importing plugins here.
     plugins = {
@@ -1367,6 +1423,14 @@ def _empty_as_none(values):
     return None if isinstance(values, float) and math.isnan(values) else values
 
 
+def _tail(path: Path) -> str:
+    if not path.exists():
+        return ""
+    with path.open("rb") as stream:
+        stream.seek(max(0, path.stat().st_size - 8192))
+        return stream.read(8192).decode("utf-8", errors="replace")
+
+
 def _read_attempt(run: Path) -> dict:
     """Read one attempt without modifying its records or reconciling it."""
     run = run.resolve()
@@ -1385,6 +1449,7 @@ def _read_attempt(run: Path) -> dict:
             ("finished", "FINISHED"),
             ("reconciliation", "runner/reconciled.toml"),
             ("abort_request", "runner/abort.toml"),
+            ("slurm", "runner/slurm.toml"),
             ("result", "result.toml"),
         ):
             if (run / name).exists():
@@ -1398,6 +1463,12 @@ def _read_attempt(run: Path) -> dict:
             records["result"]["metrics"] = _empty_as_none(records["result"]["metrics"])
         if "finished" in records:
             status = records["finished"]["status"]
+        elif slurm.submitted(run):
+            status = slurm.status(run, records)
+            if active:  # Its launch is still submitting it, or this node sees its runner.
+                status = "active"
+            if status != "active" and (run / "FINISHED").exists():
+                return _read_attempt(run)
         else:
             status = "active" if active else "interrupted"
             if not active and "start" in records:
@@ -1411,17 +1482,12 @@ def _read_attempt(run: Path) -> dict:
                     status = "active"
     finally:
         os.close(descriptor)
-    log_path = run / "run.log"
-    log = ""
-    if log_path.exists():
-        with log_path.open("rb") as stream:
-            stream.seek(max(0, log_path.stat().st_size - 8192))
-            log = stream.read(8192).decode("utf-8", errors="replace")
     record = {
         "path": str(run),
         "status": status,
         **records,
-        "log_tail": log,
+        # Slurm writes why it ended a job to the job's own log.
+        "log_tail": _tail(run / "run.log") + _tail(run / "runner/slurm.log"),
     }
     return record
 
@@ -1472,6 +1538,7 @@ def list_runs(runs_root: Path = Path("research_runs")) -> list[dict]:
                     "run_id": run["manifest"]["run_id"],
                     "system_id": run["manifest"]["system_id"],
                     "status": run["status"],
+                    **({"slurm": run["slurm"]} if "slurm" in run else {}),
                 }
             )
         except (OSError, ValueError, KeyError) as exc:

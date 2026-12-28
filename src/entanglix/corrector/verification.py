@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
+from entanglix import slurm
 from entanglix.corrector import (
     _load_check_source,
     _source_artifact,
@@ -295,7 +296,7 @@ def check_run(
         ) as owner:
             job.variables.update(ENTANGLIX_RUN_DIR=str(owner.path))
             launch = _load_record(owner.path / "run.toml")["launch"]
-            return job.run(
+            result = job.run(
                 owner,
                 timeout_seconds=timeout_seconds,
                 job_input=(
@@ -307,6 +308,7 @@ def check_run(
                 ),
                 validate_result=verification_result,
             )
+    return slurm.wait(result)
 
 
 def verification_history(source):

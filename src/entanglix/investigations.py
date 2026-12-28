@@ -13,6 +13,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from entanglix import slurm
 from entanglix.corrector import CHECK_DEFINITIONS
 from entanglix.models import FormatVersion
 from entanglix.protocols import check_finite, target_fields
@@ -524,11 +525,12 @@ def stop_investigation(path: Path, reason: str, *, note: str = "") -> dict:
         except (OSError, ValueError) as exc:
             failures.append({"run_id": run.name, "diagnostic": str(exc)})
             continue
-        if read["status"] == "unknown":
+        submitted = slurm.submitted(run)
+        if read["status"] == "unknown" and not submitted:
             failures.append(
                 {"run_id": run.name, "diagnostic": "cannot confirm job process-group liveness"}
             )
-        elif read["status"] == "active" and "start" in read:
+        elif submitted or (read["status"] == "active" and "start" in read):
             try:
                 abort_run(run)
             except ValueError:

@@ -5,7 +5,6 @@ import math
 import os
 import sys
 import tempfile
-import time
 import tomllib
 from contextlib import nullcontext
 from importlib.metadata import PackageNotFoundError, version
@@ -16,6 +15,7 @@ import numpy as np
 import tomli_w
 from pydantic import Field
 
+from entanglix import slurm
 from entanglix.corrector.dynamics import check_listing
 from entanglix.engines.selection import EngineSelectionError, select_engine
 from entanglix.installation import missing_hint
@@ -50,7 +50,7 @@ from entanglix.runner import (
     create_run,
     engine_defaults,
     job_environment,
-    record_finish,
+    record_unstarted,
     select_gpu,
 )
 
@@ -482,24 +482,18 @@ def _launch_protocol(
                             "calibrate": "calibrate.toml",
                         }[operation],
                     )
-                    if operation == "sweep":
-                        from entanglix.protocols.sweep import failed_points
-
-                        result["failed_count"] = len(failed_points(run))
                 except (Exception, KeyboardInterrupt) as exc:
-                    status, exit_code = (
-                        ("aborted", 130) if isinstance(exc, KeyboardInterrupt) else ("failed", 64)
+                    result = record_unstarted(
+                        owner,
+                        f"{operation} launch failed: {exc}",
+                        status="aborted" if isinstance(exc, KeyboardInterrupt) else "failed",
+                        gpu=gpu,
                     )
-                    if not (run / "FINISHED").exists():
-                        (run / "run.log").write_text(f"{operation} launch failed: {exc}\n")
-                        record_finish(
-                            owner,
-                            status=status,
-                            exit_code=exit_code,
-                            wall_seconds=0,
-                            gpu_seconds=time.monotonic() - gpu.allocated_at if gpu else 0,
-                        )
-                    result = {"path": str(run), "exit_code": exit_code, "status": status}
+    result = slurm.wait(result)
+    if operation == "sweep":
+        from entanglix.protocols.sweep import failed_points
+
+        result["failed_count"] = len(failed_points(run))
     return result
 
 

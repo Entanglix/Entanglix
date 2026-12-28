@@ -291,9 +291,9 @@ The [M4 guide](m4-guide.md) records the implementation approach; [ADR-0005](adr/
 **Depends on:** Blocks 3–5. Schedule when remote compute is needed; local exploration and control do not wait for this block.
 
 - [x] Scheduler target confirmed and the design tried on a Slurm cluster ([S1 guide](s1-guide.md#4-settled-on-a-cluster))
-- [ ] Every kind of launch runs through Slurm with the same commands, MCP tools and input files; a wrong input is refused before submission, and edits after submission do not change the job
-- [ ] Run status, waiting, abort, and reconciliation cover queued, running, refused, cancelled, and lost jobs; a lost job is never completed
-- [ ] Investigation stops, deadlines, and limits hold for queued and running jobs
+- [x] Every kind of launch runs through Slurm with the same commands, MCP tools and input files; a wrong input is refused before submission, and edits after submission do not change the job ([tests](../tests/test_slurm.py), [MCP](../tests/test_mcp.py))
+- [x] Run status, waiting, abort, and reconciliation cover queued, running, refused, cancelled, and lost jobs; a lost job is never completed ([tests](../tests/test_slurm.py))
+- [x] Investigation stops, deadlines, and limits hold for queued and running jobs ([tests](../tests/test_slurm.py))
 - [ ] GPU jobs launch without a local GPU, check their GPU before computing, and record the versions observed there; the GPU component can be added and checked from a login node
 - [ ] The installation cannot change while its jobs are queued or running
 - [ ] Without Slurm settings, the existing tests pass unchanged; the Slurm tests run on a workstation with stand-in Slurm commands
