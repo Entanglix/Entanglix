@@ -21,6 +21,8 @@ You do not need one for single jobs. It helps when an agent works through many r
 
 ## Declare the terms
 
+These terms let an agent vary the drive in the [readout example](../../examples/readout/README.md). Its `readout.toml` asks for a GPU: without one, set `device = "cpu"` there first.
+
 ```toml
 # investigation.toml
 format_version = "0.2.0"
@@ -30,14 +32,16 @@ review_criteria = ["A wider amplitude range needs user review."]
 stop_criteria = ["Stop when the permitted method cannot establish the claim."]
 
 [scope]
-operations = ["simulate", "check"]
+operations = ["simulate", "sweep", "check"]
 
 [[scope.bases]]
 name = "rwa"
 
 [scope.bases.inputs]
 "system.toml" = "<sha256>"
-"simulate.toml" = "<sha256>"
+"simulate.toml" = "<sha256>"  # of readout.toml
+"readout-state.npz" = "<sha256>"
+"quantities.py" = "<sha256>"
 
 [[scope.bases.variations]]
 target = "evolution.drive_amplitudes_ghz.readout"
@@ -58,7 +62,7 @@ finished_attempts = 10
 | Field | Meaning |
 |---|---|
 | `scope.operations` | The kinds of job that are allowed: `simulate`, `sweep`, `control`, `calibrate`, `run_script`, `check` |
-| `scope.bases` | The exact input files a job may use. `inputs` gives the SHA-256 digest of each, from `sha256sum FILE` |
+| `scope.bases` | The exact input files a job may use. `inputs` gives the SHA-256 digest of every one, also of arrays and scripts that the input names, from `sha256sum FILE` |
 | `variations` | What a job may change in a base. Nothing else may differ |
 | `evidence_requirements` | What a conclusion needs. `checks` is a standing request for each base: the agent issues these checks after each run |
 | `checkpoint` | When to pause for an assessment: after `finished_attempts` jobs, or `elapsed_seconds`. Required |
@@ -67,7 +71,7 @@ finished_attempts = 10
 
 Assumptions, criteria and requirements are text for you and the agent. Entanglix keeps them, but cannot judge them.
 
-**File names in a base** are fixed: `system.toml`, `simulate.toml`, `control.toml`, `starting-pulse.npz`, `calibrate.toml` and `script.py`, whatever your files are called. Subsystem and data files keep their names. For a promoted device, add `system_entry` ([Reusing a device](catalog.md#reusing-a-device)).
+**File names in a base** are fixed: `system.toml`, `simulate.toml`, `control.toml`, `starting-pulse.npz`, `calibrate.toml` and `script.py`, whatever your files are called. All other files keep their names. For a promoted device, add `system_entry` ([Reusing a device](catalog.md#reusing-a-device)).
 
 **Variations** have a `range` with both ends allowed, or a list of `values`. The targets are:
 
@@ -94,11 +98,23 @@ entanglix investigation-decision $INV approve-revision --revision 2 --note "Acce
 
 ## Launch work within the terms
 
-Give the unchanged base file, the investigation, the base's name and the values to change:
+Give the unchanged base file, the investigation, the base's name and the values to change. A sweep has a file of its own:
+
+```toml
+# amplitudes.toml
+format_version = "0.2.0"
+base = "readout.toml"
+store = "all"  # the segments check needs every state
+
+[[axes]]
+id = "amplitude"
+target = "evolution.drive_amplitudes_ghz.readout"
+values = [0.0, 0.001, 0.002]
+```
 
 ```sh
-entanglix simulate simulate.toml --investigation <investigation_id> --base rwa --vary evolution.drive_amplitudes_ghz.readout=0.001
-entanglix sweep sweep.toml --investigation <investigation_id> --base rwa
+entanglix simulate readout.toml --investigation <investigation_id> --base rwa --vary evolution.drive_amplitudes_ghz.readout=0.001
+entanglix sweep amplitudes.toml --investigation <investigation_id> --base rwa
 ```
 
 The tools take the same as `investigation_id`, `base` and `values`.

@@ -189,7 +189,7 @@ List every transition that can appear. A missing one is reported as unexplained,
 
 The map needs evenly spaced frequencies. Complex data are first projected on the direction in which the signal varies most. **Without `[extraction]`,** the stored points are used. To be assigned automatically, they need a linewidth, and an amplitude for the anchor.
 
-**Assignment.** If every point has a label, the labels are used, and `[matching]` must be left out. Otherwise each column's peaks are matched to the transitions, and the fit and the matching repeat until nothing changes:
+**Assignment.** If every point has a label, the labels are used, and `[matching]` must be left out. If only some points have one, the calibration is refused. If none has, each column's peaks are matched to the transitions, and the fit and the matching repeat until nothing changes:
 
 1. **Anchor**, optional: the strongest peak of each column is taken to be this line, and only it is fitted. This is an assumption about your measurement, and a fit that succeeds does not prove it.
 2. **Range:** all transitions are matched. A peak may be up to `range_ghz` away from its line.

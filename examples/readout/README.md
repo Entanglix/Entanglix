@@ -16,7 +16,7 @@
 
 **Dispersive shift.** χ, half the change of the resonator's frequency between the qubit's two states, goes from −0.435 MHz at `EJ = 12 GHz` to −0.734 MHz at 15 GHz.
 
-**Coherence during readout.** The qubit starts in an equal superposition and the resonator empty. The table gives the coherence after 100 ns, which is 1 at the start. Even without a drive, some is lost.
+**Coherence during readout.** The qubit starts in an equal superposition and the resonator empty. The table gives the coherence C = 2|ρ₀₁| after 100 ns, which is 1 at the start. Even without a drive, some is lost.
 
 | `EJ` | No drive | 0.001 GHz | 0.002 GHz |
 |---|---:|---:|---:|
@@ -57,9 +57,9 @@ In the sweep, the drive and frame frequencies change with `EJ`, as linked values
 
 ## Threshold study
 
-**Question:** at which drive amplitude does readout cost an additional 0.01 of coherence after 100 ns?
+**Question:** at which drive amplitude A does the additional loss C(0) − C(A) reach 0.01 after 100 ns?
 
-A script ran this as an [investigation](../../docs/operations/investigations.md): it starts from the grid above, halves the interval that contains the threshold in the fast rotating frame, and then tests both ends of the interval in the lab frame with more levels. An interval is confirmed if the loss is below 0.01 at its lower end and above 0.01 at its upper end.
+The search starts from the grid above and halves the interval that contains the threshold, in the fast rotating frame. Then it tests both ends of the interval in the lab frame, once with the same levels and once refined, with more levels and tighter tolerances. An interval is confirmed if the refined loss is below 0.01 at its lower end and above 0.01 at its upper end, each by more than the refinement changed it.
 
 | `EJ` | Interval | Width | Lab frame |
 |---|---|---|---|
@@ -70,13 +70,13 @@ A script ran this as an [investigation](../../docs/operations/investigations.md)
 
 At `EJ = 12 GHz`, the loss stays below 0.004 in the range, so there is no threshold.
 
-**The lesson.** Narrowing the interval eightfold gave a more precise answer that was wrong at `EJ = 13.5 GHz`: in the lab frame, the loss at the lower end was already `3.6e-6` above 0.01. All requested checks had passed, because they do not compare the two frames. More steps in the rotating frame could not have helped. The next step is a search in the lab frame, at about six times the cost per point.
+**The lesson.** Narrowing the interval eightfold gave a more precise answer that was wrong at `EJ = 13.5 GHz`: in the lab frame, the loss at the lower end was already `3.6e-6` above 0.01. All requested checks had passed, because they do not compare the two frames. More steps in the rotating frame could not have helped. The next step is a search in the lab frame, at about six times the cost per point. The rotating frame can still supply the interval to start from.
 
-**Limits.** The search assumes that coherence falls steadily with the amplitude, and tests that only at the computed points. The difference of `3.6e-6` is small, but 19 times the change seen with more levels.
+**Limits.** The search assumes that coherence falls steadily with the amplitude, and tests that only at the computed points. The difference of `3.6e-6` is small, but 19 times the change by the refinement.
 
-The full study took 52 jobs and about five minutes of computing. A script made all the choices, not an agent.
+The full study computed all four intervals, in 52 jobs and about five minutes of computing. Scripts made all the choices, not an agent.
 
-**Run it in a source checkout:**
+**Run it in a source checkout.** The script [investigate.py](investigate.py) does this study as an [investigation](../../docs/operations/investigations.md), with fewer intervals. This gives the two wide ones:
 
 ```sh
 uv run --locked --exact python examples/readout/investigate.py draft research_runs/threshold-client --runs-root research_runs/threshold --case normal --checkpoint 10 --job-count 60
@@ -84,4 +84,4 @@ uv run --locked --exact entanglix investigation-decision <investigation path> st
 uv run --locked --exact python examples/readout/investigate.py run research_runs/threshold-client
 ```
 
-You start the investigation; the script never does. `draft` writes its path to `client.json` in the first folder. With `--case early-stop --job-count 100`, a new study asks for the narrow intervals as well. It stops at the failed confirmation and leaves the narrow search at `EJ = 15 GHz` undone. If the script is interrupted, repeat its `run` command: it continues from the recorded runs.
+You start the investigation; the script never does. `draft` writes its path to `client.json` in the first folder. With `--case early-stop --job-count 100`, a new study asks for the narrow intervals as well. It stops at the failed confirmation at `EJ = 13.5 GHz`, so the last row of the table comes only from the full study. If the script is interrupted, repeat its `run` command: it continues from the recorded runs.

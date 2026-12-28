@@ -43,7 +43,7 @@ To test a frame, a truncation or a derived quantity, propose a second simulation
 
 ## Repeat
 
-`rerun` computes the frozen inputs again, with today's code and environment. To see whether they match the first run's, compare `env_hash` in the two runs, and `code` with `detail=True`. The new run needs its own checks. A check run cannot be rerun: request the check again on the original run.
+`rerun` computes the frozen inputs again, with today's code and environment. To see whether they match the first run's, compare `env_hash` in the two runs, and with `detail=True` also `code` and, for GPU runs on a Slurm cluster, `gpu_check`. The new run needs its own checks. A check run cannot be rerun: request the check again on the original run.
 
 ## When to stop and ask
 

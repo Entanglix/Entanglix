@@ -2,7 +2,7 @@
 
 Use Python for work that the files do not cover: inspecting a model in a session, a numerical experiment in an [authored script](runs.md#your-own-script), or a derivative with respect to a drive. Results from a session have no run record.
 
-An installation's Python is the one named in a project's Entanglix MCP entry. Session work runs on CPU, with QuTiP. dynamiqs, JAX and the GPU engines are installed for jobs only, so use them in an authored script.
+An installation's Python is the one named in a project's Entanglix MCP entry. Session work runs on CPU, with QuTiP. dynamiqs and JAX are installed for jobs only, so use them in an authored script, which runs on CPU too. For a GPU, use a [simulation, sweep](protocols.md) or [control solve](control.md).
 
 ## Load a model
 

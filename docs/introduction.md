@@ -14,13 +14,13 @@ You study superconducting circuits, and you have a question about a device. You 
 
 Reading out a transmon through a resonator disturbs it. A stronger drive gives a clearer signal and costs more of the qubit's coherence. How strong may the drive be?
 
-**The question has to be made precise first.** Here it became: at which drive amplitude does 100 ns of readout cost 0.01 more coherence than the same 100 ns without a drive? The device was a transmon with a charging energy of 0.25 GHz and a Josephson energy of 12, 13.5 or 15 GHz, coupled to a 7 GHz resonator. The plan also stated what would count as an answer, before anything was computed.
+**The question has to be made precise first.** Here it became: at which drive amplitude does 100 ns of readout cost 0.01 more coherence than the same 100 ns without a drive? Coherence means C = 2|ρ₀₁|, which is 1 for an equal superposition, and the additional loss at amplitude A is C(0) − C(A) at the end of the 100 ns. The device was a transmon with a charging energy of 0.25 GHz and a Josephson energy of 12, 13.5 or 15 GHz, coupled to a 7 GHz resonator. The plan also stated what would count as an answer, before anything was computed.
 
 **A coarse look.** Nine simulations, three amplitudes for each device, showed where the answer lies. At 12 GHz the loss never reached 0.01. At 13.5 and 15 GHz it did, somewhere between amplitudes of 0.001 and 0.002 GHz.
 
 **Closing in.** Each further simulation halved the interval. These used the rotating-wave approximation, which leaves out the fast oscillating terms and takes about a second for each point.
 
-**Testing the answer.** Both ends of each interval were then computed again without the approximation and with more energy levels, which takes 6 to 20 times as long:
+**Testing the answer.** Both ends of each interval were then computed again without the approximation, and once more with extra energy levels and tighter tolerances. This takes 6 to 20 times as long. An interval counts as confirmed only if the loss is below 0.01 at its lower end and above 0.01 at its upper end, each by more than the extra levels and tolerances changed it:
 
 | Josephson energy | Threshold between | Confirmed without the approximation |
 |---|---|---|
@@ -31,9 +31,9 @@ Reading out a transmon through a resonator disturbs it. A stronger drive gives a
 
 The numerical checks that had been requested all passed, and rightly so. They tested whether each simulation was solved correctly within its approximation. They did not test whether the approximation is good enough for a question this fine. Only the second calculation showed that.
 
-So the study ended with a threshold known to about 0.0001 GHz for both devices, and with a clear next step: a finer search has to leave the approximation out from the start.
+So the study ended with a confirmed interval for each device: 0.000125 GHz wide at 13.5 GHz, and 0.000016 GHz wide at 15 GHz. Both assume that the loss grows steadily with the amplitude, which was tested only at the computed points. The next step is clear too. The approximation can still show where to look, but a finer interval has to be found without it.
 
-In this study a short script followed the plan, so that anyone can repeat it. With an agent, you discuss each step in a conversation instead. The records and your decisions are the same. The [readout example](../examples/readout/README.md) has all numbers and limits.
+In this study, scripts followed the plan. The one among the examples repeats it up to the failed confirmation, where its terms say to stop and ask you. With an agent, you discuss each step in a conversation instead. The records and your decisions are the same. The [readout example](../examples/readout/README.md) has all numbers and limits.
 
 ## What the example shows
 

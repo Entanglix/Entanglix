@@ -1,11 +1,11 @@
 # Results catalog
 
-The catalog keeps designs worth using again: a device, a pulse, or both. Every entry names the run it came from and the checks that run had.
+The catalog keeps designs worth using again: a device, a pulse, or both. A promoted entry names the run it came from and the checks that run had.
 
 | Step | Who | Command |
 |---|---|---|
 | 1. Stage a design from a completed run | You, or your agent when you ask for it | `register-result` |
-| 2. Read it, with its origin and checks | Either | `read-entry` |
+| 2. Read it, and the checks of its run | Either | `read-entry`, `read-run` |
 | 3. Promote it | You | `promote` |
 | 4. Use it in new work | Either | `system_entry` or `starting_pulse` in an input file |
 
@@ -17,6 +17,8 @@ entanglix list-catalog
 ```
 
 An agent stages with the `register_result` tool, whose arguments have the same names. Staging and promoting never change the run.
+
+A staged entry names its run, but does not list the checks: promotion adds them. Look at them with `read-run` before you decide.
 
 ## What a run can supply
 

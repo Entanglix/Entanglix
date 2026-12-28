@@ -152,7 +152,7 @@ If the reply to a launch is lost, see [Waiting and lost replies](runs.md#waiting
 
 ## Server settings
 
-Setup fills these in. Change them in the runtime's entry for the server, under `args`:
+Setup fills these in. Change the GPU with `entanglix setup-project DIR --refresh --device UUID`. The others are changed in the runtime's entry for the server, under `args`. After such an edit, the next refresh stops until you restore or move that file, so keep a note of your changes:
 
 | Setting | Meaning |
 |---|---|

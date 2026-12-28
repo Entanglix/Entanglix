@@ -407,6 +407,6 @@ If a grid has more than eight corners, `segments` and `spectral_refinement` do n
 
 `rerun` computes the frozen inputs again, as a new run linked to the first, with today's code and on the same engine. A sweep is computed in full; finished points are not reused. The new run needs its own checks.
 
-In a terminal, `rerun` waits and reports whether code and environment match the first run's. The tools and `--detach` return before the job runs, so they do not report it. Compare `env_hash` in the two runs then, and `code` with `detail=True`.
+In a terminal, `rerun` waits and reports whether code and environment match the first run's. The tools and `--detach` return before the job runs, so they do not report it. Compare `env_hash` in the two runs then, and with `detail=True` also `code` and, for GPU runs on a Slurm cluster, `gpu_check`.
 
 To change something, copy the files, edit them, and launch with the earlier run as parent: `parent_run_ids` in the tools, `--parent-run ID` in a terminal.

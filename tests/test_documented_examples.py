@@ -1,18 +1,20 @@
 """The operations pages' complete files work as written, and the documents' links resolve."""
 
+import hashlib
 import re
 import runpy
+import shutil
 import tomllib
 from pathlib import Path
 
 import pytest
 
-from entanglix.investigations import Finding, InvestigationSpec
+from entanglix.investigations import create_investigation, record_finding, record_user_decision
 from entanglix.measurements import DatasetSpec
 from entanglix.models import load_system
 from entanglix.protocols.control import load_control
-from entanglix.protocols.simulate import compile_simulation
-from entanglix.protocols.sweep import compile_sweep
+from entanglix.protocols.simulate import compile_simulation, simulate
+from entanglix.protocols.sweep import compile_sweep, sweep
 
 ROOT = Path(__file__).resolve().parents[1]
 # A block that starts with its file name, such as ``# transmon.toml``, is a complete file.
@@ -94,11 +96,26 @@ def test_calibration_is_the_example(written):
     assert files["calibrate.toml"] == tomllib.loads(example.read_text())
 
 
-def test_investigation_files_are_valid(written):
+def test_investigation_admits_its_launches(written, runner_repository):
     written("investigations.md")
-    terms = Path("investigation.toml").read_text().replace("<sha256>", "0" * 64)
-    InvestigationSpec.model_validate(tomllib.loads(terms))
-    Finding.model_validate(tomllib.loads(Path("finding.toml").read_text()))
+    for name in ("system.toml", "readout.toml", "readout-state.npz", "quantities.py"):
+        shutil.copyfile(ROOT / "examples/readout" / name, name)
+    base = Path("readout.toml")
+    base.write_text(base.read_text().replace('device = "cuda"', 'device = "cpu"'))
+    terms = tomllib.loads(Path("investigation.toml").read_text())
+    inputs = terms["scope"]["bases"][0]["inputs"]
+    for name in inputs:
+        source = base if name == "simulate.toml" else Path(name)
+        inputs[name] = hashlib.sha256(source.read_bytes()).hexdigest()
+    study = Path(create_investigation(terms, runs_root=Path("runs"))["path"])
+    record_user_decision(study, "start", revision=1)
+    launch = {"runs_root": Path("runs"), "repository": runner_repository, "dry_run": True}
+    launch |= {"investigation_id": study.name, "base": "rwa"}
+    simulate(base, values={"evolution.drive_amplitudes_ghz.readout": 0.001}, **launch)
+    preview = sweep(Path("amplitudes.toml"), **launch)["preview"]
+    available = {check["name"] for check in preview["checks"] if check["available"]}
+    assert available >= set(terms["evidence_requirements"]["checks"]["rwa"])
+    record_finding(study, Path("finding.toml"))
 
 
 def test_python_scripts_run(written, monkeypatch, tmp_path):

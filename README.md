@@ -82,11 +82,17 @@ Before 1.0, a minor version may change input formats and interfaces.
 |---|---|
 | `format_version = 1` | `format_version = "0.2.0"` in every input file |
 | `retained_levels` in a circuit with several coordinates | `hierarchy` and `hierarchy_levels`: groups of coordinates that are solved first, with the levels kept in each. A file without them is refused with a proposal |
-| `[metrics.<name>]` in a simulation | `[quantities.<name>]`. Final expectation values are reported without being asked for |
+| `retained_levels_step` for such a circuit | `hierarchy_levels_steps`, with one step for each group |
+| `[metrics.<name>]` with `kind = "dispersive_shift"` | `[quantities.<name>]` |
+| `[metrics.<name>]` with `kind = "endpoint_real"` | Leave it out. The final value of every observable is reported |
+| `[metrics.<name>]` with `kind = "endpoint_coherence"` | A quantity in Python that computes 2\|ρ₀₁\|, as in the readout example's [quantities.py](examples/readout/quantities.py) |
+| `engine = "qutip-cpu"` for a spectrum | Leave it out, or use `"scipy"` |
+| `segment_tolerances`, and `segment_tolerance` in a metric | One `segment_tolerance` for the simulation. It limits the distance between states, so the old values do not carry over |
 | `evidence_metric` and `[expectation]` in a sweep | Removed |
-| `segment_tolerances` | One `segment_tolerance`, for the distance between states |
+| The check `declared_expectation`, also in an investigation's terms | Removed |
 | A sweep keeps every state | It keeps the final state or the energies. `store = "all"` keeps every state, which the `segments` check needs |
 
+- **Dispersive shifts** need care when you compare old and new results. The check `spectral_refinement` now compares only the excitation energies. In 0.1.0 it also compared the shift, so a pass no longer says that the shift has converged. And 0.1.0 refused a shift if a state's squared overlap was below 0.9. Now any above 0.5 is accepted, and the smallest is stored beside the value.
 - **Runs** from 0.1.0 stay readable, and their pulses can start a new solve. They cannot be checked or repeated, and their designs cannot be promoted. See [compatibility](docs/operations/runs.md#versions-and-compatibility).
 - **Investigations** that are active continue after you approve a revision with converted inputs.
 - **Operators** changed at rounding level, so a new check of an old pulse can report that its problem differs. Check it with 0.1.0.
@@ -111,7 +117,7 @@ Before 1.0, a minor version may change input formats and interfaces.
 - GPU simulations with losses prepare and run faster.
 - A sweep builds its circuit once, and a launch solves its model once.
 - Spectra solve only the levels you ask for, with a sparse solver for large models.
-- A simulation that keeps only its final state no longer holds the others in memory.
+- A sweep that keeps only final states does not hold the others in memory, unless a quantity in Python needs them.
 
 **Installation and running**
 
