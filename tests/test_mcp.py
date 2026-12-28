@@ -570,7 +570,7 @@ def test_supervisor_lost_near_manifest_preserves_audit_link(
     worker.write_text(
         worker.read_text().replace(
             statement,
-            statement + "\n        " + kill if published else kill + "\n        " + statement,
+            f"{statement}; {kill}" if published else f"{kill}; {statement}",
         )
     )
 

@@ -245,7 +245,14 @@ def create_verification_run(
     from pydantic import TypeAdapter
 
     from entanglix.protocols.plans import Refinement
-    from entanglix.runner import _digest, _read_attempt, _script_result, check_frozen, create_run
+    from entanglix.runner import (
+        PROTOCOLS,
+        _digest,
+        _read_attempt,
+        _script_result,
+        check_frozen,
+        create_run,
+    )
 
     if not checks or set(checks) - CHECK_DEFINITIONS.keys():
         raise ValueError("name at least one known check")
@@ -253,13 +260,7 @@ def create_verification_run(
         raise ValueError("timeout_seconds must be finite and positive")
     source = source.resolve()
     record = _read_attempt(source)
-    if record["status"] != "completed" or record["manifest"]["protocol"] not in {
-        "plan",
-        "simulate",
-        "sweep",
-        "control",
-        "calibrate",
-    }:
+    if record["status"] != "completed" or record["manifest"]["protocol"] not in PROTOCOLS:
         raise ValueError("checks require a completed built-in computation run")
     manifest = record["manifest"]
     protocol = manifest["protocol"]
@@ -380,7 +381,7 @@ def create_verification_run(
 
 
 def load_verification(run: Path):
-    """Recheck request/input digests, policy, and the recorded completed parent."""
+    """Recheck digests, policy and the completed parent; gives its result as well."""
     from entanglix.runner import (
         _digest,
         _load_record,
@@ -396,7 +397,7 @@ def load_verification(run: Path):
     binding = manifest["launch"]
     load_policy(binding["policy_version"])
     check_frozen(run, manifest["spec_sha256"], "verification")
-    protocol = next((name for name, key in IDENTITY.items() if key in binding), "plan")
+    protocol = next((name for name, key in IDENTITY.items() if key in binding), "simulate")
     loaded = _load_check_source(run / "spec", protocol)
     identity = IDENTITY.get(protocol, "plan_sha256")
     if _source_digest(loaded, protocol) != binding[identity] or manifest["parent_run_ids"] != [
@@ -416,4 +417,4 @@ def load_verification(run: Path):
     request = _load_record(run / "spec" / _relative_file(binding["request_file"]))
     if not request["checks"] or set(request["checks"]) - CHECK_DEFINITIONS.keys():
         raise ValueError("invalid frozen check request")
-    return loaded, binding, request
+    return loaded, binding, request, result

@@ -115,23 +115,22 @@ def test_kets_on_a_dissipative_model_are_refused_by_every_engine(name):
     assert engine(name).evolve(lossless, request).states[-1].shape == (dimension,)
 
 
-def test_the_selector_reads_kets_from_the_request(monkeypatch):
+def test_the_selector_refuses_an_engine_without_kets(monkeypatch):
     system = replace(
         load_system(ROOT / "examples/qubit-resonator/system.toml"), dissipator_terms={}
     )
-    request = EvolutionInput(np.eye(30)[0], np.array([0.0, 1.0]), kets=True)
     available = {"qutip-cpu", "cudensitymat"}
-    chosen = select_engine(system, request, available_engines=available, device="cuda")
+    chosen = select_engine(system, kets=True, available_engines=available, device="cuda")
     assert chosen.engine == "cudensitymat"
-    assert select_engine(system, request, available_engines=available).engine == "qutip-cpu"
+    assert select_engine(system, kets=True, available_engines=available).engine == "qutip-cpu"
     integrator = SimpleNamespace(
         capabilities=lambda: SimpleNamespace(device_kind="cuda", open_system=True)
     )
     monkeypatch.setattr("entanglix.engines.selection.load_engine", lambda name: (integrator, {}))
     named = {"available_engines": available, "device": "cuda", "engine": "older"}
     with pytest.raises(EngineSelectionError, match="does not support Schrödinger evolution"):
-        select_engine(system, request, **named)
-    assert select_engine(system, replace(request, kets=False), **named).engine == "older"
+        select_engine(system, kets=True, **named)
+    assert select_engine(system, **named).engine == "older"
 
 
 def ket_files(root, **changes):

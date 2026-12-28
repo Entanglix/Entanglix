@@ -63,13 +63,9 @@ class JaxEigensolver:
         earlier = self._earlier_batches.setdefault(
             (dimensions, levels, states, method), {"size": 0, "offsets": {}, "complex": False}
         )
-        layout, arrays = _packed(systems, earlier)
         size = max(len(systems), earlier["size"])
-        if missing := size - len(systems):
-            arrays = jax.tree.map(
-                lambda array: np.concatenate([array, np.repeat(array[-1:], missing, axis=0)]),
-                arrays,
-            )
+        filled = [*systems, *systems[-1:] * (size - len(systems))]
+        layout, arrays = _packed(filled, earlier)
         with jax.default_device(jax.devices(self.device_kind)[0]):
             found = _compiled_solve()(dimensions, layout, levels, states, method, *arrays)
         energies, vectors, residuals = jax.tree.map(np.asarray, found)

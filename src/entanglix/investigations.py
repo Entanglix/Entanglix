@@ -15,8 +15,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from entanglix.corrector import CHECK_DEFINITIONS
 from entanglix.models import FormatVersion
-from entanglix.protocols import target_fields
+from entanglix.protocols import check_finite, target_fields
 from entanglix.runner import (
+    PROTOCOLS,
     _load_record,
     _read_attempt,
     _relative_file,
@@ -579,12 +580,7 @@ def _in_scope(base, hashes, points, defaults):
             if target not in point:
                 continue
             value = point[target]
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or not math.isfinite(value)
-            ):
-                raise ValueError(f"varied value must be finite: {target}")
+            check_finite(target, value)
             if "values" in variation:
                 if value not in variation["values"]:
                     raise ValueError(f"varied value outside permitted set: {target}")
@@ -736,14 +732,7 @@ def record_finding(path: Path, finding: Path | dict) -> dict:
             read = _read_attempt(run)
             relevant = set()
             unavailable = None
-            if manifest["protocol"] in {
-                "simulate",
-                "sweep",
-                "plan",
-                "verification",
-                "control",
-                "calibrate",
-            }:
+            if manifest["protocol"] in {*PROTOCOLS, "verification"}:
                 from entanglix.corrector.verification import check_run, verification_history
 
                 source = (

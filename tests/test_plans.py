@@ -191,7 +191,7 @@ def test_verification_admission_binds_source_and_leaves_source_unchanged(
         assert "source-result.toml" not in verification["manifest"]["spec_sha256"]
         assert verification["status"] == "active"
         assert "result" not in verification
-        loaded, retained_binding, _ = load_verification(owner.path)
+        loaded, retained_binding, *_ = load_verification(owner.path)
         assert loaded.digest == retained_binding["plan_sha256"]
         manifest = verification["manifest"]
         manifest["launch"]["policy_version"] = "changed-policy"

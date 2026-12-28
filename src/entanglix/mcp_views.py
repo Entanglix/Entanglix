@@ -176,7 +176,7 @@ def attempt_data(record):
             item.update(protocol=protocol, parents=manifest["parent_run_ids"], checks=[])
             if protocol == "verification":
                 item["checks"] = [_pair(c) for c in result.get("report", {}).get("checks", [])]
-            elif protocol in {"simulate", "sweep", "plan", "control", "calibrate"}:
+            elif protocol in runner.PROTOCOLS:
                 item["checks"] = [
                     [
                         h.get("run_id", h.get("path")),

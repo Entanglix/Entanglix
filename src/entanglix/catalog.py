@@ -21,8 +21,6 @@ ENTRY_ID = re.compile(r"e\d{8}T\d{12}Z-[0-9a-f]{8}")
 RUN_ID = re.compile(r"r\d{8}T\d{12}Z-[0-9a-f]{8}")
 # Each selector picks one design among several held by a run of this protocol.
 SELECTORS = {"point": "sweep", "solution": "calibrate", "artifact": "script"}
-# Checks on these computations bind the run's result and its primary artifact.
-CHECKED = {"plan", "simulate", "sweep", "control", "calibrate"}
 PULSE_ARRAYS = ("kind", "times_ns", "amplitudes_ghz", "channels")
 BLOCKING_CHECKS = {"integrity", "segments", "spectral_refinement", "replay", "constraints"}
 
@@ -199,6 +197,7 @@ def register_result(
     from entanglix.proposals import write_parameters
     from entanglix.protocols.calibrate import chosen_solution
     from entanglix.runner import (
+        PROTOCOLS,
         _digest,
         _load_record,
         _read_attempt,
@@ -304,7 +303,7 @@ def register_result(
         }
 
     evidence = {"result_sha256": result_sha256}
-    if protocol in CHECKED:
+    if protocol in PROTOCOLS:
         evidence["artifact_sha256"] = _source_artifact(result)["sha256"]
     evidence["source_files"] = sources
     staged = {

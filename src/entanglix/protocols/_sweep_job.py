@@ -99,25 +99,24 @@ def compute_point(points, kept, run, store, solver, entry, frozen, batch=None):
     # A failure is the point's own only on its frozen inputs; a changed one ends the sweep.
     check_frozen(run, frozen)
     batched = {} if batch is None else {"batch": batch}
+    digests = {}
     if error is not None:
-        files = ("failure.toml",)
-        publish_toml(
-            target / "failure.toml",
-            {
-                "record_version": 1,
-                "index": index,
-                "coordinate": entry["coordinate"],
-                "error": error,
-                "plan_sha256": entry["plan_sha256"],
-                **batched,
-            },
-        )
+        name = "failure.toml"
+        record = {
+            "record_version": 1,
+            "index": index,
+            "coordinate": entry["coordinate"],
+            "error": error,
+            "plan_sha256": entry["plan_sha256"],
+            **batched,
+        }
     else:
-        files = ("output.npz", "result.toml")
+        name = "result.toml"
         temporary = target / "output.tmp.npz"
         np.savez(temporary, **arrays)
         output = target / "output.npz"
         temporary.replace(output)
+        digests["output.npz"] = _digest(output.read_bytes())
         record = {
             "record_version": 2,
             "index": index,
@@ -127,17 +126,18 @@ def compute_point(points, kept, run, store, solver, entry, frozen, batch=None):
             "archived_only": archived_only(values),
             "dimensions": list(point.system.dimensions),
             "device": point.definition.device,
-            "output_sha256": _digest(output.read_bytes()),
+            "output_sha256": digests["output.npz"],
             **batched,
             **details,
         }
-        publish_toml(target / "result.toml", record)
+    publish_toml(target / name, record)
+    digests[name] = _digest((target / name).read_bytes())
     artifacts = {
         f"point_{index}_{name.split('.')[0]}": {
             "path": str((target / name).relative_to(run)),
-            "sha256": _digest((target / name).read_bytes()),
+            "sha256": digest,
         }
-        for name in files
+        for name, digest in digests.items()
     }
     return index, values, unavailable, error, artifacts
 

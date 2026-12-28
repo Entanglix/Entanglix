@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, distribution, entry_points
 from importlib.resources import files
 
-from entanglix.evolution import EvolutionInput, normalize_input
 from entanglix.models import ConstructedSystem
 
 # Built-in engines and the distributions that provide them.
@@ -70,9 +69,9 @@ def evolves_open_systems(engine: str) -> bool:
 
 def select_engine(
     system: ConstructedSystem,
-    request: EvolutionInput,
     *,
     available_engines: set[str],
+    kets: bool = False,
     needs_gradients: bool = False,
     device: str | None = None,
     batched: bool = False,
@@ -132,7 +131,7 @@ def select_engine(
         unmet.append("gradients")
     if batched and not (row["batched"] and device == "cuda"):
         unmet.append("batching" if device == "cuda" else "batching on a CPU")
-    if request.kets and not row["kets"]:
+    if kets and not row["kets"]:
         unmet.append("Schrödinger evolution")
     if any(rate > 0 for _, rate in system.dissipator_terms.values()) and not row["open_system"]:
         unmet.append("open-system evolution")
@@ -141,5 +140,4 @@ def select_engine(
             f"engine {name} ({source}) does not support {', '.join(unmet)}; "
             "no other engine replaces it"
         )
-    normalize_input(system, request)
     return EngineSelection(name, table["table_id"], source, **identity)

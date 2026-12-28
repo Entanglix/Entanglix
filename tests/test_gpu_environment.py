@@ -117,10 +117,8 @@ def test_other_cuda_engines_pass_shared_device_checks_without_cuquantum(gpu_runt
 def test_workstation_gpu_environment(record_property):
     cp = pytest.importorskip("cupy")
     pytest.importorskip("cuquantum.densitymat")
-    import numpy as np
 
     from entanglix.engines.selection import select_engine
-    from entanglix.evolution import EvolutionInput
     from entanglix.models import load_system
 
     properties = cp.cuda.runtime.getDeviceProperties(0)
@@ -128,7 +126,6 @@ def test_workstation_gpu_environment(record_property):
     model = load_system(ROOT / "examples/two-level/system.toml")
     selection = select_engine(
         model,
-        EvolutionInput(np.array([0, 1]), np.array([0, 1])),
         available_engines={"cudensitymat"},
         device="cuda",
     )

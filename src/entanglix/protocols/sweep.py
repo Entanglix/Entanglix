@@ -17,7 +17,7 @@ from pydantic import Field, model_validator
 from entanglix.engines.selection import EngineSelectionError, evolves_open_systems
 from entanglix.evolution import refuse_dissipation
 from entanglix.models import FORMAT_VERSION, FormatVersion, StrictModel, SystemLoader, check_values
-from entanglix.protocols import hand_over, override_parameters, target_fields
+from entanglix.protocols import hand_over, override_parameters, set_target
 from entanglix.protocols.plans import LoadedPlan, load_plan, read_plan
 from entanglix.protocols.simulate import (
     _adjacent,
@@ -92,32 +92,6 @@ class SweepSpec(StrictModel):
         return self
 
 
-def _set_target(document, target, value):
-    fields = target_fields(target)
-    allowed = (
-        len(fields) == 2
-        and fields[0] == "parameters"
-        and fields[1].count(".") <= 1
-        or len(fields) == 3
-        and fields[:2] == ["evolution", "drive_amplitudes_ghz"]
-        or len(fields) == 4
-        and fields[:2] == ["evolution", "carriers"]
-        and fields[-1] == "frequency_ghz"
-        or len(fields) == 4
-        and fields[:3] == ["evolution", "frame", "frequencies_ghz"]
-    )
-    if not allowed:
-        raise ValueError(f"unsupported sweep target: {target}")
-    cursor = document
-    for field in fields[:-1]:
-        if field not in cursor or not isinstance(cursor[field], dict):
-            raise ValueError(f"sweep target must name a declared scalar: {target}")
-        cursor = cursor[field]
-    if fields[-1] not in cursor or not isinstance(cursor[fields[-1]], (int, float)):
-        raise ValueError(f"sweep target must name a declared scalar: {target}")
-    cursor[fields[-1]] = value
-
-
 class Points(Sequence):
     """A sweep's points, each built when it is asked for and not kept."""
 
@@ -178,12 +152,15 @@ def load_sweep(root, *, base=None, loader=None):
     loader = loader or SystemLoader(definition.varied)
     inputs = {name: root / name for name in manifest["base_inputs"]}
     inputs.update({name: root / name for name in ("sweep.toml", "sweep-manifest.toml")})
+    digests = {name: _digest(path.read_bytes()) for name, path in inputs.items()}
     for index, entry in enumerate(manifest["points"]):
         directory = root / "points" / f"{index:06d}"
         point = read_plan(directory / "system.toml", directory / "plan.toml")
         if point.digest != entry["plan_sha256"]:
             raise ValueError(f"frozen point {index} plan digest changed")
-        inputs.update({str(path.relative_to(root)): path for path in point.inputs.values()})
+        for name, path in point.inputs.items():
+            inputs[str(path.relative_to(root))] = path
+            digests[str(path.relative_to(root))] = point.input_digests[name]
     identity = {"spec": definition.model_dump(exclude_none=True), "manifest": manifest}
     digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     if base is None:
@@ -197,7 +174,7 @@ def load_sweep(root, *, base=None, loader=None):
         Points(root, manifest["points"], loader),
         digest,
         inputs,
-        {name: _digest(path.read_bytes()) for name, path in inputs.items()},
+        digests,
     )
 
 
@@ -241,10 +218,11 @@ def compile_sweep(
     # A parameter axis must be declared in both the system and the base overrides.
     for axis in spec.axes:
         for target in [axis.target, *axis.linked_values]:
-            _set_target(copy.deepcopy(base), target, axis.values[0])
+            set_target(copy.deepcopy(base), target, axis.values[0])
     plan = _load_record(directory / "plan.toml")
-    paths = read_plan(directory / "system.toml", directory / "plan.toml").inputs
-    frozen = {name: path.read_bytes() for name, path in paths.items() if name != "plan.toml"}
+    frozen = {
+        name: path.read_bytes() for name, path in loaded_base.inputs.items() if name != "plan.toml"
+    }
     open_systems = gate["kind"] == "spectrum" or evolves_open_systems(gate["engine"])
     shape = [len(axis.values) for axis in spec.axes]
     points = []
@@ -257,7 +235,7 @@ def compile_sweep(
         scope_values.append(varied)
         point = copy.deepcopy({"parameters": base["parameters"], **plan})
         for name, value in varied.items():
-            _set_target(point, name, value)
+            set_target(point, name, value)
         system, files = override_parameters(
             frozen["system.toml"], point.pop("parameters"), frozen.__getitem__
         )

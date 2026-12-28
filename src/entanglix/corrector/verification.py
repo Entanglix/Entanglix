@@ -1,7 +1,5 @@
 """Named checks on completed computations, with linked reports and scoped history."""
 
-import json
-import subprocess
 import tempfile
 import time
 from dataclasses import replace
@@ -28,25 +26,22 @@ from entanglix.corrector.dynamics import (
 )
 from entanglix.corrector.reference import prepare_refinement
 from entanglix.evolution import expectations, normalize_input
-from entanglix.installation import environment_lease
 from entanglix.models import eigensystem
 from entanglix.protocols.plans import Refinement
 from entanglix.quantities import metrics_of, reported_values
 from entanglix.runner import (
-    _cpu_job_context,
+    PROTOCOLS,
     _digest,
-    _execute_job,
     _load_record,
     _read_attempt,
     _script_result,
     capture_code,
-    process_failure,
+    job_environment,
     publish_toml,
 )
 
 
-def _output(run):
-    result = _script_result(run)
+def _output(run, result):
     with np.load(run / result["artifacts"]["output"]["path"], allow_pickle=False) as archive:
         return {name: np.array(archive[name]) for name in archive.files}
 
@@ -165,7 +160,7 @@ def spectral_refinement(loaded, arrays, policy):
 
 def execute_verification(run: Path):
     started = time.monotonic()
-    loaded, binding, request = load_verification(run)
+    loaded, binding, request, result = load_verification(run)
     policy = load_policy(binding["policy_version"])
     # Applying a check's replacement affects only the local definition, never the source identity.
     declaration = {
@@ -176,7 +171,6 @@ def execute_verification(run: Path):
         from entanglix.corrector.control import CONTROL_LIMIT, control_checks
         from entanglix.solvers import Pulse
 
-        result = _script_result(source)
         with np.load(source / _source_artifact(result)["path"], allow_pickle=False) as archive:
             pulse = Pulse(
                 archive["times_ns"], archive["amplitudes_ghz"], str(archive["kind"].item())
@@ -189,26 +183,26 @@ def execute_verification(run: Path):
         from entanglix.corrector.calibration import calibration_checks
 
         kind, has_dynamics = "calibrate", False
-        outcomes = calibration_checks(loaded, run, source, request, declaration, policy)
+        outcomes = calibration_checks(loaded, run, source, result, request, declaration, policy)
     elif hasattr(loaded, "points"):
         from entanglix.corrector.sweeps import sweep_checks
 
         kind = loaded.manifest["kind"]
         has_dynamics = loaded.base.request is not None
-        outcomes = sweep_checks(loaded, source, request, declaration, policy)
+        outcomes = sweep_checks(loaded, source, result, request, declaration, policy)
     else:
         kind = loaded.definition.kind
         has_dynamics = loaded.request is not None
         effective = replace(
             loaded, definition=loaded.definition.model_copy(update={"refinement": declaration})
         )
-        arrays = _output(source)
+        arrays = _output(source, result)
         outcomes = []
         for name in request["checks"]:
             if name not in relevant_checks(kind):
                 item = inapplicable(name, f"not applicable to {kind}", scope="source computation")
             elif name == "integrity":
-                item = integrity(effective, arrays, _script_result(source), policy)
+                item = integrity(effective, arrays, result, policy)
             elif name == "segments":
                 item = refined_segments(effective, arrays, policy)
             elif name == "diagnostics":
@@ -245,7 +239,7 @@ def _validate_report_binding(result, binding, request):
 
 
 def verification_result(run):
-    _, binding, request = load_verification(run)
+    _, binding, request, _ = load_verification(run)
     result = _load_record(run / "result.toml")
     _validate_report_binding(result, binding, request)
     return result
@@ -270,7 +264,7 @@ def check_run(
             raise ValueError("a holdout dataset, solution or expectation requires named checks")
         record = _read_attempt(source)
         protocol = record["manifest"]["protocol"]
-        if protocol not in {"plan", "simulate", "sweep", "control", "calibrate"}:
+        if protocol not in PROTOCOLS:
             return {"checks": [], "reason": "run has no trusted built-in computation definition"}
         loaded = _load_check_source(source / "spec", protocol)
         if protocol == "control":
@@ -286,25 +280,12 @@ def check_run(
 
             return sweep_listing(loaded)
         return check_listing(loaded)
-    repository = (repository or Path(__file__).resolve().parents[3]).resolve()
-    # The lease covers resolving the extras set through the check job's end.
-    with environment_lease(repository) as lease:
-        command, environment, extras = _cpu_job_context(repository, "entanglix.corrector._job")
-        gate = subprocess.run(
-            [*command, "check"],
-            input=json.dumps({"repository": str(repository), "extras": extras}),
-            text=True,
-            capture_output=True,
-            env=environment,
-            pass_fds=(lease.fileno(),),
-        )
-        if gate.returncode:
-            raise ValueError(process_failure(gate, "check environment rejected"))
+    with job_environment(repository, "entanglix.corrector._job") as job:
         with create_verification_run(
             source,
             checks=checks,
-            environment=json.loads(gate.stdout),
-            code=capture_code(repository),
+            environment=job.check({}, "check environment rejected"),
+            code=capture_code(job.repository),
             runs_root=source.parent.parent,
             timeout_seconds=timeout_seconds,
             refinement=refinement,
@@ -312,12 +293,10 @@ def check_run(
             solution=solution,
             expect_coverage=expect_coverage,
         ) as owner:
-            environment.update(ENTANGLIX_RUN_DIR=str(owner.path))
+            job.variables.update(ENTANGLIX_RUN_DIR=str(owner.path))
             launch = _load_record(owner.path / "run.toml")["launch"]
-            return _execute_job(
+            return job.run(
                 owner,
-                command,
-                environment,
                 timeout_seconds=timeout_seconds,
                 job_input=(
                     "control.toml"
@@ -327,7 +306,6 @@ def check_run(
                     else "plan.toml"
                 ),
                 validate_result=verification_result,
-                environment_lock=lease.fileno(),
             )
 
 

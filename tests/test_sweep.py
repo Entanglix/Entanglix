@@ -20,7 +20,8 @@ from test_simulate import gpu_repository as gpu_repository
 from entanglix.corrector.verification import check_run
 from entanglix.engines.selection import EngineSelectionError
 from entanglix.models import choose_solver, load_system
-from entanglix.protocols.sweep import _set_target, compile_sweep, load_sweep, sweep
+from entanglix.protocols import set_target
+from entanglix.protocols.sweep import compile_sweep, load_sweep, sweep
 from entanglix.runner import _digest, _load_record, publish_toml, read_run, rerun
 
 
@@ -1402,10 +1403,10 @@ def test_cancelling_a_parallel_sweep_leaves_no_worker(tmp_path, runner_repositor
 def test_a_group_of_a_circuit_in_a_composite_is_a_frame_target():
     frequencies = {"chip.theta1": 5.0, "q": 4.0}
     document = {"evolution": {"frame": {"frequencies_ghz": frequencies}}}
-    _set_target(document, "evolution.frame.frequencies_ghz.chip.theta1", 5.5)
+    set_target(document, "evolution.frame.frequencies_ghz.chip.theta1", 5.5)
     assert frequencies == {"chip.theta1": 5.5, "q": 4.0}
     with pytest.raises(ValueError, match="must name a declared scalar"):
-        _set_target(document, "evolution.frame.frequencies_ghz.chip.theta2", 5.5)
+        set_target(document, "evolution.frame.frequencies_ghz.chip.theta2", 5.5)
 
 
 def test_a_sweep_uses_one_solver_for_every_point(tmp_path, runner_repository):

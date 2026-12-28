@@ -294,17 +294,11 @@ def test_refusal_hints_name_the_fix(tmp_path, monkeypatch):
 
 
 def test_a_missing_built_in_engine_is_refused_with_its_remedy():
-    import numpy as np
-
-    from entanglix.engines import EvolutionInput
     from entanglix.models import load_system
 
     system = load_system(REPOSITORY / "examples/two-level/system.toml")
-    initial = np.zeros(np.prod(system.dimensions))
-    initial[0] = 1
-    request = EvolutionInput(initial, np.array([0.0, 1.0]))
     with pytest.raises(EngineSelectionError, match="not installed; install the cuquantum"):
-        select_engine(system, request, available_engines={"qutip-cpu"}, device="cuda")
+        select_engine(system, available_engines={"qutip-cpu"}, device="cuda")
 
 
 def test_piccolo_resolves_julia_once_for_validation_and_the_solve(tmp_path, monkeypatch):

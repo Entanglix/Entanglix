@@ -339,20 +339,15 @@ def test_inspection_preserves_records_and_history_for_obsolete_plan(
     assert record["result"] == original["result"]
     assert record["verification"] == original["verification"]
     assert record["check_listing"]["checks"] == []
-    if protocol != "reference":
-        assert "purpose" in record["check_listing"]["reason"]
-        with pytest.raises(ValueError, match="purpose"):
-            check_run(source, ("integrity",), repository=runner_repository)
-    else:
-        assert "no trusted built-in" in record["check_listing"]["reason"]
+    reason = "purpose" if protocol == "simulate" else "no trusted built-in"
+    assert reason in record["check_listing"]["reason"]
+    with pytest.raises(ValueError, match="purpose|completed built-in"):
+        check_run(source, ("integrity",), repository=runner_repository)
 
 
 def test_check_gate_preserves_signal_diagnostic(tmp_path, monkeypatch, runner_repository):
-    from entanglix.corrector import verification
-
     monkeypatch.setattr(
-        verification.subprocess,
-        "run",
+        "entanglix.runner.subprocess.run",
         lambda *args, **kwargs: SimpleNamespace(returncode=137, stderr="", stdout=""),
     )
     with pytest.raises(ValueError, match="SIGKILL encoding.*cause unknown") as error:
@@ -645,7 +640,7 @@ def test_replacement_refinement_runs_without_repeating_source_and_binds_request(
         code=CodeSnapshot("test", b"", {}),
         runs_root=tmp_path / "runs",
     ) as owner:
-        _, binding, request = load_verification(owner.path)
+        _, binding, request, _ = load_verification(owner.path)
         frozen = owner.path / "spec" / binding["request_file"]
         frozen.chmod(0o644)
         frozen.write_text(frozen.read_text() + "\n# tampered\n")
@@ -678,11 +673,11 @@ def test_failed_newer_attempt_remains_visible_and_relocation_preserves_binding(
 
 
 def test_policy_mismatch_fails_verifier_without_outcomes(tmp_path, monkeypatch, runner_repository):
-    from entanglix.corrector import verification
+    from entanglix import runner
 
     files(tmp_path)
     source = source_run(tmp_path, runner_repository)
-    execute = verification._execute_job
+    execute = runner._execute_job
 
     def mismatch(owner, *args, **kwargs):
         manifest = read_run(owner.path)["manifest"]
@@ -690,7 +685,7 @@ def test_policy_mismatch_fails_verifier_without_outcomes(tmp_path, monkeypatch, 
         publish_toml(owner.path / "run.toml", manifest, replace=True)
         return execute(owner, *args, **kwargs)
 
-    monkeypatch.setattr(verification, "_execute_job", mismatch)
+    monkeypatch.setattr(runner, "_execute_job", mismatch)
     job = check_run(source, ("integrity",), repository=runner_repository)
     record = read_run(Path(job["path"]))
     assert job["exit_code"] == 64 and "policy changed" in record["log_tail"]

@@ -298,7 +298,7 @@ def test_a_gpu_spectrum_needs_its_engine(tmp_path, monkeypatch):
     document = _load_record(tmp_path / "system.toml")
     document["model"]["subsystems"][0]["retained_levels"] = 12
     (tmp_path / "system.toml").write_text(tomli_w.dumps(document))
-    for name in ("cuda", "jax", "gradients"):
+    for name in ("cuda", "jax", "scipy", "gradients"):
         (tmp_path / name).mkdir()
 
     def missing(package):
@@ -310,6 +310,10 @@ def test_a_gpu_spectrum_needs_its_engine(tmp_path, monkeypatch):
     path.write_text(tomli_w.dumps({**spec, "engine": "jax-davidson"}))
     with pytest.raises(EngineSelectionError, match="needs JAX's CUDA plugin; install the diff"):
         compile_simulation(path, tmp_path / "jax", [], ROOT)
+    # An engine that no GPU has is not a missing package.
+    path.write_text(tomli_w.dumps({**spec, "engine": "scipy"}))
+    with pytest.raises(ValueError, match="spectrum requires engine .* on device cuda, not scipy"):
+        compile_simulation(path, tmp_path / "scipy", [], ROOT)
     path.write_text(tomli_w.dumps({**spec, "needs": {"gradients": True}}))
     with pytest.raises(ValueError, match="a spectrum has no gradients"):
         compile_simulation(path, tmp_path / "gradients", [], ROOT)

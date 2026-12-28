@@ -57,6 +57,38 @@ def target_fields(target: str) -> list[str]:
     return target.split(".")
 
 
+def check_finite(target: str, value) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"varied value must be finite: {target}")
+
+
+def set_target(document: dict, target: str, value: float) -> None:
+    """Set a scalar that a sweep, simulation or control input declares."""
+    fields = target_fields(target)
+    allowed = (
+        len(fields) == 2
+        and fields[0] == "parameters"
+        and fields[1].count(".") <= 1
+        or len(fields) == 3
+        and fields[:2] == ["evolution", "drive_amplitudes_ghz"]
+        or len(fields) == 4
+        and fields[:2] == ["evolution", "carriers"]
+        and fields[-1] == "frequency_ghz"
+        or len(fields) == 4
+        and fields[:3] == ["evolution", "frame", "frequencies_ghz"]
+    )
+    if not allowed:
+        raise ValueError(f"unsupported sweep target: {target}")
+    cursor = document
+    for field in fields[:-1]:
+        if field not in cursor or not isinstance(cursor[field], dict):
+            raise ValueError(f"sweep target must name a declared scalar: {target}")
+        cursor = cursor[field]
+    if fields[-1] not in cursor or not isinstance(cursor[fields[-1]], (int, float)):
+        raise ValueError(f"sweep target must name a declared scalar: {target}")
+    cursor[fields[-1]] = value
+
+
 def override_system(content: bytes, changes: dict[str, float], *, owner: str = "") -> bytes:
     """Set declared parameters and circuit offset charges, named by evaluation target."""
     if not changes:

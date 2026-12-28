@@ -57,11 +57,11 @@ def sweep_listing(loaded):
     return listing
 
 
-def _point_output(source, index):
+def _point_output(source, index, names=None):
     directory = source / "artifacts/points" / f"{index:06d}"
     result = _load_record(directory / "result.toml")
     with np.load(directory / "output.npz", allow_pickle=False) as archive:
-        arrays = {name: np.array(archive[name]) for name in archive.files}
+        arrays = {name: np.array(archive[name]) for name in names or archive.files}
     return result, arrays
 
 
@@ -138,13 +138,12 @@ def grid_checks(loaded, source, recorded, rows, policy):
     return points, whole
 
 
-def sweep_checks(loaded, source, request, declaration, policy):
+def sweep_checks(loaded, source, recorded, request, declaration, policy):
     from entanglix.corrector.dynamics import diagnostics, refined_segments
     from entanglix.corrector.verification import integrity, spectral_refinement
 
     shape = tuple(loaded.manifest["shape"])
     count = len(loaded.points)
-    recorded = _load_record(source / "result.toml")
     failed = {item["index"] for item in recorded.get("failed_points", [])}
     successful = [index for index in range(count) if index not in failed]
     dynamics = loaded.base.request is not None
@@ -200,7 +199,9 @@ def sweep_checks(loaded, source, request, declaration, policy):
         else:
             rows, values, whole = [], {}, []
             for index in successful if name == "integrity" else selection.points:
-                result, arrays = _point_output(source, index)
+                # Eigenvectors can be large, and refinement compares energies only.
+                names = ["energies_ghz"] if name == "spectral_refinement" else None
+                result, arrays = _point_output(source, index, names)
                 point = effective(index)
                 if result["index"] != index or result["plan_sha256"] != point.digest:
                     raise ValueError("point result does not match its frozen plan")

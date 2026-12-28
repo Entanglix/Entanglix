@@ -455,11 +455,11 @@ class DynamiqsIntegrator:
         import jax.numpy as jnp
 
         with jax.default_device(device):
-            controls = {}
-            for name, amplitude in {
-                **normalized.drive_amplitudes_ghz,
-                **(drive_amplitudes_ghz or {}),
-            }.items():
+            controls = {
+                name: jnp.asarray(value, jnp.float64)
+                for name, value in normalized.drive_amplitudes_ghz.items()
+            }
+            for name, amplitude in (drive_amplitudes_ghz or {}).items():
                 if name not in system.drive_terms:
                     raise EvolutionInputError(
                         f"unknown drive {name!r}; available: {sorted(system.drive_terms)}"

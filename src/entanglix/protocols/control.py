@@ -26,8 +26,10 @@ from entanglix.models import (
 from entanglix.protocols import (
     SystemSource,
     base_files,
+    check_finite,
     override_system,
     read_inputs,
+    set_target,
     write_frozen,
 )
 from entanglix.protocols.plans import FrameSpec, Refinement
@@ -353,15 +355,8 @@ def _match_start(
 
 def _vary(document: dict, values: dict) -> None:
     """Apply investigation values to a parsed control input; its authored bytes stay unchanged."""
-    from entanglix.protocols.sweep import _set_target
-
     for target, value in values.items():
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, (int, float))
-            or not math.isfinite(value)
-        ):
-            raise ValueError(f"varied value must be finite: {target}")
+        check_finite(target, value)
         if target == "pulse.seed":
             if not isinstance(document.get("pulse"), dict) or "seed" not in document["pulse"]:
                 raise ValueError("varied target must name a declared value: pulse.seed")
@@ -369,7 +364,7 @@ def _vary(document: dict, values: dict) -> None:
                 raise ValueError("pulse.seed must vary over non-negative integers")
             document["pulse"]["seed"] = int(value)
         elif target.startswith("parameters."):
-            _set_target(document, target, value)
+            set_target(document, target, value)
         else:
             raise ValueError(f"control varies only parameters.<name> and pulse.seed: {target}")
 

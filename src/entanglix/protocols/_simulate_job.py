@@ -3,36 +3,39 @@
 import json
 import os
 import sys
+from importlib import import_module
 from pathlib import Path
+
+CHECKS = {
+    "simulate": "simulate.compile_simulation",
+    "sweep": "sweep.compile_sweep",
+    "control": "control.compile_control",
+    "calibrate": "calibrate.compile_calibration",
+}
+JOBS = {
+    "simulate": "_plan_job.execute",
+    "sweep": "_sweep_job.execute",
+    "control": "_control_job.execute",
+    "calibrate": "_calibrate_job.execute",
+}
+
+
+def _function(name):
+    module, function = name.split(".")
+    return getattr(import_module(f"entanglix.protocols.{module}"), function)
 
 
 def main(operation="simulate"):
     try:
         if sys.argv[1] == "check":
-            if operation == "control":
-                from entanglix.protocols.control import compile_control as compile_protocol
-            elif operation == "calibrate":
-                from entanglix.protocols.calibrate import compile_calibration as compile_protocol
-            elif operation == "sweep":
-                from entanglix.protocols.sweep import compile_sweep as compile_protocol
-            else:
-                from entanglix.protocols.simulate import compile_simulation as compile_protocol
-
+            compile_protocol = _function(CHECKS[operation])
             request = json.load(sys.stdin)
             for name in ("protocol", "directory", "repository", "runs_root", "replay_source"):
                 if request.get(name) is not None:
                     request[name] = Path(request[name])
             print(json.dumps(compile_protocol(**request)))
         else:
-            if operation == "control":
-                from entanglix.protocols._control_job import execute
-            elif operation == "calibrate":
-                from entanglix.protocols._calibrate_job import execute
-            elif operation == "sweep":
-                from entanglix.protocols._sweep_job import execute
-            else:
-                from entanglix.protocols._plan_job import execute
-
+            execute = _function(JOBS[operation])
             os.fstat(int(sys.argv[3]))
             if sys.stdin.buffer.read(1) != b"1":
                 return 64

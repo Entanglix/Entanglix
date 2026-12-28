@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 from test_sweep import sweep_files
 
+from entanglix import runner
 from entanglix.installation import environment_lease
 from entanglix.investigations import (
     create_investigation,
@@ -39,7 +40,7 @@ def launch_context(tmp_path, runner_repository, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setattr(launcher, "select_gpu", lambda: DEVICE)
     monkeypatch.setattr(launcher, "version", lambda _: "installed")
-    monkeypatch.setattr(launcher, "_cpu_job_context", lambda *_: (["gate"], {}, ["cuquantum"]))
+    monkeypatch.setattr(runner, "_cpu_job_context", lambda *_: (["gate"], {}, ["cuquantum"]))
     grid, _ = sweep_files(tmp_path, device="cuda", axes=1)
     inputs = ("system.toml", "simulate.toml")
     terms = {
@@ -129,8 +130,8 @@ def launch_context(tmp_path, runner_repository, monkeypatch):
         )
         return {"path": str(owner.path), "status": "failed", "exit_code": 64}
 
-    monkeypatch.setattr(launcher.subprocess, "run", gate)
-    monkeypatch.setattr(launcher, "_execute_job", execute)
+    monkeypatch.setattr(runner.subprocess, "run", gate)
+    monkeypatch.setattr(runner, "_execute_job", execute)
 
     def launch(operation="simulate", linked=False, **kwargs):
         function = sweep if operation == "sweep" else simulate
@@ -202,12 +203,11 @@ def test_lock_spans_gate_admission_and_execution(launch_context, operation):
 
 @pytest.mark.parametrize("failure", ["gate", "admission", "manifest", "binding", "inputs"])
 def test_launch_failures_release_device(launch_context, monkeypatch, failure):
-    launcher = import_module("entanglix.protocols.simulate")
     runner = import_module("entanglix.runner")
     launch, runs, investigation, calls = launch_context
     if failure == "gate":
         monkeypatch.setattr(
-            launcher.subprocess,
+            runner.subprocess,
             "run",
             lambda *_args, **_kwargs: SimpleNamespace(
                 returncode=64, stderr="gate failed", stdout=""

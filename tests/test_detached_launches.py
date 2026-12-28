@@ -131,7 +131,7 @@ def test_supervisor_lost_at_manifest_publication_recovers_admission(
     worker.write_text(
         worker.read_text().replace(
             statement,
-            f"{statement}\n        {kill}" if published else f"{kill}\n        {statement}",
+            f"{statement}; {kill}" if published else f"{kill}; {statement}",
         )
     )
     with prepare_launch(
