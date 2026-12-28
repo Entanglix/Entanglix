@@ -176,9 +176,32 @@ Records are written once and completely, and inputs are read-only. If a frozen i
 
 ## Versions and compatibility
 
-- **Input files** carry `format_version = "0.2.0"`, and only this format is accepted. Convert an older file with the help of these pages; there is no converter.
-- **Earlier runs** stay readable. Checking or repeating one, or promoting its device, needs its inputs in the current format. To confirm an earlier study, run it again and compare.
+- **Input files** carry `format_version = "0.2.0"`, and only this format is accepted. There is no converter: you or your agent can change an older file with the [table below](#converting-files-from-010).
+- **Earlier runs** stay readable, and their pulses can start a new solve. Checking or repeating one, or promoting its device, needs its inputs in the current format. To confirm an earlier study, run it again and compare.
 - **An active investigation** continues with converted files after you approve a revision, because their digests are new.
+
+### Converting files from 0.1.0
+
+| In 0.1.0 | In 0.2.0 |
+|---|---|
+| `format_version = 1` | `format_version = "0.2.0"` in every input file |
+| `retained_levels` in a circuit with several coordinates | `hierarchy` and `hierarchy_levels`: groups of coordinates that are solved first, with the levels kept in each. A file without them is refused with a proposal |
+| `retained_levels_step` for such a circuit | `hierarchy_levels_steps`, with one step for each group |
+| `[metrics.<name>]` with `kind = "dispersive_shift"` | `[quantities.<name>]` |
+| `[metrics.<name>]` with `kind = "endpoint_real"` | Leave it out. The final value of every observable is reported |
+| `[metrics.<name>]` with `kind = "endpoint_coherence"` | A quantity in Python that computes 2\|ρ₀₁\|, as in the readout example's [quantities.py](../../examples/readout/quantities.py) |
+| `engine = "qutip-cpu"` for a spectrum | Leave it out, or use `"scipy"` |
+| `segment_tolerances`, and `segment_tolerance` in a metric | One `segment_tolerance` for the simulation. It limits the distance between states, so the old values do not carry over |
+| `evidence_metric` and `[expectation]` in a sweep | Removed |
+| The check `declared_expectation`, also in an investigation's terms | Removed |
+| A sweep keeps every state | It keeps the final state or the energies. `store = "all"` keeps every state, which the `segments` check needs |
+
+Some results and interfaces changed too:
+
+- **Dispersive shifts** need care when you compare old and new results. The check `spectral_refinement` now compares only the excitation energies. In 0.1.0 it also compared the shift, so a pass no longer says that the shift has converged. And 0.1.0 refused a shift if a state's squared overlap was below 0.9. Now, by default, any above 0.5 is accepted, and the smallest is stored beside the value.
+- **Operators** changed at rounding level, so a new check of an old pulse can report that its problem differs. Check it with 0.1.0.
+- **Python:** `load_system` gives QuTiP operators instead of NumPy arrays. Call `.full()` for an array.
+- **Engine plugins** get operators and observables as [sums of tensor terms](python.md). `select_engine` no longer takes the evolution request.
 
 ## Environment and code
 

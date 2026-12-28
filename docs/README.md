@@ -10,7 +10,7 @@ New to Entanglix? The [introduction](introduction.md) follows one study from que
 | [Simulations and sweeps](operations/protocols.md) | Spectra and dynamics, quantities, engines, sweeps, requested checks |
 | [Control](operations/control.md) | Gate optimization, solvers, pulses, checks of a pulse, comparing devices |
 | [Calibration](operations/calibration.md) | Fitting spectroscopy, holdout data, proposing a device update |
-| [Runs](operations/runs.md) | Launching, waiting, stopping and recovering jobs, what a run records, Slurm clusters |
+| [Runs](operations/runs.md) | Launching, waiting, stopping and recovering jobs, what a run records, Slurm clusters, converting files from 0.1.0 |
 | [Investigations](operations/investigations.md) | Agreed terms, your decisions, limits, checkpoints, reviews, findings |
 | [Catalog](operations/catalog.md) | Staging and promoting designs, and reusing them |
 | [Agent sessions](operations/mcp.md) | Project setup, your three commands, runtimes, the research tools |

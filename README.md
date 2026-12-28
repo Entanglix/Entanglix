@@ -74,31 +74,6 @@ Before 1.0, a minor version may change input formats and interfaces.
 
 ### 0.2.0
 
-**Upgrading a project.** Install the new version, then run `entanglix setup-project DIR --refresh` and start a fresh session. The refresh stops before any change if you edited a file that setup wrote. Skills, reference pages and examples are now links to the installation instead of copies. Projects that are not refreshed stay on 0.1.0.
-
-**Breaking changes.** Input files from 0.1.0 are refused. Your agent can convert them:
-
-| In 0.1.0 | In 0.2.0 |
-|---|---|
-| `format_version = 1` | `format_version = "0.2.0"` in every input file |
-| `retained_levels` in a circuit with several coordinates | `hierarchy` and `hierarchy_levels`: groups of coordinates that are solved first, with the levels kept in each. A file without them is refused with a proposal |
-| `retained_levels_step` for such a circuit | `hierarchy_levels_steps`, with one step for each group |
-| `[metrics.<name>]` with `kind = "dispersive_shift"` | `[quantities.<name>]` |
-| `[metrics.<name>]` with `kind = "endpoint_real"` | Leave it out. The final value of every observable is reported |
-| `[metrics.<name>]` with `kind = "endpoint_coherence"` | A quantity in Python that computes 2\|ρ₀₁\|, as in the readout example's [quantities.py](examples/readout/quantities.py) |
-| `engine = "qutip-cpu"` for a spectrum | Leave it out, or use `"scipy"` |
-| `segment_tolerances`, and `segment_tolerance` in a metric | One `segment_tolerance` for the simulation. It limits the distance between states, so the old values do not carry over |
-| `evidence_metric` and `[expectation]` in a sweep | Removed |
-| The check `declared_expectation`, also in an investigation's terms | Removed |
-| A sweep keeps every state | It keeps the final state or the energies. `store = "all"` keeps every state, which the `segments` check needs |
-
-- **Dispersive shifts** need care when you compare old and new results. The check `spectral_refinement` now compares only the excitation energies. In 0.1.0 it also compared the shift, so a pass no longer says that the shift has converged. And 0.1.0 refused a shift if a state's squared overlap was below 0.9. Now, by default, any above 0.5 is accepted, and the smallest is stored beside the value.
-- **Runs** from 0.1.0 stay readable, and their pulses can start a new solve. They cannot be checked or repeated, and their designs cannot be promoted. See [compatibility](docs/operations/runs.md#versions-and-compatibility).
-- **Investigations** that are active continue after you approve a revision with converted inputs.
-- **Operators** changed at rounding level, so a new check of an old pulse can report that its problem differs. Check it with 0.1.0.
-- **Python:** `load_system` gives QuTiP operators instead of NumPy arrays. Call `.full()` for an array.
-- **Engine plugins** get operators and observables as [sums of tensor terms](docs/operations/python.md). `select_engine` no longer takes the evolution request.
-
 **New in research**
 
 - Circuits with several coordinates, also extended ones as in a fluxonium, solved in groups.
@@ -127,7 +102,10 @@ Before 1.0, a minor version may change input formats and interfaces.
 - Setup for Cursor. In Claude Code, Entanglix's tools no longer ask before each call.
 - The agent's own commands no longer see the GPU in Claude Code and Codex. Jobs still do.
 - Shorter instructions for the agent: it launches only what you agreed to, and may explore a model in the session, marked as not recorded.
+- A project links the skills and reference pages of the installation instead of copying them, and now has the examples too.
 - Rewritten documentation.
+
+**Upgrading from 0.1.0.** Install the new version, then run `entanglix setup-project DIR --refresh` and start a fresh session. The refresh stops before any change if you edited a file that setup wrote. Input files from 0.1.0 are refused: your agent can convert them with [this table](docs/operations/runs.md#converting-files-from-010). Earlier runs stay readable. A project that is not refreshed stays on 0.1.0.
 
 ### 0.1.0
 
