@@ -64,7 +64,7 @@ COUNTS = {
     1: {"A": (10, 4), "B": (5, 1), "C": (1, 1), "D": (1, 1), "E": (1, 2)},
     2: {"A": (100, 4), "B": (20, 1), "C": (5, 2), "D": (10, 4), "E": (20, 8)},
 }
-SPEC = """format_version = 1
+SPEC = """format_version = "0.2.0"
 id = "squid_transmon"
 [units]
 energy = "GHz"
@@ -850,7 +850,7 @@ def model_check():
         path = Path(scratch) / "squid.toml"
         for flux in (0.0, 0.2, 0.4):
             path.write_text(SPEC.replace("FLUX", repr(flux)))
-            values = np.linalg.eigvalsh(load_system(path).hamiltonian_ghz)[:4]
+            values = np.linalg.eigvalsh(load_system(path).hamiltonian_ghz.full())[:4]
             mine = Squid.levels(np.array([12.0, 8.0, 70.0, 0.0, 1.0]), np.array([flux]))[0]
             worst = max(worst, float(np.max(np.abs((values - values[0]) - mine))))
     clock = time.perf_counter()

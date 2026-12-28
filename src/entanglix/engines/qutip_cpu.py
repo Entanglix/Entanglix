@@ -5,15 +5,15 @@ from __future__ import annotations
 import numpy as np
 import qutip as qt
 
-from entanglix.engines.frames import matrix, prepare_dynamics
+from entanglix.engines.frames import prepare_dynamics
 from entanglix.evolution import (
     EngineCapabilities,
     EvolutionInput,
     EvolutionResult,
-    expectations_from_states,
+    expectations,
     normalize_input,
 )
-from entanglix.models import ConstructedSystem
+from entanglix.models import ConstructedSystem, Formed, TensorTerm, full_matrix
 
 
 def timed_hamiltonian(base, drives, amplitudes: dict[str, float], carriers) -> qt.QobjEvo:
@@ -34,63 +34,78 @@ def timed_hamiltonian(base, drives, amplitudes: dict[str, float], carriers) -> q
 
 class QuTiPIntegrator:
     def capabilities(self) -> EngineCapabilities:
-        return EngineCapabilities("qutip-cpu", "cpu", True, False)
+        return EngineCapabilities("qutip-cpu", "cpu", True, False, kets=True)
 
     def evolve(self, system: ConstructedSystem, request: EvolutionInput) -> EvolutionResult:
         normalized = normalize_input(system, request)
         prepared = prepare_dynamics(system, normalized)
         dimensions = list(system.dimensions)
         qdims = [dimensions, dimensions]
-        state = qt.Qobj(prepared.initial_density(normalized), dims=qdims)
+        initial = prepared.initial_state(normalized)
+        state = qt.Qobj(initial, dims=[dimensions, [1]] if request.kets else qdims)
+
+        def formed(terms):
+            return full_matrix(terms, system.dimensions)
+
+        if normalized.frame is None:
+            base, drives = system.hamiltonian_ghz, system.drives
+        else:
+            base, drives = formed(prepared.hamiltonian), Formed(formed, prepared.drives)
         # Sparse operators keep reference-size CPU solves practical without changing vern9.
-        collapse = [qt.Qobj(matrix(terms), dims=qdims, dtype="CSR") for terms in prepared.collapse]
-        base = system.hamiltonian_ghz if normalized.frame is None else matrix(prepared.hamiltonian)
-        base_hamiltonian = qt.Qobj(2 * np.pi * base, dims=qdims, dtype="CSR")
+        base_hamiltonian = 2 * np.pi * base.to("CSR")
         drives = {
-            name: qt.Qobj(2 * np.pi * matrix(terms), dims=qdims, dtype="CSR")
-            for name, terms in prepared.drives.items()
+            name: 2 * np.pi * drives[name].to("CSR") for name in normalized.drive_amplitudes_ghz
         }
-        # A rotating frame has already absorbed the carriers.
-        carriers = normalized.carriers if normalized.frame is None else {}
+        collapse = [formed(terms).to("CSR") for terms in prepared.collapse]
 
         def hamiltonian(amplitudes: dict[str, float]):
-            return timed_hamiltonian(base_hamiltonian, drives, amplitudes, carriers)
+            return timed_hamiltonian(base_hamiltonian, drives, amplitudes, prepared.carriers)
 
         options = {
             "method": "vern9",
             "rtol": normalized.rtol,
             "atol": normalized.atol,
             "nsteps": normalized.max_steps,
-            "store_states": True,
+            "store_states": False,
+            "store_final_state": True,
             "normalize_output": False,
         }
+        states = []
+        values = {name: [] for name in normalized.observables}
+
+        def record(t, state):
+            # QuTiP calls this at each output time, so only the states asked for are kept.
+            array = state.full()
+            [lab] = prepared.lab_states([array[:, 0] if request.kets else array], [t])
+            for name, terms in normalized.observables.items():
+                values[name].extend(expectations(terms, lab[None], system.dimensions))
+            if request.final_only:
+                states.clear()
+            states.append(lab)
+
+        def solve(amplitudes, state, times, e_ops):
+            arguments = (hamiltonian(amplitudes), state, times)
+            if request.kets:
+                return qt.sesolve(*arguments, e_ops=e_ops, options=options).final_state
+            return qt.mesolve(*arguments, c_ops=collapse, e_ops=e_ops, options=options).final_state
+
+        times = normalized.times_ns
         if normalized.piecewise:
             # Restart at each boundary; the value on [t_i, t_{i+1}) is index i.
-            states = [prepared.initial_density(normalized)]
-            for index in range(len(normalized.times_ns) - 1):
-                segment = qt.mesolve(
-                    hamiltonian(normalized.amplitudes_for_interval(index)),
-                    state,
-                    normalized.times_ns[index : index + 2],
-                    c_ops=collapse,
-                    options=options,
+            record(times[0], state)
+            for index in range(len(times) - 1):
+                state = solve(
+                    normalized.amplitudes_for_interval(index), state, times[index : index + 2], None
                 )
-                state = segment.states[-1]
-                states.append(state.full())
+                record(times[index + 1], state)
         else:
-            solved = qt.mesolve(
-                hamiltonian(normalized.amplitudes_for_interval(0)),
-                state,
-                normalized.times_ns,
-                c_ops=collapse,
-                options=options,
-            )
-            states = [item.full() for item in solved.states]
-        state_arrays = tuple(prepared.lab_states(states, normalized.times_ns))
+            solve(normalized.amplitudes_for_interval(0), state, times, record)
         return EvolutionResult(
             times_ns=normalized.times_ns,
-            states=state_arrays,
-            expectations=expectations_from_states(state_arrays, normalized.observables),
+            states=tuple(states),
+            expectations={
+                name: np.real_if_close(np.asarray(items)) for name, items in values.items()
+            },
             dimensions=system.dimensions,
             engine="qutip-cpu",
             method="vern9",
@@ -111,7 +126,7 @@ def evolve_cpu(
     initial_state: np.ndarray,
     times_ns: np.ndarray,
     *,
-    observables: dict[str, np.ndarray] | None = None,
+    observables: dict[str, tuple[TensorTerm, ...]] | None = None,
     drive_amplitudes_ghz: dict[str, float | np.ndarray] | None = None,
     rtol: float = 1e-10,
     atol: float = 1e-12,

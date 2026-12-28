@@ -17,7 +17,7 @@ from entanglix.corrector import Policy, load_policy
 from entanglix.corrector.control import control_checks, control_listing, replay_values
 from entanglix.corrector.reference import _phases
 from entanglix.corrector.verification import check_run
-from entanglix.models import load_system
+from entanglix.models import TensorTerm, load_system
 from entanglix.protocols.control import load_control
 from entanglix.runner import read_run
 from entanglix.solvers import Pulse
@@ -70,7 +70,7 @@ def model_energies(path, changes):
     reference = path.parent / "reference" / "system.toml"
     reference.parent.mkdir(exist_ok=True)
     reference.write_text(tomli_w.dumps(document))
-    return np.linalg.eigvalsh(load_system(reference).hamiltonian_ghz)
+    return np.linalg.eigvalsh(load_system(reference).hamiltonian_ghz.full())
 
 
 def test_table_is_validated_and_excluded_from_the_problem(transmon_control):
@@ -176,18 +176,19 @@ def test_calibrated_sample_matches_an_independent_replay(sampled, tmp_path):
         channel["frequency_ghz"] = float(frequency)
     (explicit / "control.toml").write_text(tomli_w.dumps(document))
     independent = load_control(explicit / "control.toml")
-    names = sorted(loaded.system.operators)
     phases = _phases(
-        [loaded.system.operators[name] for name in names],
-        [independent.system.operators[name] for name in names],
+        [
+            (loaded.system.operators[name].full(), independent.system.operators[name].full())
+            for name in sorted(loaded.system.operators)
+        ],
         3,
     )
     aligned = replace(
         independent,
         system=replace(
             independent.system,
-            drives={
-                name: phases.conj()[:, None] * operator * phases[None, :]
+            drive_terms={
+                name: (TensorTerm(1, (phases.conj()[:, None] * operator.full() * phases,)),)
                 for name, operator in independent.system.drives.items()
             },
         ),

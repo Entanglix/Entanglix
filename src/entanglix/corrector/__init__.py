@@ -37,7 +37,10 @@ def load_policy(expected_version: str | None = None) -> Policy:
     return Policy(version, thresholds)
 
 
-def validate_refinement(plan, document: dict, root: Path, policy: Policy) -> None:
+def validate_refinement(plan, document: dict, root: Path, policy: Policy, system) -> None:
+    """Check a declaration against the source document and its constructed ``system``."""
+    from entanglix.models import cutoff_problem, hierarchy_problem
+
     model = document["model"]
     if model["kind"] == "composite":
         subsystems = {}
@@ -61,14 +64,64 @@ def validate_refinement(plan, document: dict, root: Path, policy: Policy) -> Non
         if "cutoff" in leaf["model"]:
             cutoffs.add("cutoff")
         step = plan.refinement[name]
-        if step.retained_levels_step < minimum["min_retained_levels_step"]:
-            raise ValueError(f"refinement.{name}: retained-level step below policy minimum")
         if step.cutoff_steps.keys() != cutoffs or any(
             value < minimum["min_cutoff_step"] for value in step.cutoff_steps.values()
         ):
             raise ValueError(
                 f"refinement.{name}: cutoff steps must cover {sorted(cutoffs)} and meet policy minimum"
             )
+        truncation = leaf.get("truncation", {})
+        groups = truncation.get("hierarchy")
+        steps = step.hierarchy_levels_steps
+        provenance = system.provenance
+        if model["kind"] == "composite":
+            provenance = provenance["subsystems"][name]
+        # A constructor has no quantized coordinates.
+        coordinates = provenance.get("coordinates", {})
+        refined = {key: truncation["cutoffs"][key] + step.cutoff_steps[key] for key in coordinates}
+        if groups is None:
+            if steps:
+                raise ValueError(
+                    f"refinement.{name}: hierarchy_levels_steps apply only to a hierarchical circuit"
+                )
+            if (step.retained_levels_step or 0) < minimum["min_retained_levels_step"]:
+                raise ValueError(f"refinement.{name}: retained-level step below policy minimum")
+            levels = truncation.get("retained_levels", 0) + step.retained_levels_step
+            if problem := cutoff_problem(coordinates, refined, levels):
+                raise ValueError(f"refinement.{name}: after refinement, {problem}")
+            continue
+        if step.retained_levels_step is not None:
+            raise ValueError(
+                f"refinement.{name}: a hierarchical circuit takes hierarchy_levels_steps, "
+                "not retained_levels_step"
+            )
+        if len(steps) != len(groups) or min(steps) < minimum["min_retained_levels_step"]:
+            raise ValueError(
+                f"refinement.{name}: hierarchy_levels_steps must give one step per group "
+                "and meet the retained-level policy minimum"
+            )
+        problem = hierarchy_problem(
+            coordinates,
+            refined,
+            groups,
+            [value + added for value, added in zip(truncation["hierarchy_levels"], steps)],
+        )
+        if problem:
+            raise ValueError(f"refinement.{name}: after refinement, {problem}")
+
+
+def added_levels(system, refinement) -> dict[str, int]:
+    """The levels a refinement adds to each subsystem, or to each group of a circuit."""
+    added = {}
+    for name, step in refinement.items():
+        if not step.hierarchy_levels_steps:
+            added[name] = step.retained_levels_step or 0
+            continue
+        groups = system.subsystem_ids
+        if "subsystems" in system.provenance:
+            groups = [group for group in groups if group.startswith(f"{name}.")]
+        added |= zip(groups, step.hierarchy_levels_steps)
+    return added
 
 
 CHECK_DEFINITIONS = {
@@ -76,7 +129,6 @@ CHECK_DEFINITIONS = {
     "segments": "Local integration or truncation disagreement over sampled windows",
     "diagnostics": "Top-level population and static shifts; descriptive only, with no pass/fail outcome",
     "spectral_refinement": "Truncation sensitivity of the reported excitation energies",
-    "declared_expectation": "A result contradicting the expectation declared in the sweep spec",
     "replay": "Independent control fidelity disagrees with the solver's report",
     "target": "Independent control fidelity misses the declared target",
     "constraints": "The returned control pulse violates a declared constraint",
@@ -91,7 +143,7 @@ IDENTITY = {"control": "problem_sha256", "calibrate": "calibration_sha256"}
 
 
 def relevant_checks(kind: str) -> tuple[str, ...]:
-    if kind == "lindblad":
+    if kind in {"lindblad", "schrodinger"}:
         return ("integrity", "segments", "diagnostics")
     if kind == "spectrum":
         return ("spectral_refinement",)
@@ -112,11 +164,14 @@ class EvidenceSelection:
 def select_evidence(
     shape: tuple[int, ...],
     *,
-    metric: np.ndarray | None = None,
     warnings: np.ndarray | None = None,
+    failed: frozenset[int] = frozenset(),
     policy: Policy | None = None,
 ) -> EvidenceSelection:
-    """Corners first, then extrema, steepest edge, and ranked truncation warnings."""
+    """Corners first, then ranked truncation warnings.
+
+    A failed point is never selected.
+    """
     policy = policy or load_policy()
     if not shape or any(type(size) is not int or size <= 0 for size in shape):
         raise ValueError("grid shape must contain positive integers")
@@ -126,30 +181,12 @@ def select_evidence(
     candidates: dict[int, list[str]] = {}
 
     def add(index, reason):
+        if int(index) in failed:
+            return
         candidates.setdefault(int(index), []).append(reason)
 
     for corner in itertools.product(*[(0,) if size == 1 else (0, size - 1) for size in shape]):
         add(np.ravel_multi_index(corner, shape), "corner")
-    if metric is not None:
-        values = np.asarray(metric, dtype=float)
-        if values.shape != shape or not np.all(np.isfinite(values)):
-            raise ValueError("metric must be finite and match the grid shape")
-        add(np.argmin(values), "metric_minimum")
-        add(np.argmax(values), "metric_maximum")
-        edges = []
-        for axis, size in enumerate(shape):
-            if size == 1:
-                continue
-            differences = np.abs(np.diff(values, axis=axis))
-            coordinate = np.unravel_index(np.argmax(differences), differences.shape)
-            first = int(np.ravel_multi_index(coordinate, shape))
-            second_coordinate = list(coordinate)
-            second_coordinate[axis] += 1
-            second = int(np.ravel_multi_index(tuple(second_coordinate), shape))
-            edges.append((-float(differences[coordinate]), first, second))
-        if edges:
-            _, first, _ = min(edges)
-            add(first, "steepest_change")
     if warnings is not None:
         values = np.asarray(warnings, dtype=float)
         if values.shape != shape or not np.all(np.isfinite(values)) or np.any(values < 0):
@@ -208,7 +245,14 @@ def create_verification_run(
     from pydantic import TypeAdapter
 
     from entanglix.protocols.plans import Refinement
-    from entanglix.runner import _digest, _read_attempt, _relative_file, _script_result, create_run
+    from entanglix.runner import (
+        PROTOCOLS,
+        _digest,
+        _read_attempt,
+        _script_result,
+        check_frozen,
+        create_run,
+    )
 
     if not checks or set(checks) - CHECK_DEFINITIONS.keys():
         raise ValueError("name at least one known check")
@@ -216,13 +260,7 @@ def create_verification_run(
         raise ValueError("timeout_seconds must be finite and positive")
     source = source.resolve()
     record = _read_attempt(source)
-    if record["status"] != "completed" or record["manifest"]["protocol"] not in {
-        "plan",
-        "simulate",
-        "sweep",
-        "control",
-        "calibrate",
-    }:
+    if record["status"] != "completed" or record["manifest"]["protocol"] not in PROTOCOLS:
         raise ValueError("checks require a completed built-in computation run")
     manifest = record["manifest"]
     protocol = manifest["protocol"]
@@ -232,13 +270,11 @@ def create_verification_run(
         raise ValueError(
             "a holdout dataset, a solution and a coverage expectation apply to calibration runs"
         )
-    for name, digest in manifest["spec_sha256"].items():
-        if _digest((source / "spec" / _relative_file(name)).read_bytes()) != digest:
-            raise ValueError(f"source input digest mismatch: {name}")
+    check_frozen(source, manifest["spec_sha256"], "source")
     result = _script_result(source)
     is_control = protocol == "control"
     loaded = _load_check_source(source / "spec", protocol)
-    point = loaded.points[0] if hasattr(loaded, "points") else loaded
+    point = loaded.base if protocol == "sweep" else loaded
     identity = IDENTITY.get(protocol, "plan_sha256")
     digest = _source_digest(loaded, protocol)
     if is_control:
@@ -345,13 +381,14 @@ def create_verification_run(
 
 
 def load_verification(run: Path):
-    """Recheck request/input digests, policy, and the recorded completed parent."""
+    """Recheck digests, policy and the completed parent; gives its result as well."""
     from entanglix.runner import (
         _digest,
         _load_record,
         _read_attempt,
         _relative_file,
         _script_result,
+        check_frozen,
     )
 
     manifest = _load_record(run / "run.toml")
@@ -359,10 +396,8 @@ def load_verification(run: Path):
         raise ValueError("attempt is not a verification run")
     binding = manifest["launch"]
     load_policy(binding["policy_version"])
-    for name, digest in manifest["spec_sha256"].items():
-        if _digest((run / "spec" / _relative_file(name)).read_bytes()) != digest:
-            raise ValueError(f"verification input digest mismatch: {name}")
-    protocol = next((name for name, key in IDENTITY.items() if key in binding), "plan")
+    check_frozen(run, manifest["spec_sha256"], "verification")
+    protocol = next((name for name, key in IDENTITY.items() if key in binding), "simulate")
     loaded = _load_check_source(run / "spec", protocol)
     identity = IDENTITY.get(protocol, "plan_sha256")
     if _source_digest(loaded, protocol) != binding[identity] or manifest["parent_run_ids"] != [
@@ -382,4 +417,4 @@ def load_verification(run: Path):
     request = _load_record(run / "spec" / _relative_file(binding["request_file"]))
     if not request["checks"] or set(request["checks"]) - CHECK_DEFINITIONS.keys():
         raise ValueError("invalid frozen check request")
-    return loaded, binding, request
+    return loaded, binding, request, result

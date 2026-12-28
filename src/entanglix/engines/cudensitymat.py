@@ -1,43 +1,128 @@
-"""cuDensityMat evolution through qutip-cuquantum; imported only when requested."""
+"""cuDensityMat evolution and spectra through qutip-cuquantum; imported only when requested."""
 
 from __future__ import annotations
+
+import math
+from contextlib import contextmanager
+from dataclasses import replace
 
 import numpy as np
 
 from entanglix.engines.frames import prepare_dynamics
-from entanglix.engines.qutip_cpu import timed_hamiltonian
 from entanglix.evolution import (
     EngineCapabilities,
     EvolutionInput,
-    EvolutionInputError,
     EvolutionResult,
-    expectations_from_states,
+    expectations,
     normalize_input,
 )
 from entanglix.models import ConstructedSystem
 
 
-def local_storage(matrix: np.ndarray) -> str:
-    """Choose Dense for small/dense local operators, Dia for narrow larger ones."""
-    dimension = matrix.shape[0]
-    if dimension <= 16:
-        return "Dense"
-    occupied = sum(np.any(np.diag(matrix, offset)) for offset in range(1 - dimension, dimension))
-    return "Dia" if occupied <= 16 else "Dense"
+def _operator(terms, dimensions, scale=1.0):
+    """A sum of tensor terms as a QuTiP operator, which holds their factors without identities."""
+    import qutip as qt
+    from qutip_cuquantum.operator import CuOperator, ProdTerm, Term
+    from qutip_cuquantum.utils import Transform
+
+    data = CuOperator(hilbert_dims=tuple(dimensions))
+    data.terms = [
+        Term(
+            [
+                ProdTerm(qt.core.data.Dense(factor), (mode,), Transform.DIRECT)
+                for mode, factor in enumerate(term.factors)
+                if factor is not None
+            ],
+            complex(scale * term.coefficient_ghz),
+        )
+        for term in terms
+    ]
+    return qt.Qobj(data, dims=[list(dimensions)] * 2, copy=False)
+
+
+def _hamiltonian(prepared, normalized, dimensions):
+    """In rad/ns, with the drives in use. Those that change in time read their interval."""
+    import qutip as qt
+
+    base, timed = list(prepared.hamiltonian), []
+    for name, amplitude in normalized.drive_amplitudes_ghz.items():
+        terms, carrier = prepared.drives[name], prepared.carriers.get(name)
+        if not np.any(amplitude):
+            continue
+        if carrier is None and np.ndim(amplitude) == 0:
+            base += [
+                replace(term, coefficient_ghz=amplitude * term.coefficient_ghz) for term in terms
+            ]
+            continue
+        amplitudes = np.broadcast_to(amplitude, len(normalized.times_ns) - 1)
+
+        def value(t, interval, amplitudes=amplitudes, carrier=carrier):
+            if carrier is None:
+                return amplitudes[interval]
+            angle = 2 * math.pi * carrier.frequency_ghz * t + carrier.phase_rad
+            return amplitudes[interval] * math.cos(angle)
+
+        timed.append(
+            [
+                _operator(terms, dimensions, 2 * np.pi),
+                qt.coefficient(value, args={"interval": 0}),
+            ]
+        )
+    # Compressing would compare the operators as full matrices.
+    return qt.QobjEvo([_operator(base, dimensions, 2 * np.pi), *timed], compress=False)
+
+
+def lowest_states(system: ConstructedSystem, levels: int, states: bool = True):
+    """A model's lowest ``levels`` energies, and their states in columns or None.
+
+    Raises where the solver does not converge.
+    """
+    import scqubits as scq
+    from scqubits.core.diag import esys_cuquantum, evals_cuquantum
+
+    # With scqubits' defaults, many solves for few levels of a large model do not converge. The
+    # ratio gives 80 vectors where they fit, and at least 5 for every level.
+    fit = (math.prod(system.dimensions) - 1) // (2 * levels)
+    scq.settings.CUQUANTUM_MAX_BUFFER_RATIO = max(5, min(math.ceil(80 / levels), fit))
+    scq.settings.CUQUANTUM_MAX_RESTARTS = 1000
+    hamiltonian = _operator(system.hamiltonian_terms, system.dimensions)
+    if not states:
+        return evals_cuquantum(hamiltonian, levels), None
+    energies, vectors = esys_cuquantum(hamiltonian, levels)
+    return energies, np.column_stack([vector.full() for vector in vectors])
+
+
+@contextmanager
+def _solving_on(workspace):
+    """The QuTiP settings of a solve, for its duration.
+
+    `CuQuantumBackend` and `CoreOptions` can also switch the default data type, which this adapter
+    does not need: QuTiP then rebuilds all its dispatch tables, twice for every solve.
+    """
+    import qutip as qt
+
+    core, gpu = qt.settings.core, qt.settings.cuDensity
+    previous = core["auto_real_casting"], gpu["ctx"]
+    core["auto_real_casting"], gpu["ctx"] = False, workspace
+    try:
+        yield
+    finally:
+        core["auto_real_casting"], gpu["ctx"] = previous
 
 
 class CuQuantumIntegrator:
+    """An engine whose solves share one GPU workspace; each builds and records its own solver."""
+
     def __init__(self, device_id: int = 0) -> None:
         self.device_id = device_id
+        self._workspace = None
 
     def capabilities(self) -> EngineCapabilities:
-        return EngineCapabilities("cudensitymat", "cuda", True, False)
+        return EngineCapabilities("cudensitymat", "cuda", True, False, kets=True)
 
     def evolve(self, system: ConstructedSystem, request: EvolutionInput) -> EvolutionResult:
         normalized = normalize_input(system, request)
         prepared = prepare_dynamics(system, normalized)
-        if not system.hamiltonian_terms:
-            raise EvolutionInputError("cuDensityMat requires factorized Hamiltonian terms")
         try:
             import cupy as cp
             import qutip as qt
@@ -46,111 +131,77 @@ class CuQuantumIntegrator:
         except ImportError as exc:
             raise RuntimeError("install the cuquantum extra to use cuDensityMat") from exc
 
-        dimensions = list(system.dimensions)
-        qdims = [dimensions, dimensions]
+        times, dimensions = normalized.times_ns, system.dimensions
         device = cp.cuda.Device(self.device_id)
-        storage_used = []
-
-        with device, qcu.CuQuantumBackend(WorkStream(device_id=self.device_id)):
+        self._workspace = self._workspace or WorkStream(device_id=self.device_id)
+        with device, _solving_on(self._workspace):
             properties = cp.cuda.runtime.getDeviceProperties(self.device_id)
-
-            def tensor_operator(factors: tuple[np.ndarray, ...]):
-                locals_ = []
-                for factor in factors:
-                    selected = local_storage(factor)
-                    local = qt.Qobj(factor, dtype=selected).to("CuOperator")
-                    input_data = type(local.data.terms[0].prod_terms[0].operator).__name__
-                    converted = local.data.to_OperatorTerm()
-                    actual = type(converted.terms[0][0]).__name__
-                    storage_used.append(
-                        {
-                            "selected": selected,
-                            "qutip_data": input_data,
-                            "cudensitymat_data": actual,
-                            "dimension": factor.shape[0],
-                        }
+            observables = {
+                name: [
+                    replace(
+                        term,
+                        factors=[
+                            None if item is None else cp.asarray(item) for item in term.factors
+                        ],
                     )
-                    locals_.append(local)
-                return qt.tensor(*locals_)
-
-            def terms_operator(terms):
-                values = [term.coefficient_ghz * tensor_operator(term.factors) for term in terms]
-                return sum(values[1:], values[0])
-
-            base_hamiltonian = 2 * np.pi * terms_operator(prepared.hamiltonian)
-            drives = {
-                name: 2 * np.pi * terms_operator(terms) for name, terms in prepared.drives.items()
+                    for term in terms
+                ]
+                for name, terms in normalized.observables.items()
             }
-            collapse = [terms_operator(terms) for terms in prepared.collapse]
-            # A rotating frame has already absorbed the carriers.
-            carriers = normalized.carriers if normalized.frame is None else {}
+            states, values = [], {name: [] for name in observables}
 
-            def hamiltonian(amplitudes: dict[str, float]):
-                return timed_hamiltonian(base_hamiltonian, drives, amplitudes, carriers)
+            def record(t, state):
+                # Only the states asked for leave the GPU.
+                array = state.data.to_cupy()
+                array = array[:, 0] if request.kets else array
+                [lab] = prepared.lab_states(array[None], [t], xp=cp)
+                for name, terms in observables.items():
+                    values[name].append(expectations(terms, lab[None], dimensions, xp=cp))
+                if not request.final_only or t == times[-1]:
+                    states.append(cp.asnumpy(lab))
 
-            initial = qt.Qobj(
-                qcu.CuState(
-                    cp.asarray(prepared.initial_density(normalized)),
-                    hilbert_dims=tuple(system.dimensions),
-                ),
-                dims=qdims,
-            )
+            hamiltonian = _hamiltonian(prepared, normalized, dimensions)
             options = {
                 "method": "CuVern7",
                 "rtol": normalized.rtol,
                 "atol": normalized.atol,
                 "nsteps": normalized.max_steps,
-                "store_states": True,
                 "normalize_output": False,
-                "progress_bar": "",
             }
-
-            def to_host(item):
-                if not isinstance(item.data, qcu.CuState):
-                    raise RuntimeError("cuDensityMat returned a non-GPU state")
-                data = item.data.to_cupy()
-                if data.device.id != self.device_id or str(data.dtype) != "complex128":
-                    raise RuntimeError("cuDensityMat state is on the wrong device or dtype")
-                return cp.asnumpy(data).reshape(normalized.initial_density.shape, order="F")
-
-            if normalized.piecewise:
-                state = initial
-                states = [prepared.initial_density(normalized)]
-                for index in range(len(normalized.times_ns) - 1):
-                    solved = qt.mesolve(
-                        hamiltonian(normalized.amplitudes_for_interval(index)),
-                        state,
-                        normalized.times_ns[index : index + 2],
-                        c_ops=collapse,
-                        options=options,
-                    )
-                    state = solved.states[-1]
-                    states.append(to_host(state))
+            if request.kets:
+                solver = qt.SESolver(hamiltonian, options=options)
             else:
-                solved = qt.mesolve(
-                    hamiltonian(normalized.amplitudes_for_interval(0)),
-                    initial,
-                    normalized.times_ns,
-                    c_ops=collapse,
-                    options=options,
-                )
-                states = [to_host(item) for item in solved.states]
-            cp.cuda.get_current_stream().synchronize()
-            state_arrays = tuple(prepared.lab_states(states, normalized.times_ns))
+                collapse = [_operator(terms, dimensions) for terms in prepared.collapse]
+                # Given a Hamiltonian, MESolver would compress the Liouvillian it builds.
+                generator = -1j * (qt.spre(hamiltonian) - qt.spost(hamiltonian.dag()))
+                solver = qt.MESolver(generator, collapse, options=options)
+            initial = qt.Qobj(
+                qcu.CuState(cp.asarray(prepared.initial_state(normalized)), dimensions),
+                dims=[list(dimensions), [1] if request.kets else list(dimensions)],
+                copy=False,
+            )
+            solver.start(initial, times[0])
+            record(times[0], initial)
+            for interval, t in enumerate(times[1:]):
+                # New arguments restart the solver, with the operator that it has.
+                args = {"interval": interval} if normalized.piecewise and interval else None
+                record(t, solver.step(t, args=args, copy=False))
             return EvolutionResult(
-                times_ns=normalized.times_ns,
-                states=state_arrays,
-                expectations=expectations_from_states(state_arrays, normalized.observables),
-                dimensions=system.dimensions,
+                times_ns=times,
+                states=tuple(states),
+                expectations={
+                    name: np.real_if_close(cp.asnumpy(cp.concatenate(items)))
+                    for name, items in values.items()
+                },
+                dimensions=dimensions,
                 engine="cudensitymat",
                 method="CuVern7",
-                dtype="complex128",
+                dtype=str(states[-1].dtype),
                 device=f"cuda:{self.device_id}",
                 diagnostics={
-                    "segments": len(normalized.times_ns) - 1 if normalized.piecewise else 1,
+                    "segments": len(times) - 1 if normalized.piecewise else 1,
                     "max_steps": normalized.max_steps,
                     "step_limit_scope": "per_output_interval",
-                    "local_storage": storage_used,
                     "state_storage": "CuState",
                     "gpu_name": properties["name"].decode(),
                     "compute_capability": f"{properties['major']}.{properties['minor']}",

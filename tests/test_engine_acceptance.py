@@ -9,7 +9,7 @@ from entanglix.corrector.checks import physical_residuals
 from entanglix.engines import QuTiPIntegrator
 from entanglix.engines.cudensitymat import CuQuantumIntegrator
 from entanglix.engines.dynamiqs_jax import DynamiqsIntegrator
-from entanglix.models import load_system
+from entanglix.models import full_matrix, load_system
 
 
 @pytest.mark.parametrize(
@@ -26,7 +26,7 @@ def test_dimension_64_complex_dissipative_agreement(tmp_path, engine_name, recor
     from entanglix.evolution import EvolutionInput
 
     document = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "id": "larger_agreement",
         "units": {"energy": "GHz", "time": "ns"},
         "model": {
@@ -59,7 +59,7 @@ def test_dimension_64_complex_dissipative_agreement(tmp_path, engine_name, recor
     request = EvolutionInput(
         initial_state=state,
         times_ns=np.linspace(0, 1, 5),
-        observables={"number": system.operators["a.number"]},
+        observables={"number": system.operator_terms["a.number"]},
         rtol=1e-10,
         atol=1e-12,
         max_steps=400_000,
@@ -106,7 +106,7 @@ def test_dimension_64_complex_dissipative_agreement(tmp_path, engine_name, recor
     ],
 )
 def test_reference_dynamics_and_refinement(
-    engine_name, case_name, acceptance_cases, record_property
+    engine_name, case_name, acceptance_cases, record_property, request
 ):
     if engine_name == "qutip-cpu":
         engine = QuTiPIntegrator()
@@ -128,9 +128,9 @@ def test_reference_dynamics_and_refinement(
     assert len(result.states) == len(case.request.times_ns)
     if engine_name in ("cudensitymat", "dynamiqs"):
         assert result.device.startswith("cuda:")
-        assert "RTX 5090" in result.diagnostics.get(
-            "gpu_name", result.diagnostics.get("device_kind", "")
-        )
+        diagnostics = result.diagnostics
+        device = diagnostics.get("gpu_name", diagnostics.get("device_kind"))
+        assert device in request.getfixturevalue("gpu_names")
     assert result.engine == ("dynamiqs" if engine_name.startswith("dynamiqs") else engine_name)
     validity = []
     for states in (result.states, tighter.states):
@@ -140,8 +140,13 @@ def test_reference_dynamics_and_refinement(
         assert residuals["hermiticity_error"] < 1e-8, residuals
         assert residuals["minimum_eigenvalue"] >= -1e-8, residuals
     expected_observables = {
-        name: np.asarray([np.trace(operator @ state) for state in case.expected])
-        for name, operator in case.request.observables.items()
+        name: np.asarray(
+            [
+                np.trace(full_matrix(terms, case.system.dimensions).full() @ state)
+                for state in case.expected
+            ]
+        )
+        for name, terms in case.request.observables.items()
     }
     for name, expected in expected_observables.items():
         np.testing.assert_allclose(result.expectations[name], expected, rtol=0, atol=1e-6)
@@ -150,7 +155,7 @@ def test_reference_dynamics_and_refinement(
             result.expectations["population"], case.analytic_population, rtol=0, atol=1e-6
         )
     if case.closed_expected is not None:
-        closed_system = replace(case.system, dissipators={}, dissipator_factors={})
+        closed_system = replace(case.system, dissipator_terms={})
         closed = engine.evolve(closed_system, case.request)
         closed_error = max(
             np.linalg.norm(a - b) for a, b in zip(closed.states, case.closed_expected)
@@ -200,7 +205,7 @@ def test_oscillator_dynamics_truncation(tmp_path, acceptance_cases, record_prope
         request = replace(
             case.request,
             initial_state=np.eye(levels)[1],
-            observables={"population": system.operators["number"]},
+            observables={"population": system.operator_terms["number"]},
         )
         result = QuTiPIntegrator().evolve(system, request)
         errors[levels] = float(
@@ -238,7 +243,7 @@ def test_composite_dynamics_truncation(
     request = replace(
         case.request,
         initial_state=np.eye(qubit_levels * resonator_levels)[1],
-        observables={"population": system.operators["r.number"]},
+        observables={"population": system.operator_terms["r.number"]},
     )
     result = QuTiPIntegrator().evolve(system, request)
     error = float(

@@ -1,6 +1,5 @@
-format_version = 1
+format_version = "0.2.0"
 base = "spectrum.toml"
-evidence_metric = "chi_ghz"
 
 [[axes]]
 id = "EJ"

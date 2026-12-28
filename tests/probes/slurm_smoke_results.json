@@ -1,0 +1,94 @@
+{
+  "GPU component": {
+    "passed": true,
+    "component": "gpu",
+    "status": "added",
+    "gpu_check": [
+      {
+        "status": "passed"
+      }
+    ]
+  },
+  "abort a queued job": {
+    "passed": true,
+    "status": "aborted",
+    "computed": false
+  },
+  "local CPU sweep": {
+    "passed": true,
+    "status": "completed",
+    "executor": "local",
+    "engine": "qutip-cpu",
+    "seconds_with_queue": 51,
+    "failed_count": 0
+  },
+  "abort a running job": {
+    "passed": true,
+    "status": "aborted",
+    "computed": true
+  },
+  "GPU sweep in batches": {
+    "passed": true,
+    "status": "completed",
+    "executor": "slurm",
+    "engine": "dynamiqs",
+    "seconds_with_queue": 103,
+    "failed_count": 0,
+    "gpu": {
+      "driver": "610.43.02",
+      "cuda": "unobserved",
+      "cuquantum": "unobserved"
+    }
+  },
+  "GPU simulation": {
+    "passed": true,
+    "status": "completed",
+    "executor": "slurm",
+    "engine": "cudensitymat",
+    "seconds_with_queue": 110,
+    "gpu": {
+      "driver": "610.43.02",
+      "cuda": "13.5.0",
+      "cuquantum": "0.8.0"
+    }
+  },
+  "CPU sweep": {
+    "passed": true,
+    "status": "completed",
+    "executor": "slurm",
+    "engine": "qutip-cpu",
+    "seconds_with_queue": 113,
+    "failed_count": 0
+  },
+  "check": {
+    "passed": true,
+    "status": "completed",
+    "executor": "slurm",
+    "engine": "corrector",
+    "seconds_with_queue": 44
+  },
+  "GPU replay": {
+    "passed": true,
+    "status": "completed",
+    "executor": "slurm",
+    "engine": "cudensitymat",
+    "seconds_with_queue": 65,
+    "replay": {
+      "code_matches": true,
+      "environment_matches": true
+    },
+    "gpu": {
+      "driver": "610.43.02",
+      "cuda": "13.5.0",
+      "cuquantum": "0.8.0"
+    }
+  },
+  "CPU sweep against the local one": {
+    "passed": true,
+    "largest_difference": 0.0
+  },
+  "GPU sweep against the local one": {
+    "passed": true,
+    "largest_difference": 9.423724833812486e-08
+  }
+}

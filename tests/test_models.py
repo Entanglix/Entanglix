@@ -13,7 +13,15 @@ import scqubits as scq
 from scipy.constants import e, h
 
 from entanglix.engines import EvolutionInputError, evolve_cpu
-from entanglix.models import SpecError, SystemSpec, load_system
+from entanglix.investigations import InvestigationSpec
+from entanglix.measurements import DatasetSpec
+from entanglix.models import FORMAT_VERSION, SpecError, SystemSpec, TensorTerm, load_system
+from entanglix.protocols import with_parameters
+from entanglix.protocols.calibrate import CalibrationSpec
+from entanglix.protocols.control import ControlSpec
+from entanglix.protocols.plans import ExecutionPlan
+from entanglix.protocols.simulate import SimulationSpec
+from entanglix.protocols.sweep import SweepSpec
 
 ROOT = Path(__file__).resolve().parents[1]
 TWO_LEVEL = ROOT / "examples/two-level/system.toml"
@@ -24,23 +32,84 @@ def test_readout_example_validates():
     assert load_system(ROOT / "examples/readout/system.toml").dimensions == (5, 6)
 
 
+PAIR = """format_version = "0.2.0"
+id = "pair"
+
+[units]
+energy = "GHz"
+time = "ns"
+
+[parameters.EJt]
+value = 13.5
+unit = "GHz"
+
+[model]
+kind = "composite"
+
+[[model.subsystems]]
+id = "q"
+source = "qubit.toml"
+
+[[model.subsystems]]
+id = "t"
+kind = "transmon"
+josephson_energy = { parameter = "EJt" }
+charging_energy = { value = 0.25, unit = "GHz" }
+ng = 0.0
+cutoff = 15
+retained_levels = 3
+
+[[model.interactions]]
+coefficient = { value = 0.01, unit = "GHz" }
+factors = ["q.charge", "t.charge"]
+"""
+
+
+def test_session_parameters_build_the_job_model(tmp_path):
+    shutil.copyfile(ROOT / "examples/qubit-resonator/qubit.toml", tmp_path / "qubit.toml")
+    path = tmp_path / "system.toml"
+    path.write_text(PAIR)
+    content = PAIR.replace("value = 0.01", "value = 0.02").encode()
+    session = load_system(path, content=content, parameters={"EJt": 15.0})
+    job = load_system(path, content=with_parameters(content, {"EJt": 15.0}))
+    np.testing.assert_array_equal(session.hamiltonian_ghz.full(), job.hamiltonian_ghz.full())
+    assert session.operators.keys() == job.operators.keys()
+    for name, operator in session.operators.items():
+        np.testing.assert_array_equal(operator.full(), job.operators[name].full())
+    assert session.provenance["system_sha256"] == job.provenance["system_sha256"]
+    assert session.provenance["parameters"]["EJt"]["value"] == 15.0
+    assert session.subsystem_ids == ("q", "t")
+    unchanged = load_system(path, content=content)
+    assert not np.allclose(unchanged.hamiltonian_ghz.full(), session.hamiltonian_ghz.full())
+
+
+@pytest.mark.parametrize("parameters", [{"missing": 1.0}, {"EJt": float("nan")}])
+def test_session_parameters_must_be_declared_and_finite(tmp_path, parameters):
+    shutil.copyfile(ROOT / "examples/qubit-resonator/qubit.toml", tmp_path / "qubit.toml")
+    path = tmp_path / "system.toml"
+    path.write_text(PAIR)
+    with pytest.raises(ValueError, match="finite declared parameter"):
+        load_system(path, parameters=parameters)
+
+
 def test_explicit_model_decay_and_closed_coherence():
     model = load_system(TWO_LEVEL)
-    np.testing.assert_allclose(model.hamiltonian_ghz, np.diag([0, 0.2]))
-    np.testing.assert_allclose(model.qutip_hamiltonian().full(), model.hamiltonian_ghz)
-    np.testing.assert_allclose(model.operators["lower"], [[0, 1], [0, 0]])
+    np.testing.assert_allclose(model.hamiltonian_ghz.full(), np.diag([0, 0.2]))
+    np.testing.assert_allclose(model.operators["lower"].full(), [[0, 1], [0, 0]])
     assert model.basis == "ground_excited"
     assert len(model.provenance["asset_sha256"]) == 64
 
     excited = np.array([0, 1], dtype=complex)
     projector = np.outer(excited, excited.conj())
     times = np.linspace(0, 100, 11)
-    result = evolve_cpu(model, excited, times, observables={"excited": projector})
+    result = evolve_cpu(
+        model, excited, times, observables={"excited": (TensorTerm(1, (projector,)),)}
+    )
     np.testing.assert_allclose(result.expectations["excited"], np.exp(-0.01 * times), atol=2e-8)
     assert np.isrealobj(result.expectations["excited"])
     assert all(abs(np.trace(state) - 1) < 1e-9 for state in result.states)
 
-    closed = replace(model, dissipators={})
+    closed = replace(model, dissipator_terms={})
     plus = np.array([1, 1], dtype=complex) / np.sqrt(2)
     closed_result = evolve_cpu(closed, plus, np.linspace(0, 2, 9))
     expected = 0.5 * np.exp(1j * 2 * np.pi * 0.2 * closed_result.times_ns)
@@ -53,28 +122,27 @@ def test_junction_shunt_matches_transmon_at_nonzero_offset():
     e_total = e**2 / (2 * h * (c_junction + 60e-15) * 1e9)
     reference = scq.Transmon(EJ=15.0, EC=e_total, ng=0.23, ncut=30, truncated_dim=6)
     evals, evecs = reference.eigensys(evals_count=6)
-    np.testing.assert_allclose(np.diag(model.hamiltonian_ghz), evals, rtol=0, atol=1e-8)
+    np.testing.assert_allclose(np.diag(model.hamiltonian_ghz.full()), evals, rtol=0, atol=1e-8)
     assert model.dimensions == (6,) and model.basis == "isolated_eigenstates"
     # Eigenvector signs may differ; diagonal charge expectations do not.
     expected_charge = evecs.conj().T @ reference.n_operator() @ evecs - 0.23 * np.eye(6)
     np.testing.assert_allclose(
-        np.diag(model.operators["charge"]), np.diag(expected_charge), rtol=0, atol=1e-8
+        np.diag(model.operators["charge"].full()), np.diag(expected_charge), rtol=0, atol=1e-8
     )
     expected_cos = evecs.conj().T @ reference.cos_phi_operator() @ evecs
     np.testing.assert_allclose(
-        np.diag(model.operators["cos_phase"]), np.diag(expected_cos), rtol=0, atol=1e-8
+        np.diag(model.operators["cos_phase"].full()), np.diag(expected_cos), rtol=0, atol=1e-8
     )
     np.testing.assert_allclose(
-        np.abs(model.operators["cos_phase"]), np.abs(expected_cos), rtol=0, atol=1e-8
+        np.abs(model.operators["cos_phase"].full()), np.abs(expected_cos), rtol=0, atol=1e-8
     )
     expected_sin = evecs.conj().T @ reference.sin_phi_operator() @ evecs
     assert np.linalg.norm(expected_sin) > 0.1
     np.testing.assert_allclose(
-        np.abs(model.operators["sin_phase"]), np.abs(expected_sin), rtol=0, atol=1e-8
+        np.abs(model.operators["sin_phase"].full()), np.abs(expected_sin), rtol=0, atol=1e-8
     )
-    np.testing.assert_allclose(
-        model.operators["sin_phase"], model.operators["sin_phase"].conj().T, atol=1e-8
-    )
+    sine = model.operators["sin_phase"].full()
+    np.testing.assert_allclose(sine, sine.conj().T, atol=1e-8)
     assert model.provenance["converted_branches"]["shunt"]["charging_energy_ghz"] > 0
 
 
@@ -222,3 +290,25 @@ def test_cli_and_generated_schema(tmp_path):
     assert invalid.stdout == ""
     committed_schema = json.loads((ROOT / "schemas/system.schema.json").read_text())
     assert committed_schema == SystemSpec.model_json_schema()
+
+
+def test_every_input_kind_takes_only_the_current_format(tmp_path):
+    for model in (
+        SystemSpec,
+        SimulationSpec,
+        SweepSpec,
+        ControlSpec,
+        CalibrationSpec,
+        DatasetSpec,
+        InvestigationSpec,
+        ExecutionPlan,
+    ):
+        declared = model.model_json_schema()["properties"]["format_version"]
+        assert declared["const"] == FORMAT_VERSION, model.__name__
+    source = _copy_two_level(tmp_path)
+    current = f'format_version = "{FORMAT_VERSION}"'
+    text = source.read_text()
+    for outdated in ("1", "3", '"0.1.0"'):
+        source.write_text(text.replace(current, f"format_version = {outdated}"))
+        with pytest.raises(SpecError, match=f"format_version: Input should be '{FORMAT_VERSION}'"):
+            load_system(source)

@@ -2,23 +2,21 @@
 
 import shutil
 import tomllib
-from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import tomli_w
 
-from entanglix.corrector.metrics import Coherence
 from entanglix.engines.selection import BUILT_IN
 from entanglix.models import load_system
-from entanglix.protocols.plans import load_plan
+from entanglix.protocols.plans import SPECTRUM_ENGINES, load_plan
 
 
-def _phases(original, refined, count):
+def _phases(pairs, count):
     # Align independently diagonalized retained eigenstates using local operators.
     # A spanning forest allows symmetries that split the operator algebra into sectors.
     edges = []
-    for old, new in zip(original, refined):
+    for old, new in pairs:
         for first in range(count):
             for second in range(first + 1, count):
                 weight = min(abs(old[first, second]), abs(new[first, second]))
@@ -52,15 +50,13 @@ def _phases(original, refined, count):
 def embed_state(system, refined, state):
     phases = np.array([1], dtype=complex)
     for axis, count in enumerate(system.dimensions):
-        names = sorted(system.operators)
-        if len(system.dimensions) == 1:
-            original = [system.operators[name] for name in names]
-            target = [refined.operators[name] for name in names]
-        else:
-            names = [name for name in names if name.startswith(system.subsystem_ids[axis] + ".")]
-            original = [system.operator_factors[name][axis] for name in names]
-            target = [refined.operator_factors[name][axis] for name in names]
-        phases = np.kron(phases, _phases(original, target, count))
+        pairs = [
+            (old.factors[axis], new.factors[axis])
+            for name, terms in sorted(system.operator_terms.items())
+            for old, new in zip(terms, refined.operator_terms[name], strict=True)
+            if old.factors[axis] is not None
+        ]
+        phases = np.kron(phases, _phases(pairs, count))
     indices = np.ravel_multi_index(
         np.unravel_index(np.arange(len(phases)), system.dimensions), refined.dimensions
     )
@@ -90,12 +86,20 @@ def write_refined_system(inputs, refinement, directory: Path) -> Path:
 
     def refine(leaf, step):
         target = leaf.get("truncation", leaf["model"])
-        target["retained_levels"] += step.retained_levels_step
+        if step.retained_levels_step is not None:
+            target["retained_levels"] += step.retained_levels_step
         for name, increment in step.cutoff_steps.items():
             if name == "cutoff":
                 target["cutoff"] += increment
             else:
                 target["cutoffs"][name] += increment
+        if step.hierarchy_levels_steps:
+            target["hierarchy_levels"] = [
+                count + increment
+                for count, increment in zip(
+                    target["hierarchy_levels"], step.hierarchy_levels_steps, strict=True
+                )
+            ]
 
     if model["kind"] == "composite":
         for index, item in enumerate(model["subsystems"]):
@@ -119,17 +123,26 @@ def write_refined_system(inputs, refinement, directory: Path) -> Path:
     return directory / "system.toml"
 
 
+def refinement_engine(definition) -> str:
+    """The CPU engine that solves the refined model of a computation."""
+    if definition.kind == "spectrum":
+        [engine] = SPECTRUM_ENGINES["cpu"]
+        return engine
+    # Only a built-in CPU engine refines its own run, so no check needs a plugin.
+    kept = definition.device == "cpu" and definition.engine in BUILT_IN
+    return definition.engine if kept else "qutip-cpu"
+
+
 def prepare_refinement(loaded, directory: Path, policy):
     """Write a combined refinement; returned plan is validated before any solve."""
     refined = load_system(
         write_refined_system(loaded.inputs, loaded.definition.refinement, directory)
     )
-    plan = loaded.definition.model_dump(exclude_none=True)
+    plan = loaded.definition.model_dump(exclude_none=True, exclude={"quantities", "labels"})
+    plan.update(engine=refinement_engine(loaded.definition), device="cpu")
     if loaded.request is not None:
-        # Only a built-in CPU engine refines its own run, so no check needs a plugin.
-        if plan["device"] != "cpu" or plan["engine"] not in BUILT_IN:
-            plan["engine"] = "qutip-cpu"
-        plan["device"] = "cpu"
+        # Checks compare the refined model's states, so it needs no observable or quantity.
+        plan["evolution"]["observables"] = {}
         evolution = plan["evolution"]
         if "frame" in evolution:
             # Canonical excitation numbers extend with the added retained levels.
@@ -153,19 +166,4 @@ def prepare_refinement(loaded, directory: Path, policy):
         evolution["array_file"] = name
         evolution["initial_state"] = "initial_state"
     (directory / "plan.toml").write_text(tomli_w.dumps(plan))
-    target = load_plan(directory / "system.toml", directory / "plan.toml")
-    if loaded.request is not None:
-        operators = target.request.observables.copy()
-        mapping = None
-        for name, definition in loaded.definition.evolution.observables.items():
-            if isinstance(definition, Coherence):
-                # Coherence is defined in the source retained basis. Carry its phase
-                # into the refined basis, keeping identity on all spectator levels.
-                if mapping is None:
-                    mapping = embedding_matrix(loaded.system, target.system)
-                mapped = mapping @ loaded.request.observables[name] @ mapping.conj().T
-                operators[name] = operators[name] * (
-                    np.vdot(operators[name], mapped) / np.vdot(mapped, mapped)
-                )
-        target = replace(target, request=replace(target.request, observables=operators))
-    return target
+    return load_plan(directory / "system.toml", directory / "plan.toml")

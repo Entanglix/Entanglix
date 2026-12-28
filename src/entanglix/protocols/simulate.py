@@ -3,13 +3,10 @@
 import json
 import math
 import os
-import shutil
-import subprocess
 import sys
 import tempfile
-import time
 import tomllib
-from contextlib import nullcontext
+from contextlib import contextmanager
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Annotated, Literal
@@ -18,28 +15,42 @@ import numpy as np
 import tomli_w
 from pydantic import Field
 
+from entanglix import slurm
 from entanglix.corrector.dynamics import check_listing
-from entanglix.corrector.metrics import Metric
 from entanglix.engines.selection import EngineSelectionError, select_engine
-from entanglix.installation import environment_lease, missing_hint
-from entanglix.models import StrictModel, load_system
-from entanglix.protocols import SystemSource, with_parameters
-from entanglix.protocols.plans import EvolutionSpec, Refinement, load_plan
+from entanglix.installation import missing_hint
+from entanglix.models import FORMAT_VERSION, FormatVersion, StrictModel, SystemLoader
+from entanglix.protocols import (
+    SystemSource,
+    base_files,
+    check_finite,
+    hand_over,
+    read_inputs,
+    set_target,
+    write_frozen,
+)
+from entanglix.protocols.plans import (
+    SPECTRUM_ENGINES,
+    EvolutionSpec,
+    QuantityName,
+    Refinement,
+    load_plan,
+)
+from entanglix.quantities import Labels, PythonQuantity, Quantity, check_function
 from entanglix.runner import (
-    _cpu_job_context,
     _digest,
-    _execute_job,
     _load_record,
     _read_attempt,
     _system_inputs,
     acquire_gpu,
     capture_code,
     capture_environment,
+    check_frozen,
     check_gpu_environment,
     create_run,
     engine_defaults,
-    process_failure,
-    record_finish,
+    job_environment,
+    record_unstarted,
     select_gpu,
 )
 
@@ -62,17 +73,23 @@ class SimulationEvolution(EvolutionSpec):
 
 
 class SimulationSpec(SystemSource):
-    format_version: Literal[1]
+    format_version: FormatVersion
     parameters: dict[str, float] = Field(default_factory=dict)
-    kind: Literal["lindblad", "spectrum"] = "lindblad"
+    kind: Literal["lindblad", "schrodinger", "spectrum"] = "lindblad"
     engine: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
     needs: Needs = Field(default_factory=Needs)
     levels: int | None = None
     evolution: SimulationEvolution | None = None
     refinement: dict[str, Refinement] = Field(default_factory=dict)
-    metrics: dict[str, Metric] = Field(default_factory=dict)
-    segment_tolerances: dict[str, float] = Field(default_factory=dict)
+    quantities: dict[QuantityName, Quantity] = Field(default_factory=dict)
+    labels: Labels | None = None
+    segment_tolerance: float | None = None
     timeout_seconds: float | None = None
+
+    @property
+    def quantity_files(self) -> list[str]:
+        files = [q.file for q in self.quantities.values() if isinstance(q, PythonQuantity)]
+        return list(dict.fromkeys(files))
 
 
 def _adjacent(root, name):
@@ -82,85 +99,137 @@ def _adjacent(root, name):
     return path
 
 
-def compile_simulation(
+def compile_simulation(protocol: Path, directory: Path, *arguments, **options):
+    """Compile and check in the synchronized job environment, before admission."""
+    loader = SystemLoader()
+    gate, _ = compile_base(protocol, directory, *arguments, loader=loader, **options)
+    return {**gate, "subsystems": hand_over(loader, directory)}
+
+
+def compile_base(
     protocol: Path,
     directory: Path,
     extras: list[str],
     repository: Path,
     *,
-    probe_device=True,
     values=None,
     retain_base=False,
     runs_root=Path("research_runs"),
     replay_source=None,
-    pinned_engine=None,
-    record_environment=True,
+    loader: SystemLoader,
+    sweep=False,
+    batched=False,
 ):
-    """Compile and check in the synchronized job environment, before admission."""
+    """The launch record of a simulation and its loaded plan, which a sweep's points vary.
+
+    ``sweep`` tells that points will vary it, and ``batched`` that several share one call.
+    """
     content = protocol.read_bytes()
     raw = tomllib.loads(content.decode())
-    original = SimulationSpec.model_validate(raw)
     if values:
-        from entanglix.protocols.sweep import _set_target
-
         for target, value in values.items():
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or not math.isfinite(value)
-            ):
-                raise ValueError(f"varied value must be finite: {target}")
-            _set_target(raw, target, value)
+            check_finite(target, value)
+            set_target(raw, target, value)
     spec = SimulationSpec.model_validate(raw)
     if spec.timeout_seconds is not None and (
         not math.isfinite(spec.timeout_seconds) or spec.timeout_seconds <= 0
     ):
         raise ValueError("timeout_seconds must be finite and positive")
     source, catalog = spec.resolve_system(protocol.resolve(), runs_root, replay_source)
-    system = load_system(source)
-    inputs, hashes = _system_inputs(source, system, reserved={"plan.toml", "simulate.toml"})
-    base_inputs = {}
-    base_paths = {}
+    source = source.resolve()
+    # Built once, overrides included; freezing checks the authored bytes it was built from.
+    files, changed = {}, {}
+    system = loader.load(source, parameters=spec.parameters, files=files, changed=changed)
+    reserved = {"plan.toml", "simulate.toml"}
+    paths, hashes = _system_inputs(source, None, reserved=reserved, files=files)
+    inputs = read_inputs(paths, hashes, "system")
+    adjacent = list(spec.quantity_files)
+    if spec.evolution is not None and spec.evolution.array_file is not None:
+        if spec.evolution.array_file in {*inputs, *reserved}:
+            raise ValueError("an array initial_state requires a distinct adjacent array_file")
+        adjacent.append(spec.evolution.array_file)
+    inputs |= {name: _adjacent(protocol.parent, name).read_bytes() for name in adjacent}
+    base_inputs, base = {}, {}
     if retain_base:
-        originals = {**inputs, "simulate.toml": protocol}
-        if original.evolution is not None and original.evolution.array_file is not None:
-            name = original.evolution.array_file
-            originals[name] = _adjacent(protocol.parent, name)
-        base_directory = directory / "base"
-        base_directory.mkdir()
-        for name, path in originals.items():
-            frozen = base_directory / name
-            data = content if name == "simulate.toml" else path.read_bytes()
-            if name in hashes and _digest(data) != hashes[name]:
-                raise ValueError(f"system input changed during compilation: {name}")
-            frozen.write_bytes(data)
-            base_inputs[name] = _digest(data)
-            base_paths[f"base/{name}"] = frozen
-        if spec.system is not None and spec.system != "system.toml":
-            alias = base_directory / spec.system
-            shutil.copyfile(base_directory / "system.toml", alias)
-            base_paths[f"base/{spec.system}"] = alias
-        inputs = {name: base_directory / name for name in inputs}
-    for name, path in inputs.items():
-        shutil.copyfile(path, directory / name)
-        if _digest((directory / name).read_bytes()) != hashes[name]:
-            raise ValueError(f"system input changed during compilation: {name}")
-    if spec.parameters:
-        system_file = directory / "system.toml"
-        system_file.write_bytes(with_parameters(system_file.read_bytes(), spec.parameters))
-        system = load_system(system_file)
+        authored = {**inputs, "simulate.toml": content}
+        base_inputs = {name: _digest(data) for name, data in authored.items()}
+        base = base_files(authored, spec.system, "simulation")
+    inputs.update(changed)
+    write_frozen(directory, {**inputs, **base})
+    # A replay keeps its source run's engine, whatever the current default.
+    pinned_engine = None
+    if replay_source is not None:
+        pinned_engine = _load_record(replay_source / "run.toml")["engine"]
+    if spec.kind == "spectrum":
+        if spec.needs.gradients:
+            raise ValueError("a spectrum has no gradients")
+        if batched and spec.needs.device != "cuda":
+            raise EngineSelectionError("a spectral sweep does not support batching on a CPU")
+        default = SPECTRUM_ENGINES[spec.needs.device][-1 if sweep else 0]
+        engine = spec.engine or pinned_engine or default
+        if sweep and engine == "cudensitymat":
+            raise EngineSelectionError(
+                "engine cudensitymat solves single spectra; a new sweep would use a JAX engine"
+            )
+        # The plan refuses an engine that the device does not have.
+        if spec.needs.device == "cuda" and engine in SPECTRUM_ENGINES["cuda"]:
+            package, needed, component = (
+                ("qutip-cuquantum", "cuDensityMat", "cudensitymat")
+                if engine == "cudensitymat"
+                else ("jax-cuda13-plugin", "JAX's CUDA plugin", "dynamiqs-cuda")
+            )
+            try:
+                version(package)
+            except PackageNotFoundError as exc:
+                raise EngineSelectionError(
+                    f"a spectrum with engine {engine} needs {needed}" + missing_hint(component)
+                ) from exc
+        selection = None
+    else:
+        available = {"qutip-cpu"}
+        for name, package in (("dynamiqs", "dynamiqs"), ("cudensitymat", "qutip-cuquantum")):
+            try:
+                version(package)
+                available.add(name)
+            except PackageNotFoundError:
+                pass
+        selection = select_engine(
+            system,
+            kets=spec.kind == "schrodinger",
+            available_engines=available,
+            needs_gradients=spec.needs.gradients,
+            device=spec.needs.device,
+            batched=batched,
+            engine=spec.engine,
+            pinned=pinned_engine,
+            defaults=engine_defaults(),
+        )
+        if selection.engine == "dynamiqs" and spec.needs.device == "cuda":
+            try:
+                version("jax-cuda13-plugin")
+            except PackageNotFoundError as exc:
+                raise EngineSelectionError(
+                    f"engine dynamiqs ({selection.source}) needs JAX's CUDA plugin for device cuda"
+                    + missing_hint("dynamiqs-cuda")
+                ) from exc
+        engine = selection.engine
     definition = {
-        "format_version": 1,
+        "format_version": FORMAT_VERSION,
         "kind": spec.kind,
-        "engine": "qutip-cpu",
+        "engine": engine,
+        "device": spec.needs.device,
         "refinement": {name: step.model_dump() for name, step in spec.refinement.items()},
-        "metrics": {
-            name: metric.model_dump(exclude_none=True) for name, metric in spec.metrics.items()
-        },
-        "segment_tolerances": spec.segment_tolerances,
+        "quantities": {name: item.model_dump() for name, item in spec.quantities.items()},
     }
+    if spec.segment_tolerance is not None:
+        definition["segment_tolerance"] = spec.segment_tolerance
     if spec.levels is not None:
         definition["levels"] = spec.levels
+    if spec.labels is not None:
+        definition["labels"] = spec.labels.model_dump(exclude_none=True)
+    for item in spec.quantities.values():
+        if isinstance(item, PythonQuantity):
+            check_function(inputs[item.file], item.file, item.function)
     if spec.evolution is not None:
         evolution = spec.evolution.model_dump(exclude_none=True)
         if isinstance(spec.evolution.times_ns, OutputGrid):
@@ -184,63 +253,16 @@ def compile_simulation(
             state[np.ravel_multi_index(tuple(initial), system.dimensions)] = 1
             np.savez(directory / name, initial_state=state)
             evolution.update(array_file=name, initial_state="initial_state")
-        else:
-            name = spec.evolution.array_file
-            if name is None or name in {*inputs, "simulate.toml", "plan.toml"}:
-                raise ValueError("an array initial_state requires a distinct adjacent array_file")
-            shutil.copyfile(
-                directory / "base" / name if retain_base else _adjacent(protocol.parent, name),
-                directory / name,
-            )
+        elif spec.evolution.array_file is None:
+            raise ValueError("an array initial_state requires a distinct adjacent array_file")
         definition["evolution"] = evolution
     plan = directory / "plan.toml"
     plan.write_text(tomli_w.dumps(definition))
-    loaded = load_plan(directory / "system.toml", plan)
-    # A replay keeps its source run's engine, whatever the current default.
-    if replay_source is not None:
-        pinned_engine = _load_record(replay_source / "run.toml")["engine"]
-    if spec.kind == "spectrum":
-        if spec.needs.device != "cpu" or spec.needs.gradients:
-            raise ValueError("spectrum requires device cpu without gradients")
-        named = pinned_engine or spec.engine
-        if named not in {None, "qutip-cpu"}:
-            raise ValueError(f"spectrum uses the qutip-cpu eigensolver; engine {named} is refused")
-        selection = None
-    else:
-        available = {"qutip-cpu"}
-        for engine, package in (("dynamiqs", "dynamiqs"), ("cudensitymat", "qutip-cuquantum")):
-            try:
-                version(package)
-                available.add(engine)
-            except PackageNotFoundError:
-                pass
-        selection = select_engine(
-            loaded.system,
-            loaded.request,
-            available_engines=available,
-            needs_gradients=spec.needs.gradients,
-            device=spec.needs.device,
-            engine=spec.engine,
-            pinned=pinned_engine,
-            defaults=engine_defaults(),
-        )
-        if selection.engine == "dynamiqs" and spec.needs.device == "cuda":
-            try:
-                version("jax-cuda12-plugin")
-            except PackageNotFoundError as exc:
-                raise EngineSelectionError(
-                    f"engine dynamiqs ({selection.source}) needs JAX's CUDA plugin for device cuda"
-                    + missing_hint("dynamiqs-cuda")
-                ) from exc
-        definition.update(engine=selection.engine, device=spec.needs.device)
-        plan.write_text(tomli_w.dumps(definition))
-        loaded = load_plan(directory / "system.toml", plan)
-    canonical = spec.model_dump(exclude_none=True)
-    canonical.pop("system_entry", None)
-    canonical["system"] = "system.toml"
+    loaded = load_plan(directory / "system.toml", plan, system=system)
+    canonical = spec.frozen_document()
     (directory / "simulate.toml").write_text(tomli_w.dumps(canonical))
     gpu_check = None
-    if spec.needs.device == "cuda" and probe_device:
+    if spec.needs.device == "cuda" and slurm.settings() is None:
         descriptor = os.environ.get("ENTANGLIX_GPU_LOCK_FD")
         if descriptor is None:
             raise ValueError("GPU launch check requires the inherited device lock")
@@ -248,13 +270,17 @@ def compile_simulation(
         gpu_check = check_gpu_environment(
             os.environ["CUDA_VISIBLE_DEVICES"], engine=loaded.definition.engine
         )
-    paths = {**loaded.inputs, "simulate.toml": directory / "simulate.toml", **base_paths}
+    paths = {
+        **loaded.inputs,
+        "simulate.toml": directory / "simulate.toml",
+        **{name: directory / name for name in base},
+    }
     selection_details = (
         {key: value for key, value in selection.__dict__.items() if value is not None}
         if selection
         else {}
     )
-    return {
+    gate = {
         **catalog,
         "base_inputs": base_inputs,
         "scope_values": [values or {}],
@@ -279,10 +305,9 @@ def compile_simulation(
             repository / "uv.lock",
             extras=tuple(extras),
             gpu=gpu_check["gpu"] if gpu_check else None,
-        )
-        if record_environment
-        else None,
+        ),
     }
+    return gate, loaded
 
 
 def simulate(
@@ -310,19 +335,27 @@ def simulate(
     )
 
 
-def _launch_protocol(protocol, *, repository, **arguments):
-    repository = (repository or Path(__file__).resolve().parents[3]).resolve()
-    # The lease covers resolving the extras set, the launch gate and the job's whole life.
-    with environment_lease(repository) as lease:
-        return _launch_leased(protocol, repository=repository, lease=lease, **arguments)
+@contextmanager
+def device_lease(device: str, job):
+    """The GPU of a CUDA job, named in the job's variables; with Slurm, its compute node takes it."""
+    if slurm.executor(device) == "slurm" or device != "cuda":
+        yield None
+        return
+    with acquire_gpu(select_gpu()) as gpu:
+        job.variables.update(
+            CUDA_VISIBLE_DEVICES=gpu.device,
+            JAX_PLATFORMS="cuda,cpu",
+            XLA_PYTHON_CLIENT_PREALLOCATE="false",
+            ENTANGLIX_GPU_LOCK_FD=str(gpu.fileno()),
+        )
+        yield gpu
 
 
-def _launch_leased(
+def _launch_protocol(
     protocol,
     *,
     runs_root,
     repository,
-    lease,
     parent_run_ids,
     dry_run,
     operation,
@@ -335,9 +368,6 @@ def _launch_leased(
         raise ValueError("base and varied values require an investigation")
     if investigation_id is not None and base is None:
         raise ValueError("an investigation launch requires its base name")
-    command, environment, extras = _cpu_job_context(
-        repository, f"entanglix.protocols._{operation}_job"
-    )
     try:
         source = protocol
         if operation == "sweep":
@@ -346,45 +376,34 @@ def _launch_leased(
             spec = SweepSpec.model_validate(_load_record(protocol))
             source = _adjacent(protocol.parent, spec.base)
         document = _load_record(source)
-        device = (
-            "cpu"
-            if operation in {"control", "calibrate"}
-            else Needs.model_validate(document.get("needs", {})).device
-        )
+        if operation == "calibrate":
+            device = "cpu"
+        elif operation == "control":
+            from entanglix.protocols.control import ControlSpec
+
+            device = ControlSpec.model_validate(document).needs.device
+        else:
+            device = SimulationSpec.model_validate(document).needs.device
     except (OSError, ValueError) as exc:
         raise ValueError(f"{operation} rejected: {exc}") from exc
-    with acquire_gpu(select_gpu()) if device == "cuda" else nullcontext() as gpu:
-        # The gate loads plugin engines, so it sees the job's CUDA settings.
-        if gpu is not None:
-            environment.update(
-                CUDA_VISIBLE_DEVICES=gpu.device,
-                JAX_PLATFORMS="cuda,cpu",
-                XLA_PYTHON_CLIENT_PREALLOCATE="false",
-                ENTANGLIX_GPU_LOCK_FD=str(gpu.fileno()),
-            )
+    # The gate loads plugins, so it sees the job's CUDA settings.
+    with (
+        job_environment(repository, f"entanglix.protocols._{operation}_job") as job,
+        device_lease(device, job) as gpu,
+    ):
         with tempfile.TemporaryDirectory(prefix=f"entanglix-{operation}-") as scratch:
-            check = subprocess.run(
-                [*command, "check"],
-                input=json.dumps(
-                    {
-                        "protocol": str(protocol.resolve()),
-                        "directory": scratch,
-                        "repository": str(repository),
-                        "extras": extras,
-                        "runs_root": str(runs_root.resolve()),
-                        "replay_source": str(replay_source) if replay_source else None,
-                        "retain_base": investigation_id is not None,
-                        **({"values": values} if operation in {"simulate", "control"} else {}),
-                    }
-                ),
-                env=environment,
-                text=True,
-                capture_output=True,
-                pass_fds=(lease.fileno(), *((gpu.fileno(),) if gpu is not None else ())),
+            gate = job.check(
+                {
+                    "protocol": str(protocol.resolve()),
+                    "directory": scratch,
+                    "runs_root": str(runs_root.resolve()),
+                    "replay_source": str(replay_source) if replay_source else None,
+                    "retain_base": investigation_id is not None,
+                    **({"values": values} if operation in {"simulate", "control"} else {}),
+                },
+                f"{operation} launch rejected",
+                gpu,
             )
-            if check.returncode:
-                raise ValueError(process_failure(check, f"{operation} launch rejected"))
-            gate = json.loads(check.stdout)
             if gate["device"] != device:
                 raise ValueError("device request changed during launch validation")
             if dry_run and investigation_id is not None:
@@ -399,7 +418,7 @@ def _launch_leased(
                     hashes=gate["base_inputs"],
                     points=gate["scope_values"],
                     defaults=_scope_defaults(
-                        {name: Path(path) for name, path in gate["inputs"].items()}, operation
+                        lambda name: Path(gate["inputs"][name]).read_bytes(), operation
                     ),
                     timeout_seconds=gate["timeout_seconds"],
                 ):
@@ -442,7 +461,7 @@ def _launch_leased(
                 values=gate["scope_values"] if investigation_id is not None else None,
                 inputs={name: Path(path) for name, path in gate["inputs"].items()},
                 environment=gate["environment"],
-                code=capture_code(repository),
+                code=capture_code(job.repository),
                 engine=gate["engine"],
                 device=gate["device"],
                 needs=gate["needs"],
@@ -458,14 +477,13 @@ def _launch_leased(
                 try:
                     if _load_record(run / "run.toml")["spec_sha256"] != gate["spec_sha256"]:
                         raise ValueError(f"inputs changed after {operation} validation")
-                    environment.update(ENTANGLIX_RUN_DIR=str(run))
-                    result = _execute_job(
+                    job.variables.update(ENTANGLIX_RUN_DIR=str(run))
+                    if "subsystems" in gate:
+                        job.variables.update(ENTANGLIX_SUBSYSTEMS=gate["subsystems"])
+                    result = job.run(
                         owner,
-                        command,
-                        environment,
                         timeout_seconds=gate["timeout_seconds"],
                         gpu=gpu,
-                        environment_lock=lease.fileno(),
                         job_input={
                             "sweep": "sweep-manifest.toml",
                             "simulate": "plan.toml",
@@ -474,19 +492,17 @@ def _launch_leased(
                         }[operation],
                     )
                 except (Exception, KeyboardInterrupt) as exc:
-                    status, exit_code = (
-                        ("aborted", 130) if isinstance(exc, KeyboardInterrupt) else ("failed", 64)
+                    result = record_unstarted(
+                        owner,
+                        f"{operation} launch failed: {exc}",
+                        status="aborted" if isinstance(exc, KeyboardInterrupt) else "failed",
+                        gpu=gpu,
                     )
-                    if not (run / "FINISHED").exists():
-                        (run / "run.log").write_text(f"{operation} launch failed: {exc}\n")
-                        record_finish(
-                            owner,
-                            status=status,
-                            exit_code=exit_code,
-                            wall_seconds=0,
-                            gpu_seconds=time.monotonic() - gpu.allocated_at if gpu else 0,
-                        )
-                    result = {"path": str(run), "exit_code": exit_code, "status": status}
+    result = slurm.wait(result)
+    if operation == "sweep":
+        from entanglix.protocols.sweep import failed_points
+
+        result["failed_count"] = len(failed_points(run))
     return result
 
 
@@ -495,10 +511,7 @@ def _rerun_protocol(run, *, operation, repository=None, runs_root=None):
     if record["manifest"]["protocol"] != operation or record["status"] in {"active", "unknown"}:
         raise ValueError(f"rerun requires an inactive {operation} attempt")
     run = Path(record["path"])
-    repository = (repository or Path(__file__).resolve().parents[3]).resolve()
-    for name, digest in record["manifest"]["spec_sha256"].items():
-        if _digest((run / "spec" / name).read_bytes()) != digest:
-            raise ValueError(f"frozen input digest mismatch: {name}")
+    check_frozen(run, record["manifest"]["spec_sha256"])
     manifest = record["manifest"]
     investigation_id = manifest.get("investigation_id")
     if investigation_id and runs_root is not None and runs_root.resolve() != run.parent.parent:
@@ -520,9 +533,12 @@ def _rerun_protocol(run, *, operation, repository=None, runs_root=None):
         else None,
         replay_source=run,
     )
-    replay = _read_attempt(Path(result["path"]))["manifest"]
+    replayed = _read_attempt(Path(result["path"]))
+    replay = replayed["manifest"]
     result["replay"] = {
-        "code_matches": replay["code"] == record["manifest"]["code"],
-        "environment_matches": replay["env_hash"] == record["manifest"]["env_hash"],
+        "code_matches": replay["code"] == manifest["code"],
+        # A compute node's GPU is not known when the manifest is written.
+        "environment_matches": replay["env_hash"] == manifest["env_hash"]
+        and replayed.get("gpu_check", {}).get("gpu") == record.get("gpu_check", {}).get("gpu"),
     }
     return result

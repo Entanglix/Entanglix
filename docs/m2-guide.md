@@ -17,7 +17,7 @@ M2 turns the M1 library into retained research runs on the workstation that a us
 
 M2 covers standalone runs. Investigations, progress checkpoints, and limits (contract §4) arrive in Block 6a; MCP transport and agent permissions in Block 6b; scheduler execution in Block 9; control in Block 7. M2 supplies the Python backing operations and CLI commands that the MCP surface will later wrap.
 
-GPU runs in M2 demonstrate the execution path, not a performance choice. Crossover and peak-memory measurements, batching, and automatic GPU selection belong to a later cuDensityMat usage study, tracked in the checklist as a prerequisite for automatic performance-based dispatch. Costs recorded during M2 therefore describe an unstudied GPU path; investigation sizing after M2 should treat them accordingly.
+GPU runs in M2 demonstrate the execution path, not a performance choice. cuDensityMat usage and batching belong to the [0.2.0 GPU guide](0.2.0-gpu-guide.md); no crossover measurement or automatic GPU selection is planned. Costs recorded during M2 therefore describe an unstudied GPU path; investigation sizing after M2 should treat them accordingly.
 
 ## 2. Build by block
 
@@ -86,7 +86,7 @@ The runner is outside its job's process group, so an empty group does not show t
 - If the runner dies, no process writes `FINISHED` and the job may still be running. Reconciliation acquires the attempt lock without waiting and writes its record while holding it, so it never acts on an attempt whose runner or inheriting job is alive and cannot race `FINISHED`. With the lock held, a live recorded process group keeps the GPU blocked; otherwise the attempt receives `runner/reconciled.toml`. An attempt without `started.toml` has no recorded group, and the lock alone decides. Test a runner paused between its job's exit and `FINISHED`: reconciliation must not run.
 - The GPU lock is per device and lives outside any runs root, so it excludes across runner instances. The job inherits the lock, which stays held while any inheriting process keeps it open ([`flock` semantics](https://man7.org/linux/man-pages/man2/flock.2.html)); the lock record also names the run and process group, and reconciliation checks that group before reuse. Test a runner killed with `SIGKILL` while its job survives: GPU dispatch is refused until the job exits and reconciliation is recorded.
 
-The lock is a file lock, so lifecycle tests use short CPU jobs and real signals and run in CPU CI.
+The lock is a file lock, so lifecycle tests use short CPU jobs and real signals and run with the CPU tests.
 
 ## 4. Block 4 — corrector
 
@@ -116,7 +116,7 @@ A failed or interrupted verification run reports no outcome. No verification run
 
 ### Dynamics checks and cost
 
-The dynamics checks are integrity of the stored states at every point, refined segments at evidence points, and diagnostics; the [protocol reference](operations/protocols.md#requested-checks-and-segment-tolerances) defines each. Segments and spectral refinement build a refined plan in the same format and solve it inside the verification job; no separate plan job is launched.
+The dynamics checks are integrity of the stored states at every point, refined segments at evidence points, and diagnostics; the [protocol reference](operations/protocols.md#checks) defines each. Segments and spectral refinement build a refined plan in the same format and solve it inside the verification job; no separate plan job is launched.
 
 For sweeps, step 4A pins a deterministic selection rule and a small maximum evidence-point count in the corrector policy. A starting rule is grid corners plus the metric's global minimum and maximum, one point for its steepest change, and one for the worst truncation warning, deduplicated with ties resolved by grid order. The bound limits checks, not grids: a sweep whose required corners exceed it still runs, and a requested segments or refinement check is reported as inapplicable with that reason. Report every warning, but select only the bounded worst cases for refined solves. If the evidence points cannot cover the warnings within the bound, report that instead of expanding the set. The report names selected points, reasons, and uncovered warnings. Warning candidates are included when diagnostics is requested with the refinement check; no diagnostic is computed without a request. A declared expectation, such as a metric's direction along an axis, comes from the sweep spec (5D).
 
@@ -134,7 +134,7 @@ Step 5A's CPU measurements are retained in the [feasibility probe](../tests/prob
 
 ### Drives and frames
 
-Step 5B implements continuous carrier drives and numeric rotating-wave frames through the shared evolution input. Settled field names, transformation conventions, supported dissipators, and numerical limits are in the [operational interface](operations/system-spec.md#carriers-and-rotating-frames). The [independent-engine study](../examples/readout/README.md#numerical-evidence-and-candidate-frame-bounds) supplies the full-window acceptance for the first fixture. The required behavior is:
+Step 5B implements continuous carrier drives and numeric rotating-wave frames through the shared evolution input. Settled field names, transformation conventions, supported dissipators, and numerical limits are in the [operational interface](operations/protocols.md#rotating-frames). The [independent-engine study](../examples/readout/README.md#how-accurate-are-these-numbers) supplies the full-window acceptance for the first fixture. The required behavior is:
 
 - **Carrier drives in the lab frame:** a declared envelope times `cos(2π f t + φ)`, with `f` in GHz, `t` in ns, and `φ` in radians. Each engine evaluates it continuously through its time-dependent coefficient path: QuTiP coefficients, dynamiqs modulated operators, and cuDensityMat callbacks through qutip-cuquantum, which evaluates them on the CPU at every step. Constant and piecewise-constant envelopes come first; other envelopes arrive with the example that needs them.
 - **Rotating frames:** declared in the evolution input as frame frequencies applied to excitation-number operators in each subsystem's retained eigenbasis; explicit-operator models must declare theirs. The transformation is an explicit numeric operation on the constructed operators through the common engine interface, not a general symbolic framework. A declared rotating-wave approximation removes counter-rotating terms, and provenance records the frame and the removed terms. Comparisons across frames use frame-invariant observables or states transformed back to the lab frame.
@@ -144,13 +144,13 @@ The pinned adaptive solvers stay; there are no stiff or specialized integrators.
 
 ### `simulate`
 
-A `simulate.toml` protocol spec names the system, frame, initial state, output grid, drives, observables, solver tolerances, optional refinement steps, declared needs, and an optional timeout, and compiles to one plan. Declared needs are `gradients` and `device`. A new selection-table version maps a declared `device = "cuda"` without gradients to cuDensityMat; without a declared device, non-gradient requests stay on QuTiP CPU. The table records needs, not performance. The harness imposes no dimension cap, and a run that exhausts memory fails as the [run reference](operations/runs.md#execution-outcomes) describes.
+A `simulate.toml` protocol spec names the system, frame, initial state, output grid, drives, observables, solver tolerances, optional refinement steps, declared needs, and an optional timeout, and compiles to one plan. Declared needs are `gradients` and `device`. A new selection-table version maps a declared `device = "cuda"` without gradients to cuDensityMat; without a declared device, non-gradient requests stay on QuTiP CPU. The table records needs, not performance. The harness imposes no dimension cap, and a run that exhausts memory fails as the [run reference](operations/runs.md#what-a-run-folder-holds) describes.
 
 GPU launches follow the contract's cheap-to-expensive funnel. No scientific check precedes or follows a launch unless the user requests one. Results include observable and metric summaries in `result.toml`, stored states and observables in `artifacts/`, and plots. Plots use matplotlib, today a transitive scqubits dependency; declare it directly.
 
 ### Checks on request (5V)
 
-Step 5V implements [ADR-0003 §2.3–§2.5](adr/0003-runs-verification-and-dispatch.md#23-verification-runs-and-checks-on-request). The [protocol reference](operations/protocols.md#requested-checks-and-segment-tolerances) and the [run reference](operations/runs.md#corrector-policy-and-verification-records) describe the implemented interface, and the checklist links the acceptance evidence. The [probe](../tests/probes/m2_verification.py) and its [measurements](../tests/probes/m2_verification_results.json) supply the measured basis and the regression cases.
+Step 5V implements [ADR-0003 §2.3–§2.5](adr/0003-runs-verification-and-dispatch.md#23-verification-runs-and-checks-on-request). The [protocol reference](operations/protocols.md#checks) and the [run reference](operations/protocols.md#checks) describe the implemented interface, and the checklist links the acceptance evidence. The probe's [measurements](../tests/probes/m2_verification_results.json) supply the measured basis and the regression cases.
 
 - **Requests:** a run computes and stores its results. `check` lists the relevant checks, or runs named ones as one linked verification run with per-check outcomes and no verdict.
 - **Checks:** integrity, same-frame refined segments on the run's own CPU engine, diagnostics, and spectral refinement. No built-in check measures whole-window error or the rotating-wave approximation; a user compares two runs.
@@ -182,7 +182,7 @@ src/entanglix/corrector/         # definitions, checks, thresholds.toml, verific
 src/entanglix/protocols/         # internal plans, shared computation, simulate, sweep
 src/entanglix/evolution.py       # carrier drives and frames in the evolution input
 tests/probes/m2_feasibility.py   # disposable 5A probe and its retained results
-tests/probes/m2_verification.py  # 5V verification probe and its retained results
+tests/probes/m2_verification_results.json  # results of the 5V verification probe
 docs/operations/runs.md          # run directory, records, exit codes, recovery
 examples/readout/                # first example specs
 ```
@@ -196,8 +196,8 @@ uv run --locked --exact pytest -m "not gpu"
 uv run --locked --exact --extra differentiable pytest -m "not gpu" -k "corrector"
 uv run --locked --exact ruff check .
 uv run --locked --exact ruff format --check .
-uv run --locked --exact --extra differentiable-cuda12 --extra cuquantum entanglix simulate examples/readout/purcell.toml
-uv run --locked --exact --extra differentiable-cuda12 --extra cuquantum entanglix sweep examples/readout/dephasing.toml
+uv run --locked --exact --extra differentiable-cuda --extra cuquantum entanglix simulate examples/readout/purcell.toml
+uv run --locked --exact --extra differentiable-cuda --extra cuquantum entanglix sweep examples/readout/dephasing.toml
 ```
 
 ## 8. Settled decisions and open choices
@@ -215,7 +215,7 @@ Recorded in [ADR-0003](adr/0003-runs-verification-and-dispatch.md), with matchin
 
    Each check reports its own outcome, with no verdict, waiver, or allowance. A check's prerequisites, such as a refinement declaration or the evidence-point bound, never restrict a run. No built-in check measures whole-window error or the rotating-wave approximation. In a sweep, segments and refinement run at a bounded, deterministically selected set of points, and reports state coverage.
 4. The harness imposes no dimension cap, on dispatch or on the corrector's refined solves, and makes no memory estimate before launch; tested sizes are acceptance evidence, not a ceiling. An observed allocation failure is reported as out of memory, and an unexplained signal death as its signal.
-5. A declared `device` need routes non-gradient requests to cuDensityMat. Engine efficiency and the corresponding Block 5 checklist items move to a cuDensityMat usage study, tracked as a prerequisite for automatic performance-based dispatch.
+5. A declared `device` need routes non-gradient requests to cuDensityMat. Engine efficiency and the corresponding Block 5 checklist items move to the [0.2.0 GPU guide](0.2.0-gpu-guide.md).
 6. Lab-frame carrier drives and rotating frames are M2 capabilities, using the pinned adaptive solvers and explicit numeric transformations.
 7. The first example is the qubit–resonator readout model in §6; 5A settled the metric and feasibility choices recorded in the readout example.
 
@@ -225,6 +225,6 @@ Run records and implemented plans are documented in [the operational run referen
 
 [Checklist M2](checklist.md#m2--local-sweep-with-checks-blocks-35) is the sole acceptance list; this guide adds no completion gates. Acceptance runs are themselves Entanglix run directories: retain the cited runs and their verification runs, and link them with test commands and results, as M1 retained its acceptance results. Publish run records, exit codes, and recovery in `docs/operations/runs.md`, frames and carrier drives in `system-spec.md`, protocol usage in an operational protocol reference, and available commands in the root README. Operational documents stand alone without linking to planning docs.
 
-The investigation decisions after M2 build on the runner, run history, verification, and sweep outputs. Block 6a adds investigation revisions to run records and admission checks before launch; Block 6b wraps the backing operations in MCP. The cuDensityMat usage study can proceed once M2 runs exist and updates the selection table only from its measurements.
+The investigation decisions after M2 build on the runner, run history, verification, and sweep outputs. Block 6a adds investigation revisions to run records and admission checks before launch; Block 6b wraps the backing operations in MCP. The cuDensityMat usage study belongs to the [0.2.0 GPU guide](0.2.0-gpu-guide.md).
 
 Before retiring this guide, retain consequential design rationale in ADRs and necessary conventions and instructions in operational docs.

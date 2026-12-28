@@ -7,7 +7,7 @@ import numpy as np
 from scipy.linalg import expm
 
 from entanglix.evolution import EvolutionInput
-from entanglix.models import ConstructedSystem, load_system
+from entanglix.models import ConstructedSystem, TensorTerm, load_system
 
 ROOT = Path(__file__).resolve().parents[1] / "examples"
 
@@ -19,6 +19,7 @@ def exact_states(system, request):
     identity = np.eye(state.shape[0])
     dissipative = np.zeros((state.size, state.size), dtype=complex)
     for operator, rate in system.dissipators.values():
+        operator = operator.full()
         squared = operator.conj().T @ operator
         dissipative += rate * (
             np.kron(operator.conj(), operator)
@@ -34,9 +35,9 @@ def exact_states(system, request):
         )
         key = (float(duration), amplitudes)
         if key not in propagators:
-            h = np.array(system.hamiltonian_ghz, copy=True, dtype=complex)
+            h = np.array(system.hamiltonian_ghz.full(), copy=True, dtype=complex)
             for name, amplitude in amplitudes:
-                h += amplitude * system.drives[name]
+                h += amplitude * system.drives[name].full()
             h *= 2 * np.pi
             generator = -1j * (np.kron(identity, h) - np.kron(h.T, identity)) + dissipative
             propagators[key] = expm(duration * generator)
@@ -62,7 +63,7 @@ def dynamics_cases():
     photon = np.eye(6)[1]
     coupled_photon = np.eye(30)[1]
     coherent = np.array([1, 1j]) / np.sqrt(2)
-    population = np.diag([0.0, 1.0])
+    population = (TensorTerm(1, (np.diag([0.0, 1.0]),)),)
     specs = [
         (
             "two-level-loss",
@@ -72,8 +73,8 @@ def dynamics_cases():
         ),
         (
             "two-level-coherence",
-            replace(two, dissipators={}, dissipator_factors={}),
-            EvolutionInput(coherent, np.linspace(0, 2, 5), {"lower": two.operators["lower"]}),
+            replace(two, dissipator_terms={}),
+            EvolutionInput(coherent, np.linspace(0, 2, 5), {"lower": two.operator_terms["lower"]}),
             None,
         ),
         (
@@ -91,7 +92,9 @@ def dynamics_cases():
             "oscillator-loss",
             oscillator,
             EvolutionInput(
-                photon, np.linspace(0, 50, 11), {"population": oscillator.operators["number"]}
+                photon,
+                np.linspace(0, 50, 11),
+                {"population": oscillator.operator_terms["number"]},
             ),
             np.exp(-0.01 * np.linspace(0, 50, 11)),
         ),
@@ -101,7 +104,7 @@ def dynamics_cases():
             EvolutionInput(
                 photon,
                 np.linspace(0, 10, 5),
-                {"population": oscillator.operators["number"]},
+                {"population": oscillator.operator_terms["number"]},
                 {"position_drive": np.array([0.02, 0.04, -0.02, 0.0])},
             ),
             None,
@@ -112,7 +115,7 @@ def dynamics_cases():
             EvolutionInput(
                 coupled_photon,
                 np.linspace(0, 10, 11),
-                {"population": composite.operators["r.number"]},
+                {"population": composite.operator_terms["r.number"]},
             ),
             None,
         ),
@@ -122,7 +125,7 @@ def dynamics_cases():
             EvolutionInput(
                 coupled_photon,
                 np.linspace(0, 10, 5),
-                {"population": composite.operators["r.number"]},
+                {"population": composite.operator_terms["r.number"]},
                 {"charge_drive": np.array([0.02, -0.01, 0.03, 0.0])},
             ),
             None,
@@ -131,13 +134,13 @@ def dynamics_cases():
     cases = {}
     for name, system, request, analytic in specs:
         request = replace(request, rtol=1e-9, atol=1e-11, max_steps=200_000)
-        closed = replace(system, dissipators={}, dissipator_factors={})
+        closed = replace(system, dissipator_terms={})
         cases[name] = DynamicsCase(
             name,
             system,
             request,
             exact_states(system, request),
-            exact_states(closed, request) if system.dissipators else None,
+            exact_states(closed, request) if system.dissipator_terms else None,
             analytic,
         )
     return cases

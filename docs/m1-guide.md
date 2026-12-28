@@ -26,7 +26,7 @@ GPU work here is developer testing on the owner's workstation: a compatibility p
 ## 2. Build as one milestone
 
 ```text
-Block 0: package, CLI, CPU CI, GPU test selection
+Block 0: package, CLI, CPU tests, GPU test selection
     |
     v
 Disposable GPU compatibility probe: Python + both engine stacks
@@ -114,19 +114,17 @@ For the first shared comparison, use density matrices and deterministic Lindblad
 
 Use solver methods supported by the pinned plugin; selecting a GPU data type alone is insufficient. The current qutip-cuquantum solver guide specifies plugin integration methods. Isolate backend activation from the QuTiP CPU reference so a global plugin setting cannot turn both sides of a comparison into the same engine. Separate test processes are sufficient where necessary. [qutip-cuquantum solver guide](https://qutip-cuquantum.readthedocs.io/en/latest/solver.html)
 
-### Storage rule to reuse and validate
+### Operator storage
 
-The local scqubits checkout contains `_cuoperator_data` in `scqubits/utils/spectrum_utils.py`, at inspected revision `ca13baa35c349c24ad3dc2ba5036f60112785db9`: it uses Dense for dimension ≤16; otherwise it uses Dia when there are ≤16 occupied diagonals, and Dense otherwise. The helper is on `origin/nvidia-test` (27 commits beyond v4.3.1 in the inspected checkout), absent from `origin/main` and all available release tags. Reimplement the small selection rule inside the Block 2 cuDensityMat adapter; reuse the rule, not unreleased scqubits code or a sibling-checkout dependency. The threshold of 16 is a starting point to check on the RTX 5090, not a validated Entanglix performance threshold.
+The first adapter chose dense or diagonal storage with a small rule of its own. qutip-cuquantum now makes that choice from each factor's matrix ([0.2.0 GPU guide §4.1](0.2.0-gpu-guide.md#41-in-qutip-cuquantum-step-6)). The model keeps its tensor products, because flattening them into a full matrix loses useful structure. [Data-layer and tensor-structure reference](https://qutip-cuquantum.readthedocs.io/en/latest/data.html)
 
-Select the effective cuDensityMat representation after probing conversion behavior in the pinned adapter stack. Current qutip-cuquantum documentation distinguishes Dense/Dia local terms and notes that CSR conversion routes through Dense. It also explains why flattening a tensor product into a full matrix loses useful structure. [Data-layer and tensor-structure reference](https://qutip-cuquantum.readthedocs.io/en/latest/data.html)
-
-In Block 1, test per-subsystem numerical terms and dimension/order metadata on CPU. In Block 2, wrap those terms and test diagonal, narrow-band, dense, and factorized composite cases against a materialized small CPU reference. Record the actual selected representation and conversions. Preserve tensor factors when available; do not promise sparse GPU execution merely because the authored or CPU operator is CSR. Inspect the selected package versions before carrying over the threshold.
+In Block 1, test per-subsystem numerical terms and dimension/order metadata on CPU. In Block 2, wrap those terms and test diagonal, narrow-band, dense, and factorized composite cases against a materialized small CPU reference. Record the actual selected representation and conversions. Preserve tensor factors when available; do not promise sparse GPU execution merely because the authored or CPU operator is CSR.
 
 M1 sends shared CPU model inputs independently to each engine; it requires no cuDensityMat–JAX array exchange. Defer DLPack/CuPy handoff until a concrete workflow needs that boundary, potentially control or co-design. That consuming block owns dtype/order/device, lifetime, synchronization, and copy/zero-copy evidence. No gradient is propagated through the cuDensityMat lane.
 
 Batch-versus-serial acceptance belongs with Block 5 sweeps. Until that capability is implemented and tested, the Entanglix adapter reports `batched = false`, and engine selection rejects requirements it cannot meet.
 
-The versioned engine-selection table follows contract §2. M1 tests name adapters to compare them; validated non-gradient selection defaults to CPU. The [operational policy](operations/system-spec.md#engine-selection-policy) defines size caps and known-array storage accounting. Solver workspace and peak memory require measurements alongside the cuDensityMat usage review before automatic GPU sweep selection; this work is tracked in Block 5.
+The versioned engine-selection table follows contract §2. M1 tests name adapters to compare them; validated non-gradient selection defaults to CPU. The [operational policy](operations/protocols.md#engines) sets no size cap and estimates no memory, and the user picks the engine.
 
 ## 6. Scientific fixture and acceptance matrix
 
@@ -152,7 +150,7 @@ For the differentiable lane, compare a nonzero derivative of a final expectation
 
 ### Pinned numerical targets
 
-Model and engine limits, refinement requirements, and their rationale are recorded in the [operational reference](operations/system-spec.md#numerical-checks-for-the-bundled-models). The [acceptance matrix](../tests/test_engine_acceptance.py), [gradient checks](../tests/test_engine_dynamiqs.py), and [retained results](../tests/probes/m1_acceptance_results.json) implement and verify them. Diagnose units, bases, dtype, solver settings, or truncation before changing a threshold.
+Model and engine limits, refinement requirements, and their rationale are recorded in the [operational reference](environment.md#numerical-checks-for-the-bundled-models). The [acceptance matrix](../tests/test_engine_acceptance.py), [gradient checks](../tests/test_engine_dynamiqs.py), and [retained results](../tests/probes/m1_acceptance_results.json) implement and verify them. Diagnose units, bases, dtype, solver settings, or truncation before changing a threshold.
 
 Compare physical observables or aligned subspaces when truncation changes dimensions. Eigenvector signs/phases and rotations within degenerate subspaces are not failures; use projectors or phase-invariant quantities. Include at least one deliberately insufficient cutoff and one malformed-unit/rate/dimension case so failure diagnostics are exercised.
 
@@ -160,7 +158,7 @@ CPU/GPU agreement does not establish physical-device accuracy. State assumptions
 
 ## 7. Dependencies, layout, and validation execution
 
-Keep the single installable project. CPU modeling dependencies live in the default install. The locked optional extras are `differentiable` for CPU JAX, `differentiable-cuda12` for GPU JAX, and `cuquantum` for qutip-cuquantum's CUDA 12 stack. [Upstream dependency metadata](https://github.com/qutip/qutip-cuquantum/blob/main/pyproject.toml)
+Keep the single installable project. CPU modeling dependencies live in the default install. The locked optional extras are `differentiable` for CPU JAX, `differentiable-cuda` for GPU JAX, and `cuquantum` for qutip-cuquantum's CUDA stack. [Upstream dependency metadata](https://github.com/qutip/qutip-cuquantum/blob/main/pyproject.toml)
 
 Preserve `import entanglix` and CPU tests without importing JAX, CuPy, scqubits, or QuTiP at the package root.
 
@@ -178,7 +176,7 @@ docs/environment.md        # validated GPU setup and observed versions
 docs/operations/system-spec.md # supported syntax, units, operators, tensor/basis conventions
 ```
 
-Prefer a few focused modules; this tree does not require separate packages, managers, registries beyond supported names, or a generic serialization framework. Keep optional GPU imports inside their adapters. CPU CI runs schema/model validation, analytic spectra/dynamics, export checks that need no device, and existing foundation checks. Each optional engine test lives where an absent extra cannot break CPU collection.
+Prefer a few focused modules; this tree does not require separate packages, managers, registries beyond supported names, or a generic serialization framework. Keep optional GPU imports inside their adapters. The CPU tests run schema/model validation, analytic spectra/dynamics, export checks that need no device, and existing foundation checks. Each optional engine test lives where an absent extra cannot break CPU collection.
 
 The RTX 5090 workstation is the accepted GPU target. Package compatibility, actual device execution, driver/toolkit versions, and memory behavior still require observation. Sandbox `nvidia-smi` failure is not hardware evidence: run the documented GPU acceptance outside the restricted sandbox when needed. Record GPU/driver/CUDA/cuQuantum/JAX/plugin versions and exact commands in `docs/environment.md`, and pin Python packages in `uv.lock`; do not invent compatibility pins in this guide.
 
@@ -190,8 +188,8 @@ uv run --locked --exact pytest -m "not gpu"
 uv run --locked --exact ruff check .
 uv run --locked --exact ruff format --check .
 uv run --locked --exact entanglix validate examples/qubit-resonator/system.toml
-XLA_PYTHON_CLIENT_PREALLOCATE=false uv run --locked --exact --extra differentiable-cuda12 --extra cuquantum pytest -q tests/test_engine_cuquantum.py --require-gpu
-XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_PLATFORMS=cuda,cpu uv run --locked --exact --extra differentiable-cuda12 --extra cuquantum pytest -q tests/test_engine_dynamiqs.py -m gpu --require-gpu
+XLA_PYTHON_CLIENT_PREALLOCATE=false uv run --locked --exact --extra differentiable-cuda --extra cuquantum pytest -q tests/test_engine_cuquantum.py --require-gpu
+XLA_PYTHON_CLIENT_PREALLOCATE=false JAX_PLATFORMS=cuda,cpu uv run --locked --exact --extra differentiable-cuda --extra cuquantum pytest -q tests/test_engine_dynamiqs.py -m gpu --require-gpu
 ```
 
 The GPU suite must assert the actual backend/device used. Missing required engines or initialization failures must fail required-GPU acceptance rather than become `importorskip` successes. Record executed cases and skips; the existing GPU marker alone does not prove all three engines ran. If JAX and cuQuantum initialization compete for memory or alter global settings, run the relevant test groups in separate processes and compare retained small references.
@@ -200,7 +198,7 @@ Record compilation/setup and steady-state costs separately if timing is reported
 
 ## 8. Settled decisions and remaining limits
 
-Representation decisions are retained in [ADR-0002](adr/0002-system-model-representation.md). Evolution, differentiable controls, numerical limits, and selection bounds are documented in the [operational reference](operations/system-spec.md); verified dependency pins and device observations are in [environment.md](environment.md). Dense/Dia thresholds are functionally validated, and selection caps apply to reference-size fixtures. Validated non-gradient requests default to CPU. The [Block 5 checklist](checklist.md) retains the cuDensityMat open-system usage review, comparative timings, and peak-memory measurements before automatic GPU selection. Batching is also future work.
+Representation decisions are retained in [ADR-0002](adr/0002-system-model-representation.md). Evolution, differentiable controls, numerical limits, and engine selection are documented in the [operational reference](operations/system-spec.md); verified dependency pins and device observations are in [environment.md](environment.md). Non-gradient requests default to CPU. The [0.2.0 GPU guide](0.2.0-gpu-guide.md) covers later work on cuDensityMat's operators and storage, and on batching.
 
 ## 9. Exit evidence and handoff
 

@@ -20,7 +20,13 @@ EXAMPLE = ROOT / "examples/readout"
 def launch(device, *, parent=None, narrower=False):
     with tempfile.TemporaryDirectory(prefix="entanglix-readout-grid-") as directory:
         directory = Path(directory)
-        for name in ("system.toml", "readout.toml", "readout-state.npz", "dephasing.toml"):
+        for name in (
+            "system.toml",
+            "readout.toml",
+            "readout-state.npz",
+            "quantities.py",
+            "dephasing.toml",
+        ):
             shutil.copyfile(EXAMPLE / name, directory / name)
         base = _load_record(directory / "readout.toml")
         base["needs"]["device"] = device
@@ -58,7 +64,7 @@ def report_summary(report):
                     key = (
                         value["name"],
                         value.get("observable"),
-                        value.get("metric"),
+                        value.get("metric", value.get("value")),
                         value["tolerance"],
                     )
                     residuals.setdefault(key, []).append(value["residual"])
@@ -147,7 +153,7 @@ def requested(run, names):
 
 
 def study(device, output):
-    names = ("integrity", "segments", "diagnostics", "declared_expectation")
+    names = ("integrity", "segments", "diagnostics")
     source = launch(device)
     first = requested(source, names)
     print(f"{device} source and requested checks passed: {source}", flush=True)

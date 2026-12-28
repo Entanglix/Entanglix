@@ -44,7 +44,7 @@ from entanglix.runner import (
 @pytest.fixture
 def study(tmp_path):
     system = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "id": "study",
         "units": {"energy": "GHz", "time": "ns"},
         "parameters": {"frequency": {"value": 0.2, "unit": "GHz"}},
@@ -68,23 +68,22 @@ def study(tmp_path):
         "drives": [{"id": "pulse", "factors": ["r.position"]}],
     }
     spec = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "system": "system.toml",
         "parameters": {"frequency": 0.2},
         "evolution": {
             "initial_state": [0, 0],
             "times_ns": [0.0, 0.1],
             "drive_amplitudes_ghz": {"pulse": 0.0},
-            "observables": {"n": "r.number"},
+            "observables": {"population": "r.number"},
         },
-        "metrics": {"population": {"kind": "endpoint_real", "observable": "n"}},
         "refinement": {"r": {"retained_levels_step": 1}, "s": {"retained_levels_step": 1}},
     }
     (tmp_path / "system.toml").write_text(tomli_w.dumps(system))
     protocol = tmp_path / "simulate.toml"
     protocol.write_text(tomli_w.dumps(spec))
     terms = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "question": "Characterize pulse amplitude.",
         "assumptions": [],
         "scope": {
@@ -228,7 +227,7 @@ def test_base_digests_operations_and_dry_run_are_admission_gates(study, runner_r
 def test_sweep_validates_each_point_and_replays_base(study, runner_repository):
     protocol = study[0].parent / "sweep.toml"
     document = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "base": "simulate.toml",
         "axes": [
             {"id": "frequency", "target": "parameters.frequency", "values": [0.2, 0.3]},
@@ -264,6 +263,38 @@ def test_sweep_validates_each_point_and_replays_base(study, runner_repository):
             base="seed",
         )
     assert read_investigation(study[4])["usage"]["jobs"] == 3
+
+
+def test_an_approved_base_covers_its_quantity_file(study, runner_repository):
+    protocol, spec, terms, runs, path = study
+    source = protocol.parent / "quantities.py"
+    source.write_text("def peak(point):\n    return point.expectations['population'].real.max()\n")
+    spec["quantities"] = {"peak": {"kind": "python", "file": source.name, "function": "peak"}}
+    protocol.write_text(tomli_w.dumps(spec))
+    terms = copy.deepcopy(terms)
+    inputs = terms["scope"]["bases"][0]["inputs"]
+    inputs["simulate.toml"] = _digest(protocol.read_bytes())
+
+    def approve(revision):
+        revise_investigation(path, terms)
+        record_user_decision(path, "approve-revision", revision=revision)
+
+    # A base that does not name the file, or whose file has changed since, admits nothing.
+    approve(2)
+    with pytest.raises(ValueError, match="base input digests"):
+        launch(study, runner_repository)
+    inputs["quantities.py"] = _digest(source.read_bytes())
+    approve(3)
+    job = launch(study, runner_repository)
+    record = read_run(Path(job["path"]))
+    assert job["exit_code"] == 0, record["log_tail"]
+    assert record["result"]["metrics"]["peak"] == pytest.approx(0, abs=1e-12)
+    assert (Path(job["path"]) / "spec/base/quantities.py").read_bytes() == source.read_bytes()
+    replay = rerun(Path(job["path"]), repository=runner_repository)
+    assert replay["exit_code"] == 0
+    source.write_text(source.read_text().replace(".max()", ".min()"))
+    with pytest.raises(ValueError, match="base input digests"):
+        launch(study, runner_repository)
 
 
 def test_linked_values_cannot_move_independently(study, runner_repository):
@@ -395,7 +426,7 @@ def admission(tmp_path):
     lock = tmp_path / "uv.lock"
     lock.write_text("version = 1\n")
     terms = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "question": "Exercise accounting.",
         "assumptions": [],
         "scope": {
@@ -627,7 +658,7 @@ def test_workstation_gpu_usage_refuses_next_job(study, tmp_path, monkeypatch, re
     from conftest import _runner_repository
 
     monkeypatch.delenv("ENTANGLIX_RUNNER_EXTRAS", raising=False)
-    repository = _runner_repository(tmp_path / "gpu-runner", ["cuquantum", "differentiable-cuda12"])
+    repository = _runner_repository(tmp_path / "gpu-runner", ["cuquantum", "differentiable-cuda"])
     protocol, spec, terms, root, path = study
     spec["needs"] = {"device": "cuda"}
     spec["timeout_seconds"] = 20.0

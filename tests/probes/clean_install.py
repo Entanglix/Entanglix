@@ -157,7 +157,7 @@ def fixture_repository(work: Path, versions: list[str]) -> Path:
         current = version
         subprocess.run([*git, "add", "-A"], check=True)
         subprocess.run([*git, "commit", "-qm", f"fixture {version}", "--allow-empty"], check=True)
-        subprocess.run([*git, "tag", f"v{version}"], check=True)
+        subprocess.run([*git, "tag", "-a", f"v{version}", "-m", f"release {version}"], check=True)
     return repository
 
 
@@ -264,7 +264,9 @@ def cpu_world(work, repository, revisions):
     done = install(repository, "0.1.0", home, env)
     step(
         "base install, nvidia-smi hidden",
-        done.returncode == 0,
+        done.returncode == 0
+        and "warning:" not in done.stderr
+        and "detached HEAD" not in done.stderr,
         seconds=done.seconds,
         output=done.stdout[-3000:],
         stderr=done.stderr[-3000:],
@@ -443,7 +445,7 @@ def cpu_world(work, repository, revisions):
     terms = home / "terms.toml"
     digest = hashlib.sha256((readout / "system.toml").read_bytes()).hexdigest()
     terms.write_text(
-        'format_version = 1\nquestion = "Probe operator commands."\nassumptions = []\n'
+        'format_version = "0.2.0"\nquestion = "Probe operator commands."\nassumptions = []\n'
         'review_criteria = []\nstop_criteria = []\n[scope]\noperations = ["simulate"]\n'
         f'[[scope.bases]]\nname = "probe"\ninputs = {{ "system.toml" = "{digest}" }}\n'
         '[evidence_requirements]\nrequirements = ["The project runs its own version."]\n'

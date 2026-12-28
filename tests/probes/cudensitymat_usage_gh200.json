@@ -1,0 +1,831 @@
+{
+  "gpu": "NVIDIA GH200 480GB",
+  "versions": {
+    "cuquantum-python-cu13": "26.12.0",
+    "cudensitymat-cu13": "0.8.0",
+    "cupy-cuda13x": "14.3.0",
+    "qutip": "5.3.1",
+    "qutip-cuquantum": "0.3.1",
+    "scqubits": "4.3.1+g386428c54"
+  },
+  "compiling": {
+    "whole_s": 0.51,
+    "half_mirrored_s": 0.5
+  },
+  "models": {
+    "rotating readout, 5 x 60": {
+      "dimension": 300,
+      "state": "density matrix",
+      "operators": {
+        "adapter": {
+          "products": 21,
+          "factors": 44,
+          "error": 2.1e-14,
+          "released_us": 403.2,
+          "recorded_us": 191.7
+        },
+        "without identities": {
+          "products": 19,
+          "factors": 26,
+          "error": 1.7e-14,
+          "released_us": 273.6,
+          "recorded_us": 105.4
+        },
+        "merged per mode": {
+          "products": 9,
+          "factors": 14,
+          "error": 1.3e-14,
+          "released_us": 179.5,
+          "recorded_us": 59.0
+        },
+        "narrow by diagonals": {
+          "products": 9,
+          "factors": 14,
+          "error": 1.3e-14,
+          "released_us": 151.4,
+          "recorded_us": 49.2
+        },
+        "half, to be mirrored": {
+          "products": 5,
+          "factors": 8,
+          "error": 1.3e-14,
+          "released_us": 110.6,
+          "recorded_us": 29.4
+        }
+      },
+      "steps": {
+        "as the adapter": {
+          "solve_s": 1.0776,
+          "actions": 730,
+          "us_per_action": 1476.2,
+          "final_state_difference": 0.0
+        },
+        "local factors": {
+          "solve_s": 0.98,
+          "actions": 730,
+          "us_per_action": 1342.5,
+          "final_state_difference": 1.3e-14
+        },
+        "best operators": {
+          "solve_s": 0.8423,
+          "actions": 730,
+          "us_per_action": 1153.9,
+          "final_state_difference": 1.9e-14
+        },
+        "one kernel per stage": {
+          "solve_s": 0.1414,
+          "actions": 730,
+          "us_per_action": 193.6,
+          "final_state_difference": 2.1e-14
+        },
+        "recorded": {
+          "solve_s": 0.0398,
+          "actions": 730,
+          "us_per_action": 54.5,
+          "final_state_difference": 2.1e-14,
+          "recording_s": 0.0209
+        },
+        "recorded, half mirrored": {
+          "solve_s": 0.0272,
+          "actions": 730,
+          "us_per_action": 37.2,
+          "final_state_difference": 1.7e-14,
+          "recording_s": 0.0169
+        }
+      },
+      "expectation": {
+        "download_us": 117.7,
+        "host_us": 121.2,
+        "e_ops_us": 226.2,
+        "direct_us": 132.0
+      }
+    },
+    "lab readout, 4 x 50": {
+      "dimension": 200,
+      "state": "density matrix",
+      "operators": {
+        "adapter": {
+          "products": 52,
+          "factors": 184,
+          "error": 6.1e-16,
+          "released_us": 1239.5
+        },
+        "without identities": {
+          "products": 50,
+          "factors": 94,
+          "error": 6e-16,
+          "released_us": 760.5,
+          "recorded_us": 308.6
+        },
+        "relaxation combined": {
+          "products": 13,
+          "factors": 21,
+          "error": 5.9e-16,
+          "released_us": 325.9,
+          "recorded_us": 95.3
+        },
+        "merged per mode": {
+          "products": 7,
+          "factors": 11,
+          "error": 5.9e-16,
+          "released_us": 250.7,
+          "recorded_us": 56.8
+        },
+        "narrow by diagonals": {
+          "products": 7,
+          "factors": 11,
+          "error": 5.9e-16,
+          "released_us": 245.8,
+          "recorded_us": 56.8
+        },
+        "half, to be mirrored": {
+          "products": 5,
+          "factors": 8,
+          "error": 8.7e-16,
+          "released_us": 188.7,
+          "recorded_us": 42.3
+        }
+      },
+      "steps": {
+        "as the adapter": {
+          "solve_s": 1.8867,
+          "actions": 810,
+          "us_per_action": 2329.3,
+          "final_state_difference": 0.0
+        },
+        "local factors": {
+          "solve_s": 1.1129,
+          "actions": 810,
+          "us_per_action": 1374.0,
+          "final_state_difference": 1.1e-16
+        },
+        "best operators": {
+          "solve_s": 1.0678,
+          "actions": 810,
+          "us_per_action": 1318.2,
+          "final_state_difference": 2.7e-17
+        },
+        "one kernel per stage": {
+          "solve_s": 0.228,
+          "actions": 810,
+          "us_per_action": 281.5,
+          "final_state_difference": 1.1e-15
+        },
+        "recorded": {
+          "solve_s": 0.0495,
+          "actions": 810,
+          "us_per_action": 61.1,
+          "final_state_difference": 1.1e-15,
+          "recording_s": 0.0249
+        },
+        "recorded, half mirrored": {
+          "solve_s": 0.0389,
+          "actions": 810,
+          "us_per_action": 48.1,
+          "final_state_difference": 1.1e-15,
+          "recording_s": 0.0208
+        }
+      },
+      "expectation": {
+        "download_us": 117.1,
+        "host_us": 52.5,
+        "e_ops_us": 227.3,
+        "direct_us": 128.6
+      }
+    },
+    "lab readout, 6 x 50": {
+      "dimension": 300,
+      "state": "density matrix",
+      "operators": {
+        "adapter": {
+          "products": 106,
+          "factors": 400,
+          "error": 6.5e-16,
+          "released_us": 2792.6
+        },
+        "without identities": {
+          "products": 104,
+          "factors": 202,
+          "error": 6.4e-16,
+          "released_us": 1720.4,
+          "recorded_us": 950.5
+        },
+        "relaxation combined": {
+          "products": 13,
+          "factors": 21,
+          "error": 5.4e-16,
+          "released_us": 334.9,
+          "recorded_us": 97.8
+        },
+        "merged per mode": {
+          "products": 7,
+          "factors": 11,
+          "error": 5.5e-16,
+          "released_us": 265.9,
+          "recorded_us": 58.1
+        },
+        "narrow by diagonals": {
+          "products": 7,
+          "factors": 11,
+          "error": 5.5e-16,
+          "released_us": 262.4,
+          "recorded_us": 57.7
+        },
+        "half, to be mirrored": {
+          "products": 5,
+          "factors": 8,
+          "error": 6.6e-16,
+          "released_us": 202.8,
+          "recorded_us": 42.0
+        }
+      },
+      "steps": {
+        "as the adapter": {
+          "solve_s": 3.4409,
+          "actions": 880,
+          "us_per_action": 3910.1,
+          "final_state_difference": 0.0
+        },
+        "local factors": {
+          "solve_s": 1.222,
+          "actions": 880,
+          "us_per_action": 1388.6,
+          "final_state_difference": 1.7e-17
+        },
+        "best operators": {
+          "solve_s": 1.1601,
+          "actions": 880,
+          "us_per_action": 1318.2,
+          "final_state_difference": 2e-17
+        },
+        "one kernel per stage": {
+          "solve_s": 0.2614,
+          "actions": 880,
+          "us_per_action": 297.1,
+          "final_state_difference": 2.2e-16
+        },
+        "recorded": {
+          "solve_s": 0.0554,
+          "actions": 880,
+          "us_per_action": 62.9,
+          "final_state_difference": 2.2e-16,
+          "recording_s": 0.0268
+        },
+        "recorded, half mirrored": {
+          "solve_s": 0.0442,
+          "actions": 880,
+          "us_per_action": 50.2,
+          "final_state_difference": 2.2e-16,
+          "recording_s": 0.0226
+        }
+      },
+      "expectation": {
+        "download_us": 119.8,
+        "host_us": 139.7,
+        "e_ops_us": 230.2,
+        "direct_us": 128.5
+      }
+    },
+    "lab readout, 6 x 150": {
+      "dimension": 900,
+      "state": "density matrix",
+      "operators": {
+        "adapter": {
+          "products": 106,
+          "factors": 400,
+          "error": 6.6e-16,
+          "released_us": 5349.6
+        },
+        "without identities": {
+          "products": 104,
+          "factors": 202,
+          "error": 7.1e-16,
+          "released_us": 2891.8,
+          "recorded_us": 2057.9
+        },
+        "relaxation combined": {
+          "products": 13,
+          "factors": 21,
+          "error": 7.2e-16,
+          "released_us": 488.5,
+          "recorded_us": 242.9
+        },
+        "merged per mode": {
+          "products": 7,
+          "factors": 11,
+          "error": 8.4e-16,
+          "released_us": 359.7,
+          "recorded_us": 149.8
+        },
+        "narrow by diagonals": {
+          "products": 7,
+          "factors": 11,
+          "error": 8.4e-16,
+          "released_us": 358.1,
+          "recorded_us": 151.9
+        },
+        "half, to be mirrored": {
+          "products": 5,
+          "factors": 8,
+          "error": 6.3e-16,
+          "released_us": 280.9,
+          "recorded_us": 123.8
+        }
+      },
+      "steps": {
+        "as the adapter": {
+          "solve_s": 0.6502,
+          "actions": 100,
+          "us_per_action": 6501.8,
+          "final_state_difference": 0.0
+        },
+        "local factors": {
+          "solve_s": 0.1599,
+          "actions": 100,
+          "us_per_action": 1598.6,
+          "final_state_difference": 1.4e-17
+        },
+        "best operators": {
+          "solve_s": 0.1495,
+          "actions": 100,
+          "us_per_action": 1495.2,
+          "final_state_difference": 1.7e-17
+        },
+        "one kernel per stage": {
+          "solve_s": 0.0407,
+          "actions": 100,
+          "us_per_action": 406.7,
+          "final_state_difference": 3.3e-16
+        },
+        "recorded": {
+          "solve_s": 0.0193,
+          "actions": 100,
+          "us_per_action": 192.7,
+          "final_state_difference": 3.3e-16,
+          "recording_s": 0.0412
+        },
+        "recorded, half mirrored": {
+          "solve_s": 0.019,
+          "actions": 100,
+          "us_per_action": 189.6,
+          "final_state_difference": 3.3e-16,
+          "recording_s": 0.0341
+        }
+      },
+      "expectation": {
+        "download_us": 165.8,
+        "host_us": 1219.7,
+        "e_ops_us": 230.1,
+        "direct_us": 135.3
+      }
+    },
+    "chain of kets, 3 modes x 8": {
+      "dimension": 512,
+      "state": "ket",
+      "operators": {
+        "adapter": {
+          "products": 7,
+          "factors": 21,
+          "error": 2.6e-16,
+          "released_us": 282.7
+        },
+        "without identities": {
+          "products": 7,
+          "factors": 10,
+          "error": 2.6e-16,
+          "released_us": 212.6,
+          "recorded_us": 46.2
+        },
+        "merged per mode": {
+          "products": 6,
+          "factors": 9,
+          "error": 1.9e-16,
+          "released_us": 199.9,
+          "recorded_us": 41.6
+        },
+        "narrow by diagonals": {
+          "products": 6,
+          "factors": 9,
+          "error": 1.9e-16,
+          "released_us": 201.6,
+          "recorded_us": 33.2
+        },
+        "alternative: two-mode couplings": {
+          "products": 6,
+          "factors": 6,
+          "error": 1.9e-16,
+          "released_us": 230.0,
+          "recorded_us": 24.7
+        }
+      },
+      "steps": {
+        "as the adapter": {
+          "solve_s": 2.1722,
+          "actions": 1620,
+          "us_per_action": 1340.9,
+          "final_state_difference": 0.0
+        },
+        "local factors": {
+          "solve_s": 2.0219,
+          "actions": 1620,
+          "us_per_action": 1248.1,
+          "final_state_difference": 1.1e-16
+        },
+        "best operators": {
+          "solve_s": 2.0395,
+          "actions": 1620,
+          "us_per_action": 1258.9,
+          "final_state_difference": 9.4e-17
+        },
+        "one kernel per stage": {
+          "solve_s": 0.3821,
+          "actions": 1620,
+          "us_per_action": 235.9,
+          "final_state_difference": 1.6e-15
+        },
+        "recorded": {
+          "solve_s": 0.0587,
+          "actions": 1620,
+          "us_per_action": 36.2,
+          "final_state_difference": 1.6e-15,
+          "recording_s": 0.0189
+        }
+      },
+      "expectation": {
+        "download_us": 109.4,
+        "host_us": 20.1,
+        "e_ops_us": 230.4,
+        "direct_us": 140.1
+      }
+    },
+    "chain of kets, 5 modes x 6": {
+      "dimension": 7776,
+      "state": "ket",
+      "operators": {
+        "adapter": {
+          "products": 12,
+          "factors": 60,
+          "error": 3.3e-16,
+          "released_us": 502.8
+        },
+        "without identities": {
+          "products": 12,
+          "factors": 18,
+          "error": 3.2e-16,
+          "released_us": 279.4,
+          "recorded_us": 82.2
+        },
+        "merged per mode": {
+          "products": 11,
+          "factors": 17,
+          "error": 2.5e-16,
+          "released_us": 270.1,
+          "recorded_us": 77.6
+        },
+        "narrow by diagonals": {
+          "products": 11,
+          "factors": 17,
+          "error": 2.5e-16,
+          "released_us": 263.6,
+          "recorded_us": 65.5
+        },
+        "alternative: two-mode couplings": {
+          "products": 11,
+          "factors": 11,
+          "error": 2.5e-16,
+          "released_us": 282.5,
+          "recorded_us": 57.2
+        }
+      },
+      "steps": {
+        "as the adapter": {
+          "solve_s": 2.9304,
+          "actions": 1840,
+          "us_per_action": 1592.6,
+          "final_state_difference": 0.0
+        },
+        "local factors": {
+          "solve_s": 2.492,
+          "actions": 1840,
+          "us_per_action": 1354.4,
+          "final_state_difference": 3.2e-16
+        },
+        "best operators": {
+          "solve_s": 2.4914,
+          "actions": 1840,
+          "us_per_action": 1354.0,
+          "final_state_difference": 2e-16
+        },
+        "one kernel per stage": {
+          "solve_s": 0.5523,
+          "actions": 1840,
+          "us_per_action": 300.2,
+          "final_state_difference": 9e-16
+        },
+        "recorded": {
+          "solve_s": 0.127,
+          "actions": 1840,
+          "us_per_action": 69.0,
+          "final_state_difference": 9e-16,
+          "recording_s": 0.0254
+        }
+      },
+      "expectation": {
+        "full_observable_gib": 0.9,
+        "e_ops_us": 234.1,
+        "direct_us": 143.9
+      }
+    },
+    "chain of kets, 9 modes x 4": {
+      "dimension": 262144,
+      "state": "ket",
+      "operators": {
+        "adapter": {
+          "products": 22,
+          "factors": 198,
+          "error": 4.4e-16,
+          "released_us": 1262.8
+        },
+        "without identities": {
+          "products": 22,
+          "factors": 34,
+          "error": 4.4e-16,
+          "released_us": 412.4,
+          "recorded_us": 148.6
+        },
+        "merged per mode": {
+          "products": 21,
+          "factors": 33,
+          "error": 6.4e-16,
+          "released_us": 402.7,
+          "recorded_us": 145.7
+        },
+        "narrow by diagonals": {
+          "products": 21,
+          "factors": 33,
+          "error": 6.4e-16,
+          "released_us": 389.9,
+          "recorded_us": 132.4
+        },
+        "alternative: two-mode couplings": {
+          "products": 21,
+          "factors": 21,
+          "error": 6.4e-16,
+          "released_us": 420.0,
+          "recorded_us": 177.4
+        }
+      },
+      "steps": {
+        "as the adapter": {
+          "solve_s": 4.8607,
+          "actions": 2030,
+          "us_per_action": 2394.4,
+          "final_state_difference": 0.0
+        },
+        "local factors": {
+          "solve_s": 3.0768,
+          "actions": 2030,
+          "us_per_action": 1515.6,
+          "final_state_difference": 2.8e-16
+        },
+        "best operators": {
+          "solve_s": 3.0642,
+          "actions": 2030,
+          "us_per_action": 1509.5,
+          "final_state_difference": 2e-16
+        },
+        "one kernel per stage": {
+          "solve_s": 0.8587,
+          "actions": 2030,
+          "us_per_action": 423.0,
+          "final_state_difference": 2.4e-15
+        },
+        "recorded": {
+          "solve_s": 0.2933,
+          "actions": 2030,
+          "us_per_action": 144.5,
+          "final_state_difference": 2.4e-15,
+          "recording_s": 0.0409
+        }
+      },
+      "expectation": {
+        "full_observable_gib": 1024.0,
+        "e_ops_us": 236.5,
+        "direct_us": 141.4
+      }
+    },
+    "chain of kets, 13 modes x 2": {
+      "dimension": 8192,
+      "state": "ket",
+      "operators": {
+        "adapter": {
+          "products": 32,
+          "factors": 416,
+          "error": 3.8e-16,
+          "released_us": 1662.0
+        },
+        "without identities": {
+          "products": 32,
+          "factors": 50,
+          "error": 3.8e-16,
+          "released_us": 434.6,
+          "recorded_us": 119.4
+        },
+        "merged per mode": {
+          "products": 31,
+          "factors": 49,
+          "error": 4.8e-16,
+          "released_us": 425.3,
+          "recorded_us": 117.4
+        },
+        "narrow by diagonals": {
+          "products": 31,
+          "factors": 49,
+          "error": 4.8e-16,
+          "released_us": 427.6,
+          "recorded_us": 117.4
+        },
+        "alternative: two-mode couplings": {
+          "products": 31,
+          "factors": 31,
+          "error": 4.8e-16,
+          "released_us": 380.3,
+          "recorded_us": 95.4
+        }
+      },
+      "steps": {
+        "as the adapter": {
+          "solve_s": 4.8327,
+          "actions": 1720,
+          "us_per_action": 2809.7,
+          "final_state_difference": 0.0
+        },
+        "local factors": {
+          "solve_s": 2.65,
+          "actions": 1720,
+          "us_per_action": 1540.7,
+          "final_state_difference": 5.2e-16
+        },
+        "best operators": {
+          "solve_s": 2.6488,
+          "actions": 1720,
+          "us_per_action": 1540.0,
+          "final_state_difference": 5e-16
+        },
+        "one kernel per stage": {
+          "solve_s": 0.7906,
+          "actions": 1720,
+          "us_per_action": 459.7,
+          "final_state_difference": 1.4e-15
+        },
+        "recorded": {
+          "solve_s": 0.2089,
+          "actions": 1720,
+          "us_per_action": 121.5,
+          "final_state_difference": 1.4e-15,
+          "recording_s": 0.0451
+        }
+      },
+      "expectation": {
+        "full_observable_gib": 1.0,
+        "e_ops_us": 236.0,
+        "direct_us": 142.8
+      }
+    }
+  },
+  "storage": [
+    {
+      "levels": 2,
+      "dense_us": 4.4,
+      "1_diagonals_us": 3.7,
+      "2_diagonals_us": 4.0
+    },
+    {
+      "levels": 3,
+      "dense_us": 4.6,
+      "1_diagonals_us": 4.4,
+      "2_diagonals_us": 4.7,
+      "3_diagonals_us": 4.5
+    },
+    {
+      "levels": 4,
+      "dense_us": 4.6,
+      "1_diagonals_us": 3.8,
+      "2_diagonals_us": 4.0,
+      "3_diagonals_us": 3.8
+    },
+    {
+      "levels": 8,
+      "dense_us": 7.0,
+      "1_diagonals_us": 3.8,
+      "2_diagonals_us": 4.0,
+      "3_diagonals_us": 3.8
+    },
+    {
+      "levels": 16,
+      "dense_us": 13.2,
+      "1_diagonals_us": 3.8,
+      "2_diagonals_us": 4.0,
+      "3_diagonals_us": 3.9
+    },
+    {
+      "levels": 32,
+      "dense_us": 4.8,
+      "1_diagonals_us": 3.8,
+      "2_diagonals_us": 4.0,
+      "3_diagonals_us": 3.8
+    },
+    {
+      "levels": 64,
+      "dense_us": 5.2,
+      "1_diagonals_us": 3.8,
+      "2_diagonals_us": 4.0,
+      "3_diagonals_us": 3.9
+    },
+    {
+      "levels": 128,
+      "dense_us": 6.3,
+      "1_diagonals_us": 3.8,
+      "2_diagonals_us": 4.0,
+      "3_diagonals_us": 3.9
+    }
+  ],
+  "relaxation": [
+    {
+      "levels": 4,
+      "one_by_one_us": {
+        "1": 46.1,
+        "2": 52.4,
+        "4": 63.4,
+        "8": 85.9,
+        "12": 108.7
+      },
+      "combined_us": 48.0
+    },
+    {
+      "levels": 6,
+      "one_by_one_us": {
+        "1": 52.9,
+        "2": 62.4,
+        "4": 80.5,
+        "8": 112.4,
+        "16": 180.4,
+        "30": 295.7
+      },
+      "combined_us": 46.8
+    },
+    {
+      "levels": 8,
+      "one_by_one_us": {
+        "1": 53.1,
+        "2": 63.9,
+        "4": 84.0,
+        "8": 120.4,
+        "16": 193.9,
+        "32": 340.8,
+        "56": 561.6
+      },
+      "combined_us": 48.5
+    },
+    {
+      "levels": 12,
+      "one_by_one_us": {
+        "1": 66.5,
+        "2": 86.5,
+        "4": 125.0,
+        "8": 202.0,
+        "16": 334.4,
+        "32": 620.5,
+        "132": 2360.1
+      },
+      "combined_us": 67.0
+    },
+    {
+      "levels": 16,
+      "one_by_one_us": {
+        "1": 70.1,
+        "2": 92.2,
+        "4": 134.7,
+        "8": 219.5,
+        "16": 376.1,
+        "32": 689.1,
+        "240": 4760.9
+      },
+      "combined_us": 78.4
+    },
+    {
+      "levels": 24,
+      "one_by_one_us": {
+        "1": 96.1,
+        "2": 113.0,
+        "4": 146.7,
+        "8": 213.4,
+        "16": 346.8,
+        "32": 607.8,
+        "552": 9270.7
+      },
+      "combined_us": 183.3
+    }
+  ],
+  "seconds": 228
+}

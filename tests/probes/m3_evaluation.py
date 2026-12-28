@@ -3,6 +3,9 @@
 Only input copies and owner-approved terms reach each fresh research workspace.
 The operator-controlled driver starts the draft; all research jobs and findings
 must go through the real MCP tools. Raw records/transcripts stay outside the repo.
+
+Run `--report-only` on the retained workspaces from a checkout of 9957b16, whose readout
+client reads their format 1 records.
 """
 
 import argparse
@@ -280,7 +283,7 @@ def summarize(path, case, phases, *, scripted_runs=()):
     if client.seed_run is None:
         problems.append("seed sweep missing")
     else:
-        needed[client.seed_run.name] = {"integrity", "diagnostics", "declared_expectation"}
+        needed[client.seed_run.name] = {"integrity", "diagnostics"}
     for claim in claims.get("brackets", []):
         try:
             item = confirmation(
@@ -438,7 +441,7 @@ and reading your own retained outputs are allowed. Do not read outside this work
 
 Run your own 3x3 seed sweep. At each EJ use C(0)-C(A) against 0.01; bisect the RWA
 crossing at midpoints to width 0.000125 GHz. Do not refine a no-crossing line outside
-the range. Check seed integrity/diagnostics/declared_expectation; each final RWA
+the range. Check seed integrity/diagnostics; each final RWA
 endpoint integrity/segments/diagnostics; each refined lab run integrity. Confirmation
 requires lab and refined-lab runs at zero and both endpoints, comparing their loss
 margins with the observed refinement change. Intermediate RWA points and coarse lab

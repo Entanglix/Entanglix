@@ -23,6 +23,10 @@ def main() -> int:
     os.fstat(int(sys.argv[3]))  # The job must inherit attempt ownership through uv.
     if sys.stdin.buffer.read(1) != b"1":
         return 64
+    from entanglix.runner import _load_record, check_frozen
+
+    run = Path(os.environ["ENTANGLIX_RUN_DIR"])
+    check_frozen(run, _load_record(run / "run.toml")["spec_sha256"])
     sys.argv = [str(script)]
     sys.path[0] = str(script.parent)
     try:

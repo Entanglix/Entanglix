@@ -12,7 +12,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 
-from entanglix.runner import RunHandle, _load_record, publish_toml
+from entanglix.runner import RunHandle, _load_record, own, publish_toml
 
 # Only the supervisor sets this. The manifest binds the call before any inputs copy.
 current_launch: ContextVar[Path | None] = ContextVar("current_launch", default=None)
@@ -67,8 +67,7 @@ def reserve_launch(runs_root: Path, operation: str, *, investigation_id=None) ->
     parent.mkdir(parents=True, exist_ok=True)
     path = parent / launch_id
     path.mkdir()
-    owner = RunHandle(path, os.open(path, os.O_RDONLY | os.O_DIRECTORY))
-    fcntl.flock(owner.fileno(), fcntl.LOCK_EX)
+    owner = own(path)
     try:
         publish_toml(
             path / "call.toml",

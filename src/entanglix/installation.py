@@ -19,11 +19,13 @@ from pathlib import Path
 
 import tomli_w
 
+from entanglix import slurm
+
 ROOT = Path(__file__).resolve().parents[2]
 STATE = ".installation"
 COMPONENT_EXTRAS = {
     "base": ("differentiable",),
-    "gpu": ("cuquantum", "differentiable-cuda12"),
+    "gpu": ("cuquantum", "differentiable-cuda"),
     "piccolo": (),
 }
 # uv settings that shape only network access pass through to an installation's calls.
@@ -39,24 +41,32 @@ NETWORK_VARIABLES = frozenset(
 )
 JULIA_VERSION = "1.13.0"
 JULIA = {
-    "x86_64": (
+    ("Linux", "x86_64"): (
         "https://julialang-s3.julialang.org/bin/linux/x64/1.13/julia-1.13.0-linux-x86_64.tar.gz",
         "8975da61c128a5e5ded3e719e868da8c8781deb7ad7913d37fb99be02a81904b",
     ),
-    "aarch64": (
+    ("Linux", "aarch64"): (
         "https://julialang-s3.julialang.org/bin/linux/aarch64/1.13/julia-1.13.0-linux-aarch64.tar.gz",
         "6cd4a3e4baa2dc5f55638c28e9835fc294f41c78ada4a740dc408436778ab8b4",
+    ),
+    ("Darwin", "aarch64"): (
+        "https://julialang-s3.julialang.org/bin/mac/aarch64/1.13/julia-1.13.0-macaarch64.tar.gz",
+        "c8546ad39de9df9edd74b8104066fb23be0ece60890bb2dbfffadd24e73ba2c2",
     ),
 }
 # What a refused request lacks: its installation component and a checkout's own remedy.
 NEEDS = {
     "cudensitymat": ("gpu", "install the cuquantum runner extra"),
-    "dynamiqs-cuda": ("gpu", "install the differentiable-cuda12 runner extra"),
+    "dynamiqs-cuda": ("gpu", "install the differentiable-cuda runner extra"),
     "dynamiqs": ("base", "install the differentiable runner extra"),
     "piccolo": ("piccolo", "install Julia 1.13 on PATH and instantiate the pinned project"),
 }
 PLUGIN_GROUPS = {"engines": "entanglix.integrators", "solvers": "entanglix.solvers"}
 CHECKOUT_PLUGINS = "installs plugins with uv pip install --python .venv-runner/bin/python"
+GPU_SIZE = "about 6 GB installed, mostly NVIDIA libraries"
+# The oldest NVIDIA driver and compute capability (Turing) that run the CUDA 13 engines.
+GPU_DRIVER = 580
+GPU_CAPABILITY = 7.5
 LAUNCHER = """#!/usr/bin/env bash
 # Entanglix launcher: runs the installation a project records, else the newest one.
 set -eu
@@ -204,6 +214,8 @@ def environment_lease(root: Path = ROOT, *, exclusive: bool = False) -> Lease:
             ) from exc
         if not exclusive:
             _refuse_incomplete(root)
+        elif record(root) is not None:
+            slurm.refuse_queued_jobs()
         return Lease(descriptor)
     except BaseException:
         os.close(descriptor)
@@ -269,7 +281,11 @@ def gpus() -> list[dict[str, str]]:
     """NVIDIA devices the driver reports; none without a driver."""
     try:
         query = subprocess.run(
-            ["nvidia-smi", "--query-gpu=uuid,name", "--format=csv,noheader"],
+            [
+                "nvidia-smi",
+                "--query-gpu=uuid,driver_version,compute_cap,name",
+                "--format=csv,noheader",
+            ],
             capture_output=True,
             text=True,
             timeout=10,
@@ -279,9 +295,28 @@ def gpus() -> list[dict[str, str]]:
         return []
     devices = []
     for line in filter(str.strip, query.stdout.splitlines()):
-        uuid, _, name = (part.strip() for part in line.partition(","))
-        devices.append({"uuid": uuid, "name": name})
+        uuid, driver, capability, name = (part.strip() for part in line.split(",", 3))
+        devices.append({"uuid": uuid, "name": name, "driver": driver, "capability": capability})
     return devices
+
+
+def _slurm_gpu() -> list[str]:
+    """Slurm's options for a GPU job, where jobs go to Slurm."""
+    return (slurm.settings() or {}).get("cuda", [])
+
+
+def gpu_obstacle(devices: list[dict[str, str]]) -> str:
+    """What this machine lacks for the GPU component; empty when nothing or with GPUs in Slurm."""
+    if _slurm_gpu():
+        return ""
+    if not devices:
+        return f"NVIDIA driver {GPU_DRIVER} or newer (none found)"
+    driver = devices[0]["driver"]
+    if int(driver.split(".")[0]) < GPU_DRIVER:
+        return f"NVIDIA driver {GPU_DRIVER} or newer (found {driver})"
+    if all(float(device["capability"]) < GPU_CAPABILITY for device in devices):
+        return f"a Turing or newer GPU (found {', '.join(device['name'] for device in devices)})"
+    return ""
 
 
 def missing_hint(need: str, root: Path = ROOT) -> str:
@@ -293,9 +328,9 @@ def missing_hint(need: str, root: Path = ROOT) -> str:
         return f"; {remedy}"
     if component in components(root)["components"]:
         return ""
-    if component == "gpu" and not gpus():
-        return "; it comes with the GPU component, which needs an NVIDIA driver (none found)"
-    size = " (several GB)" if component == "gpu" else ""
+    if component == "gpu" and (obstacle := gpu_obstacle(gpus())):
+        return f"; it comes with the GPU component, which needs {obstacle}"
+    size = f" ({GPU_SIZE})" if component == "gpu" else ""
     return f"; add it with `entanglix components add {component}`{size}"
 
 
@@ -333,17 +368,28 @@ def _julia_environment(root: Path, executable: Path) -> dict[str, str]:
 def _run(
     command: list[str], environment: dict[str, str], failure: str, lease: Lease | None = None
 ) -> None:
-    """Run a step; one that changes the environment inherits the lease, so it stays held if the
-    command that started it dies."""
+    """Show dependency output only on failure. A step that changes the environment inherits
+    the lease, so it stays held if the command that started it dies."""
     pass_fds = (lease.fileno(),) if lease is not None else ()
-    if subprocess.run(command, env=environment, pass_fds=pass_fds).returncode:
-        raise ValueError(failure)
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as output:
+        result = subprocess.run(
+            command,
+            env=environment,
+            pass_fds=pass_fds,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
+        if result.returncode:
+            output.seek(0)
+            shutil.copyfileobj(output, sys.stderr)
+            raise ValueError(failure)
 
 
 def _sync_runner(root: Path, extras: list[str], installed: dict, lease: Lease) -> None:
     command = [
         installed["uv"],
         "sync",
+        "--quiet",
         "--project",
         str(root),
         "--locked",
@@ -358,9 +404,19 @@ def _sync_runner(root: Path, extras: list[str], installed: dict, lease: Lease) -
 
 def _install_julia(root: Path, lease: Lease) -> str:
     machine = {"amd64": "x86_64", "arm64": "aarch64"}.get(platform.machine(), platform.machine())
-    if machine not in JULIA:
-        raise ValueError(f"Piccolo's Julia is available for x86_64 and aarch64, not {machine}")
-    url, digest = JULIA[machine]
+    system = platform.system()
+    if (system, machine) not in JULIA:
+        raise ValueError(
+            "Piccolo's Julia is available for Linux on x86_64 and aarch64 and for macOS on "
+            f"Apple Silicon, not {system} on {machine}"
+        )
+    print(
+        "Setting up Piccolo and its Julia environment (about 3.5 GB installed); "
+        "this can take several minutes.",
+        file=sys.stderr,
+        flush=True,
+    )
+    url, digest = JULIA[system, machine]
     target = root / STATE / f"julia-{JULIA_VERSION}"
     executable = target / "bin/julia"
     if not executable.exists():
@@ -456,11 +512,12 @@ def add_component(name: str, root: Path = ROOT) -> dict:
                 )
         elif name in current["components"]:
             return {"component": name, "status": "already added"}
-        if name == "gpu" and not gpus():
-            raise ValueError("the GPU component needs an NVIDIA driver, and nvidia-smi found none")
+        if name == "gpu" and (obstacle := gpu_obstacle(gpus())):
+            raise ValueError(f"the GPU component needs {obstacle}")
         _publish(mark, {"component": name, "started_at": datetime.now(UTC)})
         updated = {**current, "components": sorted({*current["components"], name})}
         if name == "gpu":
+            print(f"Adding GPU engines ({GPU_SIZE}).", file=sys.stderr, flush=True)
             extras = sorted({*current["runner_extras"], *COMPONENT_EXTRAS["gpu"]})
             _publish(root / ".venv-runner-extras.toml", {"extras": extras})
             _sync_runner(root, extras, installed, lease)
@@ -470,9 +527,20 @@ def add_component(name: str, root: Path = ROOT) -> dict:
         _publish(root / STATE / "components.toml", updated)
         mark.unlink()
         result = {"component": name, "status": "added"}
-        if name == "gpu":
+        options = _slurm_gpu()
+        if name == "gpu" and not options:
             # Under the change's lease, so no other change alters the checked environment.
             result["gpu_check"] = _gpu_check(root, lease)
+    if name == "gpu" and options:
+        # Without the lease, because the queue can be long; the queued check refuses changes.
+        print(
+            "Checking a GPU in a Slurm job, which can wait in the queue. The component is added; "
+            "an interruption ends only the check.",
+            file=sys.stderr,
+            flush=True,
+        )
+        python = root / ".venv-runner/bin/python"
+        result["gpu_check"] = [slurm.check_gpu(python, options, uv_environment(os.environ, root))]
     return result
 
 
@@ -482,10 +550,9 @@ def status(root: Path = ROOT) -> dict:
     devices = gpus()
     addable = {}
     if "gpu" not in current["components"]:
+        obstacle = gpu_obstacle(devices)
         addable["gpu"] = (
-            "entanglix components add gpu (several GB)"
-            if devices
-            else "needs an NVIDIA driver (none found)"
+            f"needs {obstacle}" if obstacle else f"entanglix components add gpu ({GPU_SIZE})"
         )
     if "piccolo" not in current["components"]:
         addable["piccolo"] = f"entanglix components add piccolo (Julia {JULIA_VERSION})"
@@ -522,15 +589,24 @@ def plugins(root: Path = ROOT) -> dict[str, dict]:
     return dict(sorted(found.items()))
 
 
-def _plugin_name(source: Path) -> str:
-    """A plugin source's name, refused unless it registers an engine or a solver."""
-    from importlib.metadata import PathDistribution
+def _plugin_source(source: Path) -> tuple[str, list[str]]:
+    """A plugin source's name and the dependencies it declares as local folders.
 
+    Refused unless it registers an engine or a solver.
+    """
+    from importlib.metadata import PathDistribution
+    from urllib.parse import urlsplit
+    from urllib.request import url2pathname
+
+    sources = {}
     if source.is_dir():
         path = source / "pyproject.toml"
-        project = _load(path).get("project", {}) if path.is_file() else {}
+        document = _load(path) if path.is_file() else {}
+        project = document.get("project", {})
         name = project.get("name")
         groups = {group for group, entries in project.get("entry-points", {}).items() if entries}
+        requirements = project.get("dependencies", [])
+        sources = document.get("tool", {}).get("uv", {}).get("sources", {})
     elif source.is_file() and source.suffix == ".whl":
         try:
             with zipfile.ZipFile(source) as wheel:
@@ -542,6 +618,7 @@ def _plugin_name(source: Path) -> str:
                 dist = PathDistribution(zipfile.Path(wheel, at=f"{info}/"))
                 name = dist.metadata["Name"]
                 groups = {entry.group for entry in dist.entry_points}
+                requirements = dist.requires or []
         except (zipfile.BadZipFile, ValueError) as exc:
             raise ValueError(f"{source} is not a wheel") from exc
     else:
@@ -555,28 +632,47 @@ def _plugin_name(source: Path) -> str:
             f"{source} registers no entanglix.integrators or entanglix.solvers entry point; "
             "a project declares them in its pyproject.toml"
         )
-    return _normalized(name)
+    # uv's own way to name a folder: `name = { path = "../folder" }` under [tool.uv.sources],
+    # or a list of such tables.
+    by_source = {
+        _normalized(dependency)
+        for dependency, entries in sources.items()
+        for entry in (entries if isinstance(entries, list) else [entries])
+        if isinstance(entry, dict) and "path" in entry and (source / str(entry["path"])).is_dir()
+    }
+    # Direct requirements only; uv applies their markers when it installs.
+    folders = set()
+    for requirement in requirements:
+        # A requirement may name its folder itself: `name @ file:///folder`.
+        declared = re.match(r"\s*([\w.-]+)\s*(?:\[[^]]*])?\s*(?:@\s*(file:\S+))?", str(requirement))
+        if declared and (
+            _normalized(declared[1]) in by_source
+            or (declared[2] and Path(url2pathname(urlsplit(declared[2]).path)).is_dir())
+        ):
+            folders.add(_normalized(declared[1]))
+    return _normalized(name), sorted(folders)
 
 
 def add_plugin(source: Path, root: Path = ROOT) -> dict:
     """Install a plugin from a project directory or a wheel, or refresh it, while no job runs."""
     installed = _require(root, CHECKOUT_PLUGINS)
     source = source.resolve()
-    name = _plugin_name(source)
+    name, folders = _plugin_source(source)
+    # A reinstall by name, so a code-only edit at the same version reaches jobs whatever uv's
+    # default for local sources: the plugin, and the folders it declares as dependencies.
+    reinstall = [part for package in (name, *folders) for part in ("--reinstall-package", package)]
     with environment_lease(root, exclusive=True) as lease:
         _refuse_incomplete(root)
-        # A reinstall by name, so a code-only edit at the same version reaches jobs whatever
-        # uv's default for local sources.
         _run(
             [
                 installed["uv"],
                 "pip",
                 "install",
+                "--quiet",
                 "--no-config",
                 "--python",
                 str(root / ".venv-runner/bin/python"),
-                "--reinstall-package",
-                name,
+                *reinstall,
                 str(source),
             ],
             uv_environment(os.environ, root, installed),
@@ -602,6 +698,7 @@ def remove_plugin(name: str, root: Path = ROOT) -> dict:
                 installed["uv"],
                 "pip",
                 "uninstall",
+                "--quiet",
                 "--no-config",
                 "--python",
                 str(root / ".venv-runner/bin/python"),
@@ -643,6 +740,7 @@ def remove_version(version: str, root: Path = ROOT, bin_directory: Path | None =
                     "a job; remove it after they end",
                 )
             )
+        slurm.refuse_queued_jobs()
         # The rename hides the version from the launcher before its files go.
         removing = data / f".removing-{version}-{secrets.token_hex(4)}"
         target.rename(removing)
@@ -716,6 +814,7 @@ def install(*, uv: str, cache: str, bin_directory: Path, root: Path = ROOT) -> l
         installed = {"uv": uv, "cache_dir": cache}
         extras = list(COMPONENT_EXTRAS["base"])
         with environment_lease(root, exclusive=True) as lease:
+            print("Creating the CPU job environment", file=sys.stderr, flush=True)
             _publish(root / ".venv-runner-extras.toml", {"extras": extras})
             _sync_runner(root, extras, installed, lease)
             _publish(
@@ -744,17 +843,21 @@ def install(*, uv: str, cache: str, bin_directory: Path, root: Path = ROOT) -> l
     current = components(root)["components"]
     devices = gpus()
     if "gpu" not in current:
+        obstacle = gpu_obstacle(devices)
         lines.append(
-            f"NVIDIA GPU found ({', '.join(device['name'] for device in devices)}); add GPU "
-            f"engines with: {command} components add gpu (several GB)"
-            if devices
-            else "No NVIDIA driver found; CPU engines and GRAPE control are installed"
+            f"CPU engines and GRAPE control are installed; GPU engines need {obstacle}"
+            if obstacle
+            else "NVIDIA GPU found "
+            f"({', '.join(device['name'] for device in devices) or 'in Slurm'}); add GPU "
+            f"engines with: {command} components add gpu ({GPU_SIZE})"
         )
     if "piccolo" not in current:
         lines.append(
             f"Add the Piccolo solver (its own Julia) with: {command} components add piccolo"
         )
-    lines.append(f"Set up a project: {command} setup-project DIR --runtime claude|codex|other")
+    lines.append(
+        f"Set up a project: {command} setup-project DIR --runtime claude|codex|cursor|other"
+    )
     return lines
 
 

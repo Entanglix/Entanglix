@@ -6,15 +6,19 @@ import os
 import pwd
 import re
 import secrets
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from entanglix import slurm
 from entanglix.corrector import CHECK_DEFINITIONS
+from entanglix.models import FormatVersion
+from entanglix.protocols import check_finite, target_fields
 from entanglix.runner import (
+    PROTOCOLS,
     _load_record,
     _read_attempt,
     _relative_file,
@@ -41,8 +45,8 @@ STOP_REASONS = (
     "review_handoff",
 )
 TARGET = re.compile(
-    r"^(parameters\.[^.]+|evolution\.drive_amplitudes_ghz\.[^.]+|"
-    r"evolution\.carriers\.[^.]+\.frequency_ghz|evolution\.frame\.frequencies_ghz\.[^.]+|"
+    r"^(parameters\.[^.]+(\.[^.]+)?|evolution\.drive_amplitudes_ghz\.[^.]+|"
+    r"evolution\.carriers\.[^.]+\.frequency_ghz|evolution\.frame\.frequencies_ghz\.[^.]+(\.[^.]+)?|"
     r"pulse\.seed)$"
 )
 
@@ -161,7 +165,7 @@ class Evidence(Fields):
 
 
 class InvestigationSpec(Fields):
-    format_version: Literal[1]
+    format_version: FormatVersion
     question: Text
     assumptions: list[Text]
     scope: Scope
@@ -492,7 +496,7 @@ def _lifecycle(record, runs):
 
 def stop_investigation(path: Path, reason: str, *, note: str = "") -> dict:
     """Close admission and permanently cancel outstanding attempts before signalling jobs."""
-    from entanglix.runner import abort_run
+    from entanglix.runner import abort_run, request_abort
 
     if reason not in STOP_REASONS:
         raise ValueError(f"stop reason must be one of: {', '.join(STOP_REASONS)}")
@@ -514,6 +518,11 @@ def stop_investigation(path: Path, reason: str, *, note: str = "") -> dict:
             note=note,
             runs=[run.name for run in outstanding],
         )
+    for run in outstanding:
+        # Runners see this even while Slurm does not answer. A failure is reported below.
+        with suppress(OSError, ValueError):
+            if slurm.elsewhere(run):
+                request_abort(run)
     failures = []
     for run in outstanding:
         try:
@@ -521,11 +530,12 @@ def stop_investigation(path: Path, reason: str, *, note: str = "") -> dict:
         except (OSError, ValueError) as exc:
             failures.append({"run_id": run.name, "diagnostic": str(exc)})
             continue
-        if read["status"] == "unknown":
+        elsewhere = slurm.elsewhere(run)
+        if read["status"] == "unknown" and not elsewhere:
             failures.append(
                 {"run_id": run.name, "diagnostic": "cannot confirm job process-group liveness"}
             )
-        elif read["status"] == "active" and "start" in read:
+        elif elsewhere or (read["status"] == "active" and "start" in read):
             try:
                 abort_run(run)
             except ValueError:
@@ -566,7 +576,7 @@ def _in_scope(base, hashes, points, defaults):
             if target not in effective and defaults is not None:
                 cursor = defaults
                 try:
-                    for field in target.split("."):
+                    for field in target_fields(target):
                         cursor = cursor[field]
                 except (KeyError, TypeError) as exc:
                     raise ValueError(f"scope target is not declared in base: {target}") from exc
@@ -577,12 +587,7 @@ def _in_scope(base, hashes, points, defaults):
             if target not in point:
                 continue
             value = point[target]
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or not math.isfinite(value)
-            ):
-                raise ValueError(f"varied value must be finite: {target}")
+            check_finite(target, value)
             if "values" in variation:
                 if value not in variation["values"]:
                     raise ValueError(f"varied value outside permitted set: {target}")
@@ -734,14 +739,7 @@ def record_finding(path: Path, finding: Path | dict) -> dict:
             read = _read_attempt(run)
             relevant = set()
             unavailable = None
-            if manifest["protocol"] in {
-                "simulate",
-                "sweep",
-                "plan",
-                "verification",
-                "control",
-                "calibrate",
-            }:
+            if manifest["protocol"] in {*PROTOCOLS, "verification"}:
                 from entanglix.corrector.verification import check_run, verification_history
 
                 source = (

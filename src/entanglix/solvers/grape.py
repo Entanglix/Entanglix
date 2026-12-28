@@ -1,5 +1,6 @@
 """JAX matrix-exponential gradients, with SciPy's constrained optimizer."""
 
+import os
 import secrets
 import time
 import tomllib
@@ -9,6 +10,7 @@ from pathlib import Path
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, minimize
 
+from entanglix._jax import configured_jax
 from entanglix.protocols.control import Goal
 from entanglix.solvers import Pulse, Solution, validate_problem
 
@@ -48,16 +50,37 @@ def validate(problem_spec, options, initial_pulse=None):
             )
 
 
+def _cuda_device():
+    """Return the leased JAX GPU for a CUDA job."""
+    if "ENTANGLIX_GPU_LOCK_FD" not in os.environ:
+        return None
+    try:
+        import jax
+
+        devices = jax.devices("gpu")
+        if len(devices) != 1:
+            raise ValueError(f"expected one visible JAX GPU, found {len(devices)}")
+        return devices[0]
+    except (ImportError, RuntimeError, ValueError) as exc:
+        from entanglix.installation import missing_hint
+
+        uuid = os.environ["CUDA_VISIBLE_DEVICES"]
+        raise ValueError(
+            f"grape could not initialize JAX CUDA on {uuid}: {exc}" + missing_hint("dynamiqs-cuda")
+        ) from exc
+
+
 def objective(problem_spec):
-    """Propagate subspace columns on CPU for the leakage-aware average fidelity."""
-    import jax
+    """Propagate subspace columns for the leakage-aware average fidelity."""
+    jax = configured_jax()
     import jax.numpy as jnp
     from jax.scipy.linalg import expm
-    from jax.sharding import SingleDeviceSharding
+    from jax.sharding import make_single_device_sharding
 
-    jax.config.update("jax_enable_x64", True)
-    device = jax.devices("cpu")[0]
-    placement = SingleDeviceSharding(device)
+    device = _cuda_device()
+    if device is None:
+        device = jax.devices("cpu")[0]
+    placement = make_single_device_sharding(device)
     goal = Goal.model_validate(problem_spec["goal"])
     indices = np.asarray(goal.subspace[0]) - 1
     dimension = len(indices)
@@ -72,11 +95,22 @@ def objective(problem_spec):
     dt = problem_spec["pulse"]["T"] / (len(times) - 1)
 
     def loss(amplitudes):
-        def step(columns, values):
+        def propagator(values):
             hamiltonian = drift + jnp.einsum("c,cij->ij", values.astype(drives.dtype), drives)
-            return expm(-1j * dt * hamiltonian) @ columns, None
+            return expm(-1j * dt * hamiltonian)
 
-        columns, _ = jax.lax.scan(step, initial, amplitudes[:, :-1].T)
+        steps = amplitudes[:, :-1].T
+        if device.platform == "gpu":
+            # A GPU computes every step's exponential at once; one by one is faster on the CPU.
+            columns, _ = jax.lax.scan(
+                lambda columns, unitary: (unitary @ columns, None),
+                initial,
+                jax.vmap(propagator)(steps),
+            )
+        else:
+            columns, _ = jax.lax.scan(
+                lambda columns, values: (propagator(values) @ columns, None), initial, steps
+            )
         block = columns[indices]
         survival = jnp.sum(jnp.abs(block) ** 2)
         overlap = jnp.abs(jnp.trace(target.conj().T @ block)) ** 2
@@ -89,13 +123,14 @@ def objective(problem_spec):
 
 class GrapeBackend:
     def validate(self, problem_spec, options, initial_pulse=None):
+        _cuda_device()
         validate(problem_spec, options, initial_pulse)
 
     def capabilities(self):
         return {
             "gradients": True,
             "constraints": ["amplitude", "du", "ddu"],
-            "gpu": False,
+            "gpu": True,
             "problem_kinds": ["unitary"],
             "initial_pulse": True,
         }
@@ -134,10 +169,15 @@ class GrapeBackend:
                     if maximum:
                         initial *= min(1, problem[field] / maximum)
         calls, iterations = [], []
+        gradient_device = None
 
         def evaluate(flat):
+            nonlocal gradient_device
             started = time.monotonic()
             value, gradient = value_and_grad(np.asarray(flat, dtype=float).reshape(shape))
+            if not calls:
+                device = gradient.device
+                gradient_device = device if isinstance(device, str) else device.platform
             value, gradient = float(value), np.asarray(gradient).ravel()
             calls.append({"objective": value, "seconds": time.monotonic() - started})
             return value, gradient
@@ -196,6 +236,7 @@ class GrapeBackend:
                 "method": "SLSQP",
                 "optimizer_version": version("scipy"),
                 "gradient_backend_version": version("jax"),
+                **({"gradient_device": gradient_device} if gradient_device is not None else {}),
                 "propagator": "jax.scipy.linalg.expm per constant interval",
             },
             solver_reported_fidelity=1 - float(result.fun),

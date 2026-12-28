@@ -22,6 +22,8 @@ from test_detached_launches import slow_worker, wait_for
 from test_investigation_admission import study as study
 from test_run_records import run_kwargs as run_kwargs
 from test_simulate import gpu_repository as gpu_repository
+from test_slurm import slurm as slurm
+from test_slurm import submitted
 
 from entanglix.investigations import read_investigation
 from entanglix.launches import read_launch
@@ -401,11 +403,13 @@ def test_investigation_status_keeps_effective_terms_in_full(study):
 def test_sweep_summary_keeps_errors_without_inventing_status():
     record = {
         "sweep_progress": {
-            "completed_points": [{"index": 0, "values": {"x": 1}, "error": "solver failed"}]
+            "completed_points": [
+                {"index": 1, "coordinate": [0, 1], "values": {"x": 1}, "error": "solver failed"}
+            ]
         }
     }
     point = run_view(record)["sweep_progress"]["completed_points"][0]
-    assert point["error"] == "solver failed"
+    assert point["error"] == "solver failed" and point["coordinate"] == [0, 1]
     assert "status" not in point
 
 
@@ -464,6 +468,32 @@ def test_launch_wait_cancel_and_concurrent_abort(
         _load_record(p)["outcome"] == "interrupted"
         for p in (runs / "_audit/calls").glob("*/outcome.toml")
     )
+
+
+def test_queued_slurm_runs_outlive_the_server_that_launched_them(
+    slurm, study, runner_repository, tmp_path
+):
+    protocol, _, _, runs, _ = study
+    slurm.behave("hold")
+
+    async def launch():
+        async with client(runner_repository, runs, tmp_path / "state") as session:
+            launches = [
+                await call(session, "simulate", {"protocol": str(protocol)}) for _ in range(2)
+            ]
+            return [submitted(Path(launch["path"])) for launch in launches]
+
+    async def follow(first, second):
+        async with client(runner_repository, runs, tmp_path / "state") as session:
+            queued = await call(session, "read_run", {"run": str(first), "wait_seconds": 0.5})
+            assert (queued["status"], queued["slurm"]["state"]) == ("active", "PENDING")
+            await call(session, "abort_run", {"run": str(second)})
+            slurm.release()
+            for run, status in ((first, "completed"), (second, "aborted")):
+                ended = await call(session, "read_run", {"run": str(run), "wait_seconds": 60})
+                assert ended["status"] == status, ended["log_tail"]
+
+    asyncio.run(follow(*asyncio.run(launch())))
 
 
 @pytest.mark.parametrize("linked", [False, True])
@@ -568,7 +598,7 @@ def test_supervisor_lost_near_manifest_preserves_audit_link(
     worker.write_text(
         worker.read_text().replace(
             statement,
-            statement + "\n        " + kill if published else kill + "\n        " + statement,
+            f"{statement}; {kill}" if published else f"{kill}; {statement}",
         )
     )
 
@@ -728,7 +758,7 @@ def test_job_tools_record_parent_lineage_as_the_cli(study, runner_repository, tm
     grid.write_text(
         tomli_w.dumps(
             {
-                "format_version": 1,
+                "format_version": "0.2.0",
                 "base": "simulate.toml",
                 "axes": [{"id": "frequency", "target": "parameters.frequency", "values": [0.2]}],
             }
@@ -836,7 +866,7 @@ def test_mcp_disconnect_preserves_cuda_deadline_and_ownership(
             runs,
             tmp_path / "state",
             device=device,
-            extras=("cuquantum", "differentiable-cuda12"),
+            extras=("cuquantum", "differentiable-cuda"),
         ) as session:
             start = time.monotonic()
             launch = await call(

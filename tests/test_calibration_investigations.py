@@ -23,7 +23,7 @@ from entanglix.runner import read_run, rerun
 def started(protocol, root):
     """A started investigation whose one base is exactly the given calibration."""
     terms = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "question": "Fit the device parameters and evaluate them on withheld data.",
         "assumptions": ["Labelled transitions follow the declared family."],
         "scope": {

@@ -1,6 +1,6 @@
 [project]
 name = "entanglix"
-version = "0.1.0"
+version = "0.2.0"
 description = "Expert-guided quantum system research harness"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -9,16 +9,21 @@ dependencies = [
     "matplotlib>=3.10,<4",
     "numpy>=2.3,<3",
     "pydantic>=2.12,<3",
-    "qutip>=5.2,<6",
+    "qutip>=5.4,<6",
     "scipy>=1.15,<2",
-    "scqubits==4.3.1",
+    "scqubits @ git+https://github.com/scqubits/scqubits@a5e44b4dd717868624f8cc524e5b28202ec29d31",
+    "sympy>=1.14,<2",
     "tomli-w>=1.2,<2",
 ]
 
 [project.optional-dependencies]
-differentiable = ["dynamiqs==0.3.6", "jax==0.6.2"]
-differentiable-cuda12 = ["dynamiqs==0.3.6", "jax[cuda12]==0.6.2"]
-cuquantum = ["qutip-cuquantum[cuda12]==0.3.1"]
+differentiable = ["dynamiqs==0.3.7", "jax==0.12.2"]
+differentiable-cuda = ["dynamiqs==0.3.7", "jax[cuda13]==0.12.2; sys_platform == 'linux'"]
+cuquantum = [
+    # cuDensityMat links to CUDA libraries that its package does not declare; ctk brings them.
+    "cupy-cuda13x[ctk]; sys_platform == 'linux'",
+    "qutip-cuquantum[cuda13] @ git+https://github.com/Jecinoris/qutip-cuquantum@960a649aae5dbace200f3125686d309ebcb1a430 ; sys_platform == 'linux'",
+]
 mcp = ["mcp>=2.3,<3"]
 
 [project.scripts]
@@ -37,7 +42,10 @@ dev = ["jsonschema>=4,<5", "pytest>=8.4,<10", "ruff>=0.12,<1"]
 
 [tool.uv]
 required-version = ">=0.12,<0.13"
-environments = ["sys_platform == 'linux'"]
+environments = [
+    "sys_platform == 'linux'",
+    "sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

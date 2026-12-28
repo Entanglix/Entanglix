@@ -21,8 +21,6 @@ ENTRY_ID = re.compile(r"e\d{8}T\d{12}Z-[0-9a-f]{8}")
 RUN_ID = re.compile(r"r\d{8}T\d{12}Z-[0-9a-f]{8}")
 # Each selector picks one design among several held by a run of this protocol.
 SELECTORS = {"point": "sweep", "solution": "calibrate", "artifact": "script"}
-# Checks on these computations bind the run's result and its primary artifact.
-CHECKED = {"plan", "simulate", "sweep", "control", "calibrate"}
 PULSE_ARRAYS = ("kind", "times_ns", "amplitudes_ghz", "channels")
 BLOCKING_CHECKS = {"integrity", "segments", "spectral_refinement", "replay", "constraints"}
 
@@ -69,8 +67,6 @@ def _neutral_pulse(path: Path, channels: list[str] | None = None) -> dict:
         raise ValueError("a neutral pulse is an NPZ archive of named arrays")
     with loaded as archive:
         arrays = {name: np.array(archive[name]) for name in archive.files}
-    # The earliest control pulses predate `kind`; zero order is the only interpolation.
-    arrays.setdefault("kind", np.array("zero_order"))
     expected = set(PULSE_ARRAYS) - ({"channels"} if channels is not None else set())
     if set(arrays) != expected:
         raise ValueError(f"a neutral pulse holds exactly {sorted(expected)}")
@@ -126,7 +122,7 @@ def _device(run: Path, system: Path, prefix: str, content: bytes | None = None):
     return files, sources
 
 
-def _sweep_point(run: Path, point: int | None) -> tuple[Path, dict]:
+def _sweep_point(run: Path, point: int | None, result: dict) -> tuple[Path, dict]:
     """A sweep point's frozen system, which holds its parameter values, and the point's values."""
     from entanglix.protocols.sweep import SweepSpec
     from entanglix.runner import _load_record
@@ -136,10 +132,13 @@ def _sweep_point(run: Path, point: int | None) -> tuple[Path, dict]:
     manifest = _load_record(run / "spec/sweep-manifest.toml")
     if type(point) is not int or not 0 <= point < len(manifest["points"]):
         raise ValueError(f"the sweep has no point {point!r}")
-    spec = SweepSpec.model_validate(_load_record(run / "spec/sweep.toml"))
+    for failed in result.get("failed_points", []):
+        if failed["index"] == point:
+            raise ValueError(f"sweep point {point} failed: {failed['error']}")
+    axes = SweepSpec.model_validate(_load_record(run / "spec/sweep.toml")).axes
     coordinate = manifest["points"][point]["coordinate"]
     values = {}
-    for axis, offset in zip(spec.axes, coordinate, strict=True):
+    for axis, offset in zip(axes, coordinate, strict=True):
         values[axis.target] = axis.values[offset]
         values.update({target: linked[offset] for target, linked in axis.linked_values.items()})
     context = {"point": point, "coordinate": coordinate, "values": values}
@@ -198,11 +197,12 @@ def register_result(
     from entanglix.proposals import write_parameters
     from entanglix.protocols.calibrate import chosen_solution
     from entanglix.runner import (
+        PROTOCOLS,
         _digest,
         _load_record,
         _read_attempt,
-        _relative_file,
         _script_result,
+        check_frozen,
     )
 
     if design not in DESIGNS:
@@ -222,9 +222,7 @@ def register_result(
     for name, value in (("point", point), ("solution", solution), ("artifact", artifact)):
         if value is not None and protocol != SELECTORS[name]:
             raise ValueError(f"{name} selects a design of a {SELECTORS[name]} run")
-    for name, digest in manifest["spec_sha256"].items():
-        if _digest((run / "spec" / _relative_file(name)).read_bytes()) != digest:
-            raise ValueError(f"source input digest mismatch: {name}")
+    check_frozen(run, manifest["spec_sha256"], "source")
     result = _script_result(run)
     result_sha256 = _digest((run / "result.toml").read_bytes())
     prefix = f"{manifest['system_id']}/{manifest['run_id']}"
@@ -240,7 +238,7 @@ def register_result(
         content = None
         device = {"path": f"{folder}/device"}
         if protocol == "sweep":
-            system, context["sweep"] = _sweep_point(run, point)
+            system, context["sweep"] = _sweep_point(run, point, result)
             selected["point"] = point
         elif protocol == "calibrate":
             number = chosen_solution(result, solution, "stage")
@@ -305,7 +303,7 @@ def register_result(
         }
 
     evidence = {"result_sha256": result_sha256}
-    if protocol in CHECKED:
+    if protocol in PROTOCOLS:
         evidence["artifact_sha256"] = _source_artifact(result)["sha256"]
     evidence["source_files"] = sources
     staged = {
@@ -353,8 +351,6 @@ def _promotion_checks(run: Path, source: dict) -> dict:
     from entanglix.runner import _load_record, _relative_file
 
     names = [item["name"] for item in check_run(run)["checks"]]
-    if not names:
-        return {"checks": [], "checks_not_run": [], "unusable_evidence": []}
     checks, unusable, attempted = [], [], set()
     for attempt in verification_history(run):
         reference = str(Path(attempt["path"]).relative_to(run.parent.parent))
@@ -407,6 +403,7 @@ def _promotion_checks(run: Path, source: dict) -> dict:
 def promote(identifier: str, runs_root: Path = Path("research_runs")) -> dict:
     """Operator-only action: publish one promoted entry from an unchanged staged design."""
     from entanglix.corrector import _source_artifact
+    from entanglix.models import load_system
     from entanglix.runner import (
         _digest,
         _load_record,
@@ -445,6 +442,7 @@ def promote(identifier: str, runs_root: Path = Path("research_runs")) -> dict:
     folder = f"{CATALOG}/entries/{entry_id}"
     entry = {**staged, "kind": "catalog_entry", "entry_id": entry_id}
     if "device" in staged:
+        load_system(staged_path / "device/system.toml")
         for name in staged["device"]["files"]:
             files[f"device/{name}"] = (staged_path / "device" / _relative_file(name)).read_bytes()
         entry["device"] = {**staged["device"], "path": f"{folder}/device"}

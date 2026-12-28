@@ -17,7 +17,7 @@ from test_control import control_files as control_files
 from test_proposals import BOUND, oscillator_run
 from test_sweep import sweep_files
 
-from entanglix.catalog import list_catalog, read_entry, register_result
+from entanglix.catalog import list_catalog, promote, read_entry, register_result
 from entanglix.cli import main
 from entanglix.models import load_system
 from entanglix.protocols import override_system
@@ -105,7 +105,7 @@ def simulation(root, *, f0=0.25, status="completed", parents=()):
     )
 
 
-def sweep_run(root, *, expectation=False):
+def sweep_run(root):
     """Two points over f0, each with a linked drive amplitude, an evolution setting."""
     root.mkdir()
     path, grid = sweep_files(root, axes=1)
@@ -119,12 +119,6 @@ def sweep_run(root, *, expectation=False):
     )
     (root / "simulate.toml").write_text(tomli_w.dumps(base))
     grid["axes"][0]["linked_values"] = {"evolution.drive_amplitudes_ghz.drive": [0.0, 0.001]}
-    if expectation:
-        grid["expectation"] = {
-            "metric": "excited_population",
-            "axis": "f0",
-            "direction": "decreasing",
-        }
     path.write_text(tomli_w.dumps(grid))
     frozen = root / "frozen"
     frozen.mkdir()
@@ -138,14 +132,19 @@ def control_run(
     root,
     amplitudes=((0, 0.05, 0.05, 0, 0), (0, 0, 0.02, 0, 0)),
     kind="zero_order",
+    outdated=False,
 ):
-    """A completed control run; ``kind=None`` writes the earliest pulse form, without it."""
+    """A completed control run; ``outdated`` freezes its inputs as release 0.1.0 wrote them."""
     path, _ = control_files
     frozen = root / "frozen-control"
     frozen.mkdir(parents=True)
     compiled = compile_control(path, frozen)
+    for name in ("control.toml", "system.toml") if outdated else ():
+        document = tomllib.loads((frozen / name).read_text())
+        (frozen / name).chmod(0o644)
+        (frozen / name).write_text(tomli_w.dumps({**document, "format_version": 1}))
     arrays = {"times_ns": np.linspace(0, 2, 5), "amplitudes_ghz": np.array(amplitudes)}
-    pulse = npz(**arrays) if kind is None else npz(kind=kind, **arrays)
+    pulse = npz(kind=kind, **arrays)
     gate = {"system_id": compiled["system_id"], "inputs": compiled["inputs"]}
     return completed(
         root / "runs", gate, "control", {"pulse": ("pulse.npz", pulse)}, kind="control"
@@ -175,7 +174,7 @@ def test_simulation_device_holds_its_override_and_the_run_is_unchanged(tmp_path)
     assert system.read_bytes() == frozen.read_bytes()
     assert tomllib.loads(system.read_text())["parameters"]["f0"]["value"] == 0.25
     np.testing.assert_array_equal(
-        load_system(system).hamiltonian_ghz, load_system(frozen).hamiltonian_ghz
+        load_system(system).hamiltonian_ghz.full(), load_system(frozen).hamiltonian_ghz.full()
     )
     prefix = f"oscillator/{run.name}"
     result = read_run(run)["result"]
@@ -261,17 +260,18 @@ def test_control_run_stages_its_device_and_its_pulse_with_channel_ids(control_fi
     }
 
 
-def test_an_early_control_pulse_without_kind_is_staged_as_zero_order(control_files, tmp_path):
-    run = control_run(control_files, tmp_path, kind=None)
-    staged = register_result(run, "pulse", claim="an early X gate")
-    with np.load(run.parent.parent / staged["pulse"]["path"]) as copy:
-        assert sorted(copy.files) == ["amplitudes_ghz", "channels", "kind", "times_ns"]
+def test_an_outdated_control_run_stages_only_its_pulse(control_files, tmp_path):
+    run = control_run(control_files, tmp_path, outdated=True)
+    root = run.parent.parent
+    staged = register_result(run, "pulse", claim="an earlier X gate")
+    with np.load(root / staged["pulse"]["path"]) as copy:
         assert copy["kind"].item() == "zero_order"
         assert copy["channels"].tolist() == ["x", "y"]
-    # Only a missing kind is read as zero order; another interpolation is still refused.
-    other = control_run(control_files, tmp_path / "linear", kind="linear")
-    with pytest.raises(ValueError, match="a neutral pulse has kind zero_order"):
-        register_result(other, "pulse", claim="a linear pulse")
+    with pytest.raises(ValueError, match="format_version"):
+        register_result(run, "device", claim="an earlier device")
+    with pytest.raises(ValueError, match="format_version"):
+        promote(staged["staged_id"], root)
+    assert not (root / "_catalog/entries").exists()
 
 
 def test_calibration_device_carries_every_fitted_value_and_lists_the_undetermined(tmp_path):
@@ -305,7 +305,8 @@ def test_calibration_device_carries_every_fitted_value_and_lists_the_undetermine
         ),
     )
     np.testing.assert_array_equal(
-        load_system(folder / "device/system.toml").hamiltonian_ghz, expected.hamiltonian_ghz
+        load_system(folder / "device/system.toml").hamiltonian_ghz.full(),
+        expected.hamiltonian_ghz.full(),
     )
     assert staged["context"] == {
         "calibration": {
@@ -444,6 +445,9 @@ def test_refusals_write_nothing(control_files, tmp_path):
     malformed = control_run(control_files, tmp_path / "control", amplitudes=((0, 0.1, 0, 0, 0),))
     with pytest.raises(ValueError, match="one name per amplitude row"):
         register_result(malformed, "pulse", claim="c")
+    linear = control_run(control_files, tmp_path / "linear", kind="linear")
+    with pytest.raises(ValueError, match="a neutral pulse has kind zero_order"):
+        register_result(linear, "pulse", claim="c")
     frozen = run / "spec/system.toml"
     frozen.chmod(0o644)
     frozen.write_bytes(frozen.read_bytes() + b"\n")

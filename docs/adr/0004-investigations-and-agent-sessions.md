@@ -1,6 +1,6 @@
 # ADR-0004: Investigations, User Decisions, and Agent Sessions
 
-**Date:** 2026-10-06, revised 2026-10-28
+**Date:** 2026-10-06, revised 2026-12-28
 **Status:** Accepted
 **Purpose:** fix how an investigation is recorded, who may change its terms, how its jobs are admitted and stopped, how progress is assessed and work resumed, how the first agent-assisted investigation is evaluated, whose runtime drives the harness, and how a research workspace is set up and an agent session instructed, restricted, and audited. Field lists, formats, and command names are documented with the implementation.
 
@@ -12,7 +12,7 @@ The [harness contract](../../HARNESS_CONTRACT.md) fixes the investigation lifecy
 
 [ADR-0003](0003-runs-verification-and-dispatch.md) made run directories the attempt history and checks a separate request. Two of its properties matter here. An attempt exists from its manifest, but `abort_run` acts only on an attempt with a start record, and the timeout clock starts at that record. A sweep is one job that evaluates many points.
 
-The [readout threshold probe](../../tests/probes/m3_readout.py) ran the first investigation's plan with the existing operations: 52 jobs and 301 s of job time for 41 evaluated points. A checkpoint after every computation and its check run would have required 26 assessments. A lab-frame run cost six times a rotating-frame run. The refined initial state differed between parameter values, because it is embedded in a basis that depends on them.
+A trial ran the first investigation's plan with the existing operations: 52 jobs and 301 s of job time for 41 evaluated points. A checkpoint after every computation and its check run would have required 26 assessments. A lab-frame run cost six times a rotating-frame run. The refined initial state differed between parameter values, because it is embedded in a basis that depends on them.
 
 The harness does only what the user requests. For an investigation it supplies no default checkpoint and no default resource limit.
 
@@ -108,8 +108,6 @@ The harness does only what the user requests. For an investigation it supplies n
 - The early-stop case shows a client recognizing a limit of its permitted method and stopping with the evidence it has. It does not show that further work would be uneconomic.
 - On a smooth one-dimensional crossing a midpoint policy is close to optimal, so the expected result is the same outcome at a higher elapsed time. ADR-0001 requires the comparison, not an advantage.
 
-Measurements: [readout threshold probe](../../tests/probes/m3_readout_results.json).
-
 ### 2.7 Agent runtime
 
 - The runtime is the user's own. The harness holds no model backend and no API key, and it does not limit the runtime: any runtime that speaks MCP over stdio can drive it.
@@ -125,11 +123,14 @@ Measurements: [readout threshold probe](../../tests/probes/m3_readout_results.js
 - Task procedures are skills: plain documents that declare `name`, `description`, and `version`. The conduct text names each procedure and its file, so a procedure stays usable as plain text in a runtime without skill loading.
 - The harness generates no guidance text and does not detect what a runtime loaded. Delivery is claimed only from what a runtime exposes of its context, such as the prompt it shows or its transcript. Following a procedure shows behaviour; it does not show which channel supplied the instruction.
 - A research workspace is a project directory outside the installation, so repository development instructions are not loaded there. A setup command prepares it from fixed templates for the runtimes the user names:
-  - It copies the shipped conduct verbatim under the runtime's instruction filename, the skills, and the operational references.
-  - For Claude Code and Codex it writes the MCP entry and the command settings. For another runtime it writes no runtime configuration and prints the entry and the commands to restrict.
+  - It copies the shipped conduct verbatim under the runtime's instruction filename. The skills, the operational references and the examples stay in the installation, and the project links to them. The references and examples are in plain view, because the user reads them too; the skills are under `.agents`.
+  - For Claude Code, Codex and Cursor it writes the MCP entry and the command settings. For another runtime it writes no runtime configuration and prints the entry and the commands to restrict.
+  - Templates are kept to widely used runtimes. Setup does not follow every runtime's own mechanisms; the rest receive what runtimes share: the `AGENTS.md` instruction file, the skills linked at `.agents/skills`, and the printed entry, which the user or the runtime's agent adds.
   - It refuses, writing nothing, when a file it would write exists and is not its own, and it never merges into user configuration.
-  - It records the installation and the digest of each file it wrote. A refresh rewrites them and moves the project to the newest installation only when none was edited.
-  - It ends with the instruction to start a fresh session with `CUDA_VISIBLE_DEVICES=""` and to close any session already open there. Files written into a running session's directory do not configure that session, and setup starts no runtime.
+  - It records the installation, the links and the digest of each file it wrote. A refresh rewrites them and moves the project to the newest installation only when none was edited.
+  - For Claude Code and Codex it sets `CUDA_VISIBLE_DEVICES=""` in the runtime's project settings; for Cursor it sets none. Its launch instructions tell the user to choose the Entanglix MCP server when Claude Code asks.
+  - The Claude Code and Codex configurations pre-approve research-tool calls. Cursor keeps tool approval in the user's own settings, which setup does not write. The conduct, not a runtime prompt, gates launching a job.
+  - It ends with the instruction to start a fresh session and to close any session already open there. Other runtimes need the `CUDA_VISIBLE_DEVICES=""` launch prefix. Files written into a running session's directory do not configure that session, and setup starts no runtime.
 - Operator commands run in a project use the installation the project records, the one its server uses.
 
 **User decisions**
@@ -145,7 +146,7 @@ Measurements: [readout threshold probe](../../tests/probes/m3_readout_results.js
 
 **Permissions**
 - An agent may request a job on either device through a supported protocol. Within an investigation the device is part of a base the user approved, and admission checks the base by digest, so a job request cannot change it. Which physical GPU the runner uses is operator configuration, and its runner extras follow the installation's components.
-- The user starts the runtime with `CUDA_VISIBLE_DEVICES=""`, and the server entry names the device for runner-launched jobs. This is CUDA visibility: ordinary CUDA code in the session finds no device. It is not an operating-system boundary.
+- The runtime's project settings, or a `CUDA_VISIBLE_DEVICES=""` launch prefix for other runtimes, hide CUDA from session commands. Where they do, ordinary CUDA code in the session finds no device. Cursor setup does not hide CUDA; its conduct requires GPU work to use the runner. The user accepts the runtime's project trust prompt so it loads those settings, and the server entry names the device for runner-launched jobs. This is CUDA visibility, not an operating-system boundary.
 - Where the runtime can restrict commands, setup configures it to refuse the human-action commands by default. A user who wants the agent to run one on request has setup configure the runtime to ask before each one. A setting's behaviour is claimed for a runtime and a command form only where a test shows it. Setup documents the invocation forms the setting covers, and conformance tests exercise those forms. In a runtime without such a setting, or one setup does not configure, the conduct text carries the rule, and no refusal or approval is claimed.
 - The server entry sets the runs root, the device, and the state directory when the user's shell sets one, because a runtime may not pass its own environment to the server. It names runner extras only where the user overrides the installation's set. The server and the operator commands use the same runs root and installation, and every runner instance uses the same GPU lock location.
 - The server's tools act only on attempts, launches, and investigations inside the configured runs root, and refuse a path that resolves outside it. Authored inputs, such as a system, protocol, or script file, may live elsewhere.
@@ -157,7 +158,7 @@ Measurements: [readout threshold probe](../../tests/probes/m3_readout_results.js
 
 **Rationale:**
 - Runtimes differ in whether they read a workspace file, when they show server instructions, which environment they pass to a server, whether they cancel a call they abandon, whether they ask for approval of a tool, and whether they can restrict commands. Each decision states what the harness does and what holds in a runtime without the feature.
-- By hand, every project repeated the same file copies and a hand-written server entry. Setup copies files and fills fixed templates, so one maintained conduct text stays the only guidance. Refusing to overwrite or merge keeps the user's files theirs, and a refresh that skipped edited files would leave a project partly on two versions. A runtime reads its workspace and environment when it starts, so setup can only tell the user to start a fresh session. Templates cover Claude Code and Codex, and enforcement claims remain limited to the configurations tested; another runtime receives the files and the entry to add by hand.
+- By hand, every project repeated the same files and a hand-written server entry. Setup copies the conduct, links the rest and fills fixed templates, so one maintained conduct text stays the only guidance. A project needs its installation in any case, for the server, so a copy of the shared pages would add nothing. Refusing to overwrite or merge keeps the user's files theirs, and a refresh that skipped edited files would leave a project partly on two versions. A runtime reads its workspace and environment when it starts, so setup can only tell the user to start a fresh session. Templates cover Claude Code, Codex and Cursor, and enforcement claims remain limited to the configurations tested. Each further template would need that runtime's own configuration, rules and live test, so another runtime receives the shared files and the entry to add.
 - A project's operator commands and its server run the same installation, so a decision is recorded by the code that serves the session.
 - Approving a research-tool call approves an operation whose effect is not a decision, and runtimes can approve a server's tools in bulk. The operator command is itself the decision, and the runtime's prompt for it shows the user the exact command before it runs.
 - Refusal stays the documented setting: a session that nobody attends cannot answer a prompt, and a runtime mode that skips prompts may run a command set to ask without approval. A user who attends and prefers to approve changes one setting.
@@ -165,8 +166,6 @@ Measurements: [readout threshold probe](../../tests/probes/m3_readout_results.js
 - A wait inside `read_run` avoids both a new tool and repeated empty calls. The MCP server caps it because a runtime can abandon a call at its own timeout without telling the server; a terminal has no such timeout. The server cannot see that timeout, so the operator sets the cap below it. An agent that waits one call at a time spends a model request each time a wait returns, so a cap that covers the job lets one wait suffice. The cap bounds one call, not a job or an investigation.
 - A launch can be admitted after its connection is lost, so the absence of a run cannot be read as refusal until the launch is resolved.
 - A server sees a connection and its requests, not an agent session or a model. Recording what the client reports, labelled as such, is the most the server can state.
-
-Measurements: [agent-session probe](../../tests/probes/m3_agent_session_results.json).
 
 ## 3. Alternatives not adopted
 
@@ -182,7 +181,7 @@ Measurements: [agent-session probe](../../tests/probes/m3_agent_session_results.
 | A timeout fixed at admission as the deadline's enforcement | Setup time before the start record would carry the job past the deadline |
 | Checking only the investigation's current state before a job computes | A stop followed by a resume would revive a pending attempt |
 | A default checkpoint interval | The right interval depends on the investigation; the user declares it |
-| A checkpoint after every computation and its check run | 26 assessments in the 52-job probe |
+| A checkpoint after every computation and its check run | 26 assessments in the 52-job trial |
 | Default limits or a mandatory budget | Cost is unknown in advance; a limit exists only when the user declares one |
 | The runner launching requested checks itself | Their scheduling and admission would be implicit; each check is a job that counts toward the checkpoint and limits |
 | An approved revision applied to attempts already admitted | Needs reconfiguration of jobs in flight; stop, revise, and resume withdraws permission with existing mechanisms |
@@ -212,7 +211,7 @@ Measurements: [agent-session probe](../../tests/probes/m3_agent_session_results.
 | An operator-declared command setting in the session audit | The server cannot check it; an evaluation records its runtime settings with its transcripts |
 | A retry service or idempotency key for launches | Audit and run records already distinguish a pending, admitted, or refused launch |
 | Counting a launch refused for a busy device | It did no work, and retries would use up an allowance |
-| Workspace setup by documented steps only | Every project repeated the same copies and a hand-written server entry |
+| Workspace setup by documented steps only | Every project repeated the same files and a hand-written server entry |
 | Setup merging into existing runtime configuration | It would edit files the user owns, and a merge could change settings it does not understand |
 | Setup detecting the runtime | A guess could write the wrong instruction file; the user names the runtime |
 | Configuration templates for runtimes without a tested session | A setting's effect is claimed only where a test shows it |

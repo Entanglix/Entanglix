@@ -242,7 +242,7 @@ def julia(work, mode, *args):
 def export_system(work):
     import tomli_w
 
-    from entanglix.models import ConstructedSystem, load_system
+    from entanglix.models import ConstructedSystem, TensorTerm, load_system
 
     source = ROOT / "examples/junction-shunt/system.toml"
     document = tomllib.loads(source.read_text())
@@ -250,21 +250,19 @@ def export_system(work):
     model_path = work / "system.toml"
     model_path.write_text(tomli_w.dumps(document))
     model = load_system(model_path)
-    energies = np.diag(model.hamiltonian_ghz).real
+    energies = np.diag(model.hamiltonian_ghz.full()).real
     frequency = energies[1] - energies[0]
-    charge = model.operators["charge"]
+    charge = model.operators["charge"].full()
     lowering = np.diag(np.diag(charge, 1), 1) / abs(charge[0, 1])
     drift = np.diag(energies - energies[0] - frequency * np.arange(3))
     drives = {"x": (lowering + lowering.conj().T) / 2, "y": 1j * (lowering - lowering.conj().T) / 2}
     system = ConstructedSystem(
         "probe-transmon",
-        drift,
-        {},
-        {},
         (3,),
         "isolated_eigenstates",
         {"source": str(source)},
-        drives=drives,
+        (TensorTerm(1, (drift,)),),
+        drive_terms={name: (TensorTerm(1, (drive,)),) for name, drive in drives.items()},
     )
     raw = {
         "kind": "raw",
@@ -283,7 +281,7 @@ def export_system(work):
         "frame_frequency_ghz": float(frequency),
         "drive_order": list(drives),
         "basis": "lowest isolated circuit eigenstates, increasing energy",
-        "dissipators_omitted": list(model.dissipators),
+        "dissipators_omitted": list(model.dissipator_terms),
         "approximation": "resonant RWA: keep adjacent charge transitions, remove diagonal and other sectors; subtract f01*n and E0",
         "units": "T in ns; u in GHz; raw drift and drive matrices multiplied by 2*pi, so i*dU/dt=(H_drift+sum(u*H_drive))*U",
         "drive_definition": "lowering=adjacent upper diagonal of charge/abs(n01); x=(lowering+adjoint)/2; y=i*(lowering-adjoint)/2",
@@ -429,9 +427,9 @@ def rollout(system, pulse):
     propagator = qt.qeye(3)
     clock = time.monotonic()
     for index in range(len(times) - 1):
-        h = system.hamiltonian_ghz.astype(complex)
+        h = system.hamiltonian_ghz.full()
         for channel, name in enumerate(system.drives):
-            h += controls[channel, index] * system.drives[name]
+            h += controls[channel, index] * system.drives[name].full()
         segment = qt.sesolve(
             2 * np.pi * qt.Qobj(h),
             propagator,

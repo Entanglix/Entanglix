@@ -18,7 +18,7 @@ Before this record:
 - Control checks evaluate the returned pulse on the nominal closed model only. Offset charges are literal model values, not named parameters.
 - Control lineage exists in Python and on the CLI; the MCP job tools do not take parent runs.
 
-The [co-design probe](../../tests/probes/m5_codesign.py) exercised these operations on one transmon, with candidates differing in shunt capacitance. The harness does only what the user requests.
+A probe exercised these operations on one transmon, with candidates differing in shunt capacitance. The harness does only what the user requests.
 
 ## 2. Decisions
 
@@ -109,8 +109,6 @@ The [co-design probe](../../tests/probes/m5_codesign.py) exercised these operati
 - The `target` check remains available and unchanged; the first co-design example does not request it.
 
 **Rationale:** an assumed common relaxation rate shows that open-system evaluation is feasible, but a comparison between devices needs relaxation that depends on the device. The example compares performance; a target would turn that comparison into a pass or fail. General correspondence needs a declared logical encoding, physical overlaps across bases, and subspace agreement near degeneracy. That is a design of its own, not an extension of the single-coordinate case.
-
-Measurements: [co-design probe results](../../tests/probes/m5_codesign_results.json), [solver propagator results](../../tests/probes/grape_propagator_results.json), [Piccolo precompile results](../../tests/probes/piccolo_precompile_results.json).
 
 ## 3. Alternatives not adopted
 

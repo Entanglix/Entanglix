@@ -48,7 +48,7 @@ def lines(bias):
     for value in bias:
         document["parameters"]["phi"]["value"] = float((value - OFFSET) / PERIOD)
         system = load_system(path, content=tomli_w.dumps(document).encode())
-        energies = np.linalg.eigvalsh(system.hamiltonian_ghz)
+        energies = np.linalg.eigvalsh(system.hamiltonian_ghz.full())
         rows.append([(energies[f] - energies[i]) / k for i, f, k in VISIBLE])
     return np.array(rows)
 
@@ -69,7 +69,7 @@ def write(directory, name, bias, frequency, signal, measured_at):
     np.savez(buffer, signal=signal, frequency=frequency, bias=bias)
     (directory / f"{name}.npz").write_bytes(buffer.getvalue())
     document = {
-        "format_version": 1,
+        "format_version": "0.2.0",
         "id": f"transmon-calibration-{name}",
         "kind": "spectroscopy",
         "array_file": f"{name}.npz",

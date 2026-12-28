@@ -1,5 +1,6 @@
 """Allocation errors and uncertain signal deaths retain distinct diagnostics."""
 
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,8 +19,12 @@ ALLOCATION_FAILURE = """import resource
     resource.setrlimit(resource.RLIMIT_AS, (ceiling, ceiling))
     bytearray(64 * 1024 * 1024)
     """
+limited_memory = pytest.mark.skipif(
+    sys.platform != "linux", reason="macOS does not enforce an address-space limit"
+)
 
 
+@limited_memory
 @pytest.mark.parametrize("phase", ["gate", "job"])
 def test_allocation_failure_identified_at_gate_or_in_retained_job(
     tmp_path, runner_repository, phase
@@ -29,8 +34,8 @@ def test_allocation_failure_identified_at_gate_or_in_retained_job(
         worker = runner_repository / "src/entanglix/protocols/simulate.py"
         worker.write_text(
             worker.read_text().replace(
-                "    system = load_system(source)",
-                "    " + ALLOCATION_FAILURE + "system = load_system(source)",
+                "    system = loader.load(source,",
+                "    " + ALLOCATION_FAILURE + "system = loader.load(source,",
                 1,
             )
         )
@@ -72,6 +77,7 @@ def test_unexplained_signal_death_is_not_identified_as_oom(tmp_path, runner_repo
     assert "out of memory:" not in record["log_tail"]
 
 
+@limited_memory
 def test_authored_allocation_failure_is_identified(tmp_path, runner_repository):
     script = tmp_path / "allocate.py"
     # Use the same small address-space limit without global host memory pressure.
