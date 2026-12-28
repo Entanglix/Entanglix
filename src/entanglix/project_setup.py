@@ -1,4 +1,4 @@
-"""Research project setup from fixed templates and verbatim copies of the shipped guidance."""
+"""Research project setup from fixed templates, the shipped conduct and links to shared files."""
 
 import hashlib
 import json
@@ -14,15 +14,13 @@ from entanglix import installation
 
 RUNTIMES = ("claude", "codex", "cursor", "other")
 PRIVILEGES = ("none", "on-request")
-REFERENCES = (
-    "system-spec",
-    "protocols",
-    "investigations",
-    "runs",
-    "control",
-    "calibration",
-    "catalog",
-)
+# Every project on an installation shares these folders of it through links. Codex and Cursor
+# find skills under .agents, as does any runtime that follows the convention.
+SHARED = {
+    ".agents/skills": "skills",
+    "reference/operations": "docs/operations",
+    "reference/examples": "examples",
+}
 DECISION_COMMANDS = ("investigation-decision", "apply-device-update", "promote")
 PROJECT_RECORD = Path(".entanglix/project.toml")
 # The CLI's default runs root, so operator commands run from the project find the server's records.
@@ -47,20 +45,11 @@ def _files(root: Path, directory: Path, runtimes, device, privilege) -> tuple[di
     """Every file and link setup owns, by project-relative path."""
     conduct = (root / "docs/research-agent.md").read_bytes()
     files = {}
-    links = {}
+    links = {name: str(root / source) for name, source in SHARED.items()}
     if "claude" in runtimes:
         files["CLAUDE.md"] = conduct
     if set(runtimes) - {"claude"}:
         files["AGENTS.md"] = conduct
-        # Codex and Cursor find skills here, as does any runtime that follows the convention.
-        links[".agents/skills"] = "../skills"
-    for path in sorted((root / "skills").rglob("*")):
-        if path.is_file() and "__pycache__" not in path.parts:
-            files[str(Path("skills") / path.relative_to(root / "skills"))] = path.read_bytes()
-    for name in REFERENCES:
-        files[f"reference/operations/{name}.md"] = (
-            root / f"docs/operations/{name}.md"
-        ).read_bytes()
     command, arguments = server_entry(root, directory, device)
     blocked = [f"Bash(entanglix {name}:*)" for name in DECISION_COMMANDS]
     permission = "deny" if privilege == "none" else "ask"
@@ -75,9 +64,13 @@ def _files(root: Path, directory: Path, runtimes, device, privilege) -> tuple[di
             json.dumps({"mcpServers": {"entanglix": entry}}, indent=2) + "\n"
         ).encode()
         # Claude Code and Codex pre-approve the research tools; the conduct gates
-        # launching a job.
+        # launching a job. Claude Code asks before it reads outside the project, links included.
         settings = {
-            "permissions": {"allow": ["mcp__entanglix__*"], permission: blocked},
+            "permissions": {
+                "allow": ["mcp__entanglix__*"],
+                permission: blocked,
+                "additionalDirectories": list(links.values()),
+            },
             "env": {"CUDA_VISIBLE_DEVICES": ""},
         }
         files[".claude/settings.json"] = (json.dumps(settings, indent=2) + "\n").encode()
@@ -173,7 +166,7 @@ def setup_project(
     refresh: bool = False,
     root: Path = installation.ROOT,
 ) -> dict:
-    """Write a project's guidance copies and runtime configuration, all or nothing."""
+    """Write a project's conduct, links and runtime configuration, all or nothing."""
     installed = installation.record(root)
     if installed is None:
         raise ValueError(
@@ -211,6 +204,11 @@ def setup_project(
         state = _current(directory / name)
         if state is None:
             continue
+        if name in links and state[0] == "other":
+            # A folder that holds only files setup wrote gives way to the link.
+            inside = [path for path in (directory / name).rglob("*") if not path.is_dir()]
+            if inside and {str(path.relative_to(directory)) for path in inside} <= owned.keys():
+                continue
         if name not in owned:
             conflicts.append(f"{name} exists and was not written by setup")
         elif (name in recorded_links and state != ("link", recorded_links[name])) or (
@@ -219,7 +217,7 @@ def setup_project(
             conflicts.append(f"{name} was edited since setup wrote it")
     # The directories setup writes into are checked before any write too.
     required = {str(RUNS)}
-    for name in [*files, *links, str(PROJECT_RECORD)]:
+    for name in [*files, *links, *owned, str(PROJECT_RECORD)]:
         required.update(str(parent) for parent in Path(name).parents if parent != Path("."))
     for name in sorted(required):
         path = directory / name
@@ -235,13 +233,17 @@ def setup_project(
         raise ValueError("\n".join(lines))
     for name in sorted(owned.keys() - files.keys() - links.keys()):
         (directory / name).unlink(missing_ok=True)
+        for parent in list(Path(name).parents)[:-1]:
+            if not (directory / parent).is_dir() or any((directory / parent).iterdir()):
+                break
+            (directory / parent).rmdir()
     for name, content in files.items():
         _write(directory / name, content)
     for name, target in links.items():
         path = directory / name
-        if not path.is_symlink():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.symlink_to(target)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.unlink(missing_ok=True)
+        path.symlink_to(target)
     (directory / RUNS).mkdir(exist_ok=True)
     project = {
         "record_version": 1,

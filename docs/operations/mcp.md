@@ -147,7 +147,7 @@ The request event contains no outcome or result hash; those belong to the outcom
 
 Hashes are SHA-256 of canonical JSON (sorted keys, compact separators) for arguments and MCP results. If a call is interrupted without a result, its result hash is `unknown`. Client request metadata belongs to the call and never rewrites the connection entry. It is provenance, not authenticated identity.
 
-The server reads the versioned [research conduct](../research-agent.md) and skill metadata from `skills/*/SKILL.md`, with front matter declaring `name`, `description`, and `version`. It sends the conduct body as its instructions and records all supplied names/versions. Supplying a skill does not mean its body reached the model: install the files in the workspace as described below. Loaded skills and transcript location stay unknown because the server cannot observe them.
+The server reads the versioned [research conduct](../research-agent.md) and skill metadata from `skills/*/SKILL.md`, with front matter declaring `name`, `description`, and `version`. It sends the conduct body as its instructions and records all supplied names/versions. Supplying a skill does not mean its body reached the model: the workspace links to the files as described below. Loaded skills and transcript location stay unknown because the server cannot observe them.
 
 ## Research workspace
 
@@ -161,44 +161,37 @@ entanglix setup-project DIR --runtime claude,codex
 
 `DIR` is the path of the project directory, new or existing; setup creates it if needed.
 
-- `--runtime` lists `claude`, `codex`, `cursor` and `other`. Setup copies the conduct verbatim as `CLAUDE.md` for Claude Code and `AGENTS.md` for the others, with `skills/` and the seven references under `reference/operations/`. With `AGENTS.md` it links `.agents/skills` to `skills/`. For Claude Code it writes `.mcp.json` and `.claude/settings.json`; for Codex, `.codex/config.toml` and `.codex/rules/operator.rules`; for Cursor, `.cursor/mcp.json` and `.cursor/hooks.json` ([Cursor](#cursor-example)). For `other` it writes no runtime configuration and prints the server entry and the commands to block ([other runtimes](#other-stdio-runtimes)).
+- `--runtime` lists `claude`, `codex`, `cursor` and `other`. Setup copies the conduct verbatim as `CLAUDE.md` for Claude Code and `AGENTS.md` for the others. Three links lead to folders of the installation, which all its projects share: `.agents/skills`, `reference/operations` and `reference/examples`. For Claude Code it writes `.mcp.json` and `.claude/settings.json`, which lists these folders under `permissions.additionalDirectories`, because Claude Code asks before reading outside the project; for Codex, `.codex/config.toml` and `.codex/rules/operator.rules`; for Cursor, `.cursor/mcp.json` and `.cursor/hooks.json` ([Cursor](#cursor-example)). For `other` it writes no runtime configuration and prints the server entry and the commands to block ([other runtimes](#other-stdio-runtimes)).
 - The server entry names the installation's Python, `DIR/research_runs` as the runs root, the CLI's default from `DIR`, the device, `--max-wait 3600`, the runtime's tool timeouts, and `--state-directory` when your shell sets `XDG_STATE_HOME`. It names no runner extras, so each launch uses the installation's components.
 - `--device auto`, the default, computes on a GPU only with the GPU component and exactly one GPU; several GPUs are refused with a list to choose from with `--device UUID`. `--device cpu` supplies none.
 - `--agent-command-privilege none`, the default, configures the runtime to refuse the human-action commands; `on-request` configures it to ask before each one, for interactive sessions only ([human decisions](#human-decisions-and-continuation)).
-- Setup refuses, writing nothing, when a file it would write exists and is not its own, or when a file or symlink stands where it needs a directory; existing directories are used as they are. It then prints the server entry to add by hand, and it never merges into your configuration.
-- `.entanglix/project.toml` records the installation version, the settings and the digest of each file setup wrote. `entanglix setup-project DIR --refresh` rewrites the files from the newest complete installation and moves the project to it, keeping the recorded settings unless you pass new ones, `--runtime` included. It refuses, changing nothing, if a file it wrote was edited; it restores missing files and removes unchanged ones that are no longer shipped. Setup always runs on the newest installation, so a refresh works from inside the project and after its recorded version was removed.
+- Setup refuses, writing nothing, when a file it would write exists and is not its own, when a folder stands where it needs a link, or when a file or symlink stands where it needs a directory; other existing directories are used as they are. It then prints the server entry to add by hand, and it never merges into your configuration.
+- `.entanglix/project.toml` records the installation version, the settings, the links and the digest of each file setup wrote. `entanglix setup-project DIR --refresh` rewrites the files and links from the newest complete installation and moves the project to it, keeping the recorded settings unless you pass new ones, `--runtime` included. It refuses, changing nothing, if a file it wrote was edited; it restores missing files and removes unchanged ones that are no longer shipped. Setup always runs on the newest installation, so a refresh works from inside the project and after its recorded version was removed.
 - Setup hides CUDA from session commands through Claude Code's `env` setting or Codex's `shell_environment_policy.set`. Accept the runtime's project trust prompt so it loads the settings. When Claude Code asks about the Entanglix MCP server, choose “Use this MCP server.” Server approval and tool-call approval are separate. The Claude Code and Codex configurations pre-approve Entanglix tool calls, with `mcp__entanglix__*` under `permissions.allow` for Claude Code and `default_tools_approval_mode = "approve"` for Codex. In Claude Code an allow rule is applied before auto mode's review, so that review does not cover these calls. Launching a job is gated by the conduct: the agent launches one only when you have requested it or an agreed plan or investigation covers it. Higher-precedence runtime settings can override project settings. For Cursor, setup writes neither the CUDA setting nor the tool approval ([Cursor](#cursor-example)).
 - Setup ends with the launch instruction for a fresh session, `cd DIR && claude` (or `codex`), or for Cursor to open `DIR` as its folder. A session already open in `DIR` has not loaded these files and can still see CUDA: close it first. Other runtimes still need the `CUDA_VISIBLE_DEVICES=""` launch prefix. To update an existing project's settings, refresh it and start a fresh session.
 
 Inside a project, the bare `entanglix` command runs the installation the project records, the one its server uses, and refuses with the `--refresh` command when that version was removed. A command given the records of a project on another version refuses and names the directory to run it from; authored inputs may come from anywhere.
 
-The seven files under `reference/operations/` provide authoring syntax and lifecycle rules. Skills direct the agent to the relevant reference when needed. Links between these references remain usable; links to checkout examples, tests, and the harness contract are unavailable in this copy. For an evaluation, supply any additional inputs separately without exposing baseline answers.
+The pages under `reference/operations/` provide authoring syntax and lifecycle rules, and `reference/examples/` holds inputs to start from. Skills direct the agent to the relevant page when needed. Do not edit files through these links: the change would reach every project on the installation. Copy an example into the project before changing it. The examples include their results, so for an evaluation remove the `reference/examples` link and supply the inputs separately.
 
 Add a task brief containing the intended question and agreed terms, and copy the model, protocol, subsystem, and numeric input files beside one another. Within an investigation preserve the approved base bytes. For the [readout investigation](../../examples/readout/README.md#scripted-investigation-baseline), the operator can prepare its base bundle with the documented draft command; the agent receives the declarations and inputs, not the baseline summaries.
 
 ### Workspace by hand
 
-From a checkout, or to arrange the files yourself, prepare the server environment above, then place the shipped conduct and procedures in the workspace. These are ordinary file copies, with no generated guidance. Set the checkout path to your local clone:
+From a checkout, or to arrange the files yourself, prepare the server environment above, then copy the shipped conduct into the workspace and link the skills, references and examples. Set the checkout path to your local clone:
 
 ```sh
 export ENTANGLIX_CHECKOUT="$HOME/Projects/Entanglix"
 export ENTANGLIX_WORKSPACE="$HOME/Projects/entanglix-research"
 export PATH="$ENTANGLIX_CHECKOUT/.venv-mcp/bin:$PATH"
-mkdir -p "$ENTANGLIX_WORKSPACE/.agents" "$ENTANGLIX_WORKSPACE/.codex/rules" "$ENTANGLIX_WORKSPACE/reference/operations"
+mkdir -p "$ENTANGLIX_WORKSPACE/.agents" "$ENTANGLIX_WORKSPACE/.codex/rules" "$ENTANGLIX_WORKSPACE/reference"
 cp "$ENTANGLIX_CHECKOUT/docs/research-agent.md" "$ENTANGLIX_WORKSPACE/AGENTS.md"
-cp -R "$ENTANGLIX_CHECKOUT/skills" "$ENTANGLIX_WORKSPACE/skills"
-ln -s ../skills "$ENTANGLIX_WORKSPACE/.agents/skills"
-cp "$ENTANGLIX_CHECKOUT/docs/operations/system-spec.md" \
-  "$ENTANGLIX_CHECKOUT/docs/operations/protocols.md" \
-  "$ENTANGLIX_CHECKOUT/docs/operations/investigations.md" \
-  "$ENTANGLIX_CHECKOUT/docs/operations/runs.md" \
-  "$ENTANGLIX_CHECKOUT/docs/operations/control.md" \
-  "$ENTANGLIX_CHECKOUT/docs/operations/calibration.md" \
-  "$ENTANGLIX_CHECKOUT/docs/operations/catalog.md" \
-  "$ENTANGLIX_WORKSPACE/reference/operations/"
+ln -s "$ENTANGLIX_CHECKOUT/skills" "$ENTANGLIX_WORKSPACE/.agents/skills"
+ln -s "$ENTANGLIX_CHECKOUT/docs/operations" "$ENTANGLIX_WORKSPACE/reference/operations"
+ln -s "$ENTANGLIX_CHECKOUT/examples" "$ENTANGLIX_WORKSPACE/reference/examples"
 ```
 
-Use a new directory for these initial copies. Refresh them deliberately when upgrading; retain their versions with the session. `skills/` is the plain-text location named by the conduct; `.agents/skills` makes the same files discoverable in Codex and Cursor. In a runtime that reads another workspace instruction filename, copy the same conduct there instead. If it reads no such file, supply the entire conduct through its initial-context mechanism. Keep the procedures readable at the named paths. Do not copy root development `AGENTS.md` or `CLAUDE.md`, planning documents, baseline answers, or contributor instructions into the research workspace.
+Use a new directory. The links follow the checkout, so the pages change with it; copy the conduct again when it changes. The conduct names the procedures under `.agents/skills`, where Codex and Cursor also discover them. In a runtime that reads another workspace instruction filename, copy the same conduct there instead. If it reads no such file, supply the entire conduct through its initial-context mechanism. Keep the procedures readable at the named paths. Do not copy root development `AGENTS.md` or `CLAUDE.md`, planning documents, baseline answers, or contributor instructions into the research workspace.
 
 ### Codex example
 
@@ -242,7 +235,7 @@ To approve each human-action command instead of refusing it, set `decision="prom
 
 ### Claude Code example
 
-Setup writes `CLAUDE.md`, `.mcp.json` and `.claude/settings.json` for an installation. By hand, supply the conduct as workspace `CLAUDE.md` in place of `AGENTS.md`, and retain `skills/` for plain-text reading. Create `.mcp.json` in the workspace with the same absolute Python command and arguments, here for CPU only from a checkout whose runner profile holds the CUDA extras:
+Setup writes `CLAUDE.md`, `.mcp.json` and `.claude/settings.json` for an installation. By hand, supply the conduct as workspace `CLAUDE.md` in place of `AGENTS.md`, keep the three links, and list the folders they lead to under `permissions.additionalDirectories` in `.claude/settings.json`. Create `.mcp.json` in the workspace with the same absolute Python command and arguments, here for CPU only from a checkout whose runner profile holds the CUDA extras:
 
 ```json
 {
@@ -276,7 +269,7 @@ The entry's `timeout` is Claude Code's per-call limit for this server, in millis
 
 In four tested sessions the conduct was present before the first reply and no repository development instructions appeared. No command setting has been validated for Claude Code: a session without a shell tool cannot run an operator command, but no retained test covers a session that has one, so there the rule rests on the conduct. Claude Code can reject a large tool reply as over its output limit: use the status and paged table views for research reads, and the report command or retained files for full history.
 
-In an interactive session with a shell tool, a project `.claude/settings.json` sets how Claude Code handles the human-action commands: listed under `deny` they are refused, under `ask` Claude Code asks before each one. Setup lists them under `deny`, or under `ask` with `--agent-command-privilege on-request`. It also lists the server's tools under `allow`, the counterpart of the Codex entry's tool-approval setting; no retained session tests that rule.
+In an interactive session with a shell tool, a project `.claude/settings.json` sets how Claude Code handles the human-action commands: listed under `deny` they are refused, under `ask` Claude Code asks before each one. Setup lists them under `deny`, or under `ask` with `--agent-command-privilege on-request`. It also lists the server's tools under `allow`, the counterpart of the Codex entry's tool-approval setting, and the linked folders under `additionalDirectories`; no retained session tests these two settings.
 
 ```json
 {
@@ -336,7 +329,7 @@ No retained session tests this template, so no refusal is claimed for Cursor and
 
 ### Other stdio runtimes
 
-`setup-project --runtime other` copies the conduct as `AGENTS.md` with the skills and references, links the skills at `.agents/skills`, where runtimes that follow that convention find them, and prints the server entry and the commands to block. Use the same absolute Python command and arguments in your runtime's MCP entry; you or the runtime's agent can add it. Supply the conduct under the instruction filename your runtime reads. Start the session with `CUDA_VISIBLE_DEVICES=""` and configure job/write tool approval as needed. Keep the runtime's per-call tool timeout, and any idle timeout, above `--max-wait`. Claim that the runtime refuses or asks before the human-action commands only after a retained live test shows it for the forms you document; until then the rule rests on the conduct. There is no list of supported model backends.
+`setup-project --runtime other` copies the conduct as `AGENTS.md`, links the shared folders, with the skills at `.agents/skills`, where runtimes that follow that convention find them, and prints the server entry and the commands to block. Use the same absolute Python command and arguments in your runtime's MCP entry; you or the runtime's agent can add it. Supply the conduct under the instruction filename your runtime reads. Start the session with `CUDA_VISIBLE_DEVICES=""` and configure job/write tool approval as needed. Keep the runtime's per-call tool timeout, and any idle timeout, above `--max-wait`. Claim that the runtime refuses or asks before the human-action commands only after a retained live test shows it for the forms you document; until then the rule rests on the conduct. There is no list of supported model backends.
 
 ## Human decisions and continuation
 

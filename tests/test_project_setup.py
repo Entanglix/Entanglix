@@ -1,4 +1,4 @@
-"""Project setup: verbatim copies, fixed runtime templates, conflicts, and refresh."""
+"""Project setup: the conduct, shared links, fixed runtime templates, conflicts, and refresh."""
 
 import hashlib
 import json
@@ -12,7 +12,7 @@ import pytest
 import tomli_w
 
 from entanglix import installation
-from entanglix.project_setup import REFERENCES, setup_project
+from entanglix.project_setup import setup_project
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 BLOCKED = [
@@ -22,15 +22,20 @@ BLOCKED = [
 ]
 
 
+def shared(root: Path) -> dict:
+    """The links every project on an installation has."""
+    return {
+        ".agents/skills": str(root / "skills"),
+        "reference/operations": str(root / "docs/operations"),
+        "reference/examples": str(root / "examples"),
+    }
+
+
 def installed(root: Path, version="0.1.0", components=("base",)) -> Path:
     """An installed version with the shipped guidance and its records."""
-    shutil.copytree(REPOSITORY / "skills", root / "skills")
-    (root / "docs/operations").mkdir(parents=True)
+    for name in ("skills", "docs/operations", "examples/two-level"):
+        shutil.copytree(REPOSITORY / name, root / name)
     shutil.copyfile(REPOSITORY / "docs/research-agent.md", root / "docs/research-agent.md")
-    for name in REFERENCES:
-        shutil.copyfile(
-            REPOSITORY / f"docs/operations/{name}.md", root / f"docs/operations/{name}.md"
-        )
     (root / ".installation").mkdir()
     record = {"version": version, "uv": "/uv", "cache_dir": "/cache"}
     (root / ".installation/installation.toml").write_text(tomli_w.dumps(record))
@@ -49,18 +54,18 @@ def _no_state_override(monkeypatch):
     monkeypatch.setattr(installation, "gpus", lambda: [])
 
 
-def test_claude_and_codex_receive_copies_and_their_configuration(tmp_path):
+def test_claude_and_codex_receive_the_conduct_links_and_their_configuration(tmp_path):
     root = installed(tmp_path / "0.1.0")
     directory = tmp_path / "project"
     result = setup_project(directory, runtimes=("codex", "claude"), root=root)
     conduct = (root / "docs/research-agent.md").read_bytes()
     assert (directory / "CLAUDE.md").read_bytes() == conduct
     assert (directory / "AGENTS.md").read_bytes() == conduct
-    for skill in (root / "skills").glob("*/SKILL.md"):
-        assert (directory / skill.relative_to(root)).read_bytes() == skill.read_bytes()
-    for name in REFERENCES:
-        copied = directory / f"reference/operations/{name}.md"
-        assert copied.read_bytes() == (root / f"docs/operations/{name}.md").read_bytes()
+    # The conduct names these paths; the files stay in the installation.
+    for name, target in shared(root).items():
+        assert (directory / name).readlink() == Path(target)
+    for name in re.findall(r"`((?:\.agents|reference)/[^`]+\.md)`", conduct.decode()):
+        assert (directory / name).is_file(), name
     arguments = [
         "-m",
         "entanglix.mcp",
@@ -79,7 +84,11 @@ def test_claude_and_codex_receive_copies_and_their_configuration(tmp_path):
     }
     settings = json.loads((directory / ".claude/settings.json").read_text())
     assert settings == {
-        "permissions": {"allow": ["mcp__entanglix__*"], "deny": BLOCKED},
+        "permissions": {
+            "allow": ["mcp__entanglix__*"],
+            "deny": BLOCKED,
+            "additionalDirectories": list(shared(root).values()),
+        },
         "env": {"CUDA_VISIBLE_DEVICES": ""},
     }
     config = tomllib.loads((directory / ".codex/config.toml").read_text())
@@ -91,12 +100,11 @@ def test_claude_and_codex_receive_copies_and_their_configuration(tmp_path):
     assert codex["entanglix"]["default_tools_approval_mode"] == "approve"
     rules = (directory / ".codex/rules/operator.rules").read_text()
     assert 'decision="forbidden"' in rules and '"apply-device-update"' in rules
-    assert (directory / ".agents/skills").readlink() == Path("../skills")
     assert (directory / "research_runs").is_dir()
     record = project_record(directory)
     assert record["installation_version"] == "0.1.0"
     assert record["runtimes"] == ["claude", "codex"] and record["device"] == ""
-    assert record["links"] == {".agents/skills": "../skills"}
+    assert record["links"] == shared(root)
     assert f"cd {directory} && claude" in result["next"]
     assert f"cd {directory} && codex" in result["next"]
     assert (
@@ -114,20 +122,19 @@ def test_on_request_lets_the_runtime_ask_before_each_decision_command(tmp_path):
         directory, runtimes=("claude", "codex"), privilege="on-request", root=root
     )
     settings = json.loads((directory / ".claude/settings.json").read_text())
-    assert settings["permissions"] == {"allow": ["mcp__entanglix__*"], "ask": BLOCKED}
+    assert settings["permissions"]["ask"] == BLOCKED and "deny" not in settings["permissions"]
     assert settings["env"] == {"CUDA_VISIBLE_DEVICES": ""}
     assert 'decision="prompt"' in (directory / ".codex/rules/operator.rules").read_text()
     assert "approve that exact command in the runtime prompt" in "\n".join(result["next"])
 
 
 @pytest.mark.parametrize("privilege, action", [("none", "block"), ("on-request", "ask before")])
-def test_another_runtime_receives_copies_and_printed_entries(tmp_path, privilege, action):
+def test_another_runtime_receives_the_shared_files_and_printed_entries(tmp_path, privilege, action):
     root = installed(tmp_path / "0.1.0")
     directory = tmp_path / "project"
     result = setup_project(directory, runtimes=("other",), privilege=privilege, root=root)
     assert (directory / "AGENTS.md").is_file()
-    # The shared skills location serves any runtime that follows the convention.
-    assert (directory / ".agents/skills").readlink() == Path("../skills")
+    assert project_record(directory)["links"] == shared(root)
     for name in (".mcp.json", ".claude", ".codex", ".cursor"):
         assert not (directory / name).exists()
     printed = "\n".join(result["next"])
@@ -144,7 +151,7 @@ def test_cursor_receives_its_server_entry_and_a_command_hook(tmp_path, privilege
     directory = tmp_path / "project"
     result = setup_project(directory, runtimes=("cursor",), privilege=privilege, root=root)
     assert (directory / "AGENTS.md").read_bytes() == (root / "docs/research-agent.md").read_bytes()
-    assert (directory / ".agents/skills").readlink() == Path("../skills")
+    assert project_record(directory)["links"] == shared(root)
     entry = json.loads((directory / ".cursor/mcp.json").read_text())["mcpServers"]["entanglix"]
     assert entry["type"] == "stdio" and entry["command"] == str(root / ".venv/bin/python")
     assert entry["args"][:3] == ["-m", "entanglix.mcp", "--runs-root"]
@@ -185,7 +192,7 @@ def test_a_file_setup_did_not_write_stops_it_before_any_write(tmp_path):
     assert sorted(path.name for path in directory.iterdir()) == [".mcp.json"]
 
 
-@pytest.mark.parametrize("name", [".codex", "research_runs", ".entanglix", "skills", ".agents"])
+@pytest.mark.parametrize("name", [".codex", "research_runs", ".entanglix", "reference", ".agents"])
 def test_a_file_where_setup_needs_a_directory_stops_it_before_any_write(tmp_path, name):
     root = installed(tmp_path / "0.1.0")
     directory = tmp_path / "project"
@@ -197,6 +204,15 @@ def test_a_file_where_setup_needs_a_directory_stops_it_before_any_write(tmp_path
     # Once the file is moved, the first setup succeeds: nothing is left to conflict.
     (directory / name).unlink()
     setup_project(directory, runtimes=("claude", "codex"), root=root)
+
+
+def test_a_folder_where_setup_needs_a_link_stops_it_before_any_write(tmp_path):
+    root = installed(tmp_path / "0.1.0")
+    directory = tmp_path / "project"
+    (directory / "reference/examples").mkdir(parents=True)
+    with pytest.raises(ValueError, match="reference/examples exists and was not written by setup"):
+        setup_project(directory, runtimes=("claude",), root=root)
+    assert [path.name for path in directory.rglob("*")] == ["reference", "examples"]
 
 
 def test_a_second_setup_needs_refresh(tmp_path):
@@ -223,8 +239,17 @@ def test_refresh_moves_the_project_to_the_newer_installation(tmp_path):
     root = installed(tmp_path / "0.1.0")
     directory = tmp_path / "project"
     setup_project(directory, runtimes=("claude", "codex"), root=root)
-    # Emulate an unchanged 0.1.0 project, whose templates lacked these settings.
+    # Emulate an unchanged 0.1.0 project, which held copies and whose templates lacked settings.
     previous = project_record(directory)
+    for name in previous["links"]:
+        (directory / name).unlink()
+    (directory / ".agents/skills").symlink_to("../skills")
+    previous["links"] = {".agents/skills": "../skills"}
+    for source, name in (("skills", "skills"), ("docs/operations", "reference/operations")):
+        shutil.copytree(root / source, directory / name)
+        for path in (directory / name).rglob("*.md"):
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            previous["files"][str(path.relative_to(directory))] = digest
     for name in (".claude/settings.json", ".codex/config.toml"):
         path = directory / name
         if name.endswith(".json"):
@@ -240,13 +265,15 @@ def test_refresh_moves_the_project_to_the_newer_installation(tmp_path):
     (directory / ".entanglix/project.toml").write_text(tomli_w.dumps(previous))
     (directory / "notes.md").write_text("mine\n")
     newer = installed(tmp_path / "0.2.0", version="0.2.0")
-    skill = next((newer / "skills").glob("*/SKILL.md"))
-    skill.write_text(skill.read_text() + "\nA newer procedure line.\n")
     (directory / ".mcp.json").unlink()  # A missing file is restored, not a conflict.
     setup_project(directory, refresh=True, root=newer)
     record = project_record(directory)
     assert record["installation_version"] == "0.2.0" and record["runtimes"] == ["claude", "codex"]
-    assert (directory / skill.relative_to(newer)).read_text() == skill.read_text()
+    assert record["links"] == shared(newer) and not (directory / "skills").exists()
+    for name, target in shared(newer).items():
+        assert (directory / name).readlink() == Path(target)
+    # Only the project's copies are removed, never the installation's files.
+    assert (root / "skills/simulate/SKILL.md").is_file()
     entry = json.loads((directory / ".mcp.json").read_text())["mcpServers"]["entanglix"]
     assert entry["command"] == str(newer / ".venv/bin/python")
     settings = json.loads((directory / ".claude/settings.json").read_text())
@@ -263,18 +290,16 @@ def test_refresh_can_change_the_runtimes(tmp_path):
     setup_project(directory, runtimes=("claude", "codex"), root=root)
     setup_project(directory, runtimes=("claude",), refresh=True, root=root)
     record = project_record(directory)
-    assert record["runtimes"] == ["claude"] and record["links"] == {}
+    assert record["runtimes"] == ["claude"] and record["links"] == shared(root)
     for name in (
         "AGENTS.md",
         ".codex/config.toml",
         ".codex/rules/operator.rules",
-        ".agents/skills",
     ):
-        assert not (directory / name).exists() and not (directory / name).is_symlink()
+        assert not (directory / name).exists()
     assert (directory / "CLAUDE.md").is_file() and (directory / ".mcp.json").is_file()
     setup_project(directory, runtimes=("codex", "claude"), refresh=True, root=root)
     assert project_record(directory)["runtimes"] == ["claude", "codex"]
-    assert (directory / ".agents/skills").readlink() == Path("../skills")
 
 
 def test_auto_device_computes_on_a_gpu_only_with_the_gpu_component(tmp_path, monkeypatch):

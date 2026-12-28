@@ -45,7 +45,7 @@ These commands show readable summaries in a terminal and JSON when their output 
 entanglix setup-project <project-dir> --runtime claude
 ```
 
-`<project-dir>` is the path of your project's directory, new or existing; setup creates it if needed. `--runtime` takes `claude`, `codex`, `cursor`, `other`, or a list such as `claude,codex`. Setup copies the research conduct, skills and references into the directory and writes the runtime's MCP server entry and command rules. If a file it would write already exists, it writes nothing. For `other`, it prints the entry for you or your agent to add to the runtime's configuration. With the GPU component and one GPU, the project computes on that GPU; choose with `--device cpu` or `--device UUID`.
+`<project-dir>` is the path of your project's directory, new or existing; setup creates it if needed. `--runtime` takes `claude`, `codex`, `cursor`, `other`, or a list such as `claude,codex`. Setup writes the research conduct, the runtime's MCP server entry and the command rules into the directory, and links the skills, the reference pages and the examples, which stay in the installation. You find the last two under `reference/`. If a file it would write already exists, it writes nothing. For `other`, it prints the entry for you or your agent to add to the runtime's configuration. With the GPU component and one GPU, the project computes on that GPU; choose with `--device cpu` or `--device UUID`.
 
 Then start a fresh session there, as setup prints:
 

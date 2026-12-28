@@ -1,6 +1,6 @@
 # ADR-0004: Investigations, User Decisions, and Agent Sessions
 
-**Date:** 2026-10-06, revised 2026-11-15
+**Date:** 2026-10-06, revised 2026-12-28
 **Status:** Accepted
 **Purpose:** fix how an investigation is recorded, who may change its terms, how its jobs are admitted and stopped, how progress is assessed and work resumed, how the first agent-assisted investigation is evaluated, whose runtime drives the harness, and how a research workspace is set up and an agent session instructed, restricted, and audited. Field lists, formats, and command names are documented with the implementation.
 
@@ -123,11 +123,11 @@ The harness does only what the user requests. For an investigation it supplies n
 - Task procedures are skills: plain documents that declare `name`, `description`, and `version`. The conduct text names each procedure and its file, so a procedure stays usable as plain text in a runtime without skill loading.
 - The harness generates no guidance text and does not detect what a runtime loaded. Delivery is claimed only from what a runtime exposes of its context, such as the prompt it shows or its transcript. Following a procedure shows behaviour; it does not show which channel supplied the instruction.
 - A research workspace is a project directory outside the installation, so repository development instructions are not loaded there. A setup command prepares it from fixed templates for the runtimes the user names:
-  - It copies the shipped conduct verbatim under the runtime's instruction filename, the skills, and the operational references.
+  - It copies the shipped conduct verbatim under the runtime's instruction filename. The skills, the operational references and the examples stay in the installation, and the project links to them. The references and examples are in plain view, because the user reads them too; the skills are under `.agents`.
   - For Claude Code, Codex and Cursor it writes the MCP entry and the command settings. For another runtime it writes no runtime configuration and prints the entry and the commands to restrict.
   - Templates are kept to widely used runtimes. Setup does not follow every runtime's own mechanisms; the rest receive what runtimes share: the `AGENTS.md` instruction file, the skills linked at `.agents/skills`, and the printed entry, which the user or the runtime's agent adds.
   - It refuses, writing nothing, when a file it would write exists and is not its own, and it never merges into user configuration.
-  - It records the installation and the digest of each file it wrote. A refresh rewrites them and moves the project to the newest installation only when none was edited.
+  - It records the installation, the links and the digest of each file it wrote. A refresh rewrites them and moves the project to the newest installation only when none was edited.
   - For Claude Code and Codex it sets `CUDA_VISIBLE_DEVICES=""` in the runtime's project settings; for Cursor it sets none. Its launch instructions tell the user to choose the Entanglix MCP server when Claude Code asks.
   - The Claude Code and Codex configurations pre-approve research-tool calls. Cursor keeps tool approval in the user's own settings, which setup does not write. The conduct, not a runtime prompt, gates launching a job.
   - It ends with the instruction to start a fresh session and to close any session already open there. Other runtimes need the `CUDA_VISIBLE_DEVICES=""` launch prefix. Files written into a running session's directory do not configure that session, and setup starts no runtime.
@@ -158,7 +158,7 @@ The harness does only what the user requests. For an investigation it supplies n
 
 **Rationale:**
 - Runtimes differ in whether they read a workspace file, when they show server instructions, which environment they pass to a server, whether they cancel a call they abandon, whether they ask for approval of a tool, and whether they can restrict commands. Each decision states what the harness does and what holds in a runtime without the feature.
-- By hand, every project repeated the same file copies and a hand-written server entry. Setup copies files and fills fixed templates, so one maintained conduct text stays the only guidance. Refusing to overwrite or merge keeps the user's files theirs, and a refresh that skipped edited files would leave a project partly on two versions. A runtime reads its workspace and environment when it starts, so setup can only tell the user to start a fresh session. Templates cover Claude Code, Codex and Cursor, and enforcement claims remain limited to the configurations tested. Each further template would need that runtime's own configuration, rules and live test, so another runtime receives the shared files and the entry to add.
+- By hand, every project repeated the same files and a hand-written server entry. Setup copies the conduct, links the rest and fills fixed templates, so one maintained conduct text stays the only guidance. A project needs its installation in any case, for the server, so a copy of the shared pages would add nothing. Refusing to overwrite or merge keeps the user's files theirs, and a refresh that skipped edited files would leave a project partly on two versions. A runtime reads its workspace and environment when it starts, so setup can only tell the user to start a fresh session. Templates cover Claude Code, Codex and Cursor, and enforcement claims remain limited to the configurations tested. Each further template would need that runtime's own configuration, rules and live test, so another runtime receives the shared files and the entry to add.
 - A project's operator commands and its server run the same installation, so a decision is recorded by the code that serves the session.
 - Approving a research-tool call approves an operation whose effect is not a decision, and runtimes can approve a server's tools in bulk. The operator command is itself the decision, and the runtime's prompt for it shows the user the exact command before it runs.
 - Refusal stays the documented setting: a session that nobody attends cannot answer a prompt, and a runtime mode that skips prompts may run a command set to ask without approval. A user who attends and prefers to approve changes one setting.
@@ -211,7 +211,7 @@ The harness does only what the user requests. For an investigation it supplies n
 | An operator-declared command setting in the session audit | The server cannot check it; an evaluation records its runtime settings with its transcripts |
 | A retry service or idempotency key for launches | Audit and run records already distinguish a pending, admitted, or refused launch |
 | Counting a launch refused for a busy device | It did no work, and retries would use up an allowance |
-| Workspace setup by documented steps only | Every project repeated the same copies and a hand-written server entry |
+| Workspace setup by documented steps only | Every project repeated the same files and a hand-written server entry |
 | Setup merging into existing runtime configuration | It would edit files the user owns, and a merge could change settings it does not understand |
 | Setup detecting the runtime | A guess could write the wrong instruction file; the user names the runtime |
 | Configuration templates for runtimes without a tested session | A setting's effect is claimed only where a test shows it |

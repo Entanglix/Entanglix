@@ -130,13 +130,15 @@ remain. Retain partial results and propose the smallest useful next decision.
 
 Read only the procedure relevant to the next action; each is usable as plain text:
 
-- `system-modeler`: `skills/system-modeler/SKILL.md` — model representation and validation.
-- `simulate`: `skills/simulate/SKILL.md` — one computation, checks, and replay.
-- `design-sweep`: `skills/design-sweep/SKILL.md` — static/dynamic grids and sampled evidence.
-- `control`: `skills/control/SKILL.md` — closed-system gate optimization, candidate checks and linked reruns.
-- `calibrate`: `skills/calibrate/SKILL.md` — spectroscopy fits, holdout and identifiability checks, and device-update proposals.
-- `gpu-budget`: `skills/gpu-budget/SKILL.md` — resource use, optional limits, and GPU ownership.
+- `system-modeler`: `.agents/skills/system-modeler/SKILL.md` — model representation and validation.
+- `simulate`: `.agents/skills/simulate/SKILL.md` — one computation, checks, and replay.
+- `design-sweep`: `.agents/skills/design-sweep/SKILL.md` — static/dynamic grids and sampled evidence.
+- `control`: `.agents/skills/control/SKILL.md` — closed-system gate optimization, candidate checks and linked reruns.
+- `calibrate`: `.agents/skills/calibrate/SKILL.md` — spectroscopy fits, holdout and identifiability checks, and device-update proposals.
+- `gpu-budget`: `.agents/skills/gpu-budget/SKILL.md` — resource use, optional limits, and GPU ownership.
 
-The copied operational references may link to repository tests or example pages
-that are absent from this workspace. Do not search outside the workspace for
-those links; ask the operator for any additional material needed for the task.
+Example inputs are in `reference/examples/`. The skills, the references and the
+examples are shared by every project on this installation: read them, and copy an
+example into the project before changing it. A page may link to a repository file
+that the project does not have; do not search for it, and ask the operator for any
+additional material needed for the task.
