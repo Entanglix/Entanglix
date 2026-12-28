@@ -72,40 +72,49 @@ The [documentation index](docs/README.md) lists the pages for each task, and the
 
 Before 1.0, a minor version may change input formats and interfaces.
 
-### 0.2.0
+### 0.2.0: larger circuits, parallel sweeps and spectra on a GPU
 
-**New in research**
+#### Models and quantities
 
-- Circuits with several coordinates, also extended ones as in a fluxonium, solved in groups.
-- Evolution of pure states without losses, with `kind = "schrodinger"`.
-- Quantities by name: dispersive shift, cross-Kerr, self-Kerr, Lamb shift, state labels, or your own function in Python.
-- State labels by overlap, or by climbing each subsystem's ladder of levels.
-- An offset charge can be a parameter, and `"q.EJ"` changes a parameter inside a subsystem's own file.
-- A failed point no longer ends a sweep, and `store` chooses what each point keeps.
-- [Your own control solver](docs/operations/control.md#your-own-solver) as a plugin, with an example.
+- **[Hierarchical circuit models](docs/operations/system-spec.md#circuits-with-several-nodes).** In a circuit with several nodes, you choose groups of coordinates that are solved first and then coupled. Each group is a subsystem, with its own drives, rotating frame and quantities. These circuits can now have extended coordinates, as in a fluxonium.
+- **Operators as sums of tensor products.** A model keeps the small matrices of its subsystems, and forms a full matrix only when an engine needs it.
+- **[Quantities](docs/operations/protocols.md#quantities) by name:** dispersive shift, self-Kerr, cross-Kerr, Lamb shift, or your own function in Python.
+- **[State labels](docs/operations/protocols.md#labels)** by overlap, or by climbing each subsystem's ladder of levels.
+- **More parameters to sweep:** offset charges, and values inside a subsystem's own file, such as `"q.EJ"`.
 
-**Performance and GPU**
+#### Engines and sweeps
 
-- Spectra on a GPU, with several solvers to choose from.
-- Pure states and gate pulses with GRAPE on a GPU.
-- `batch` computes several points of a GPU sweep at once, and `workers` several CPU points.
-- GPU simulations with losses prepare and run faster.
-- A sweep builds its circuit once, and a launch solves its model once.
-- Spectra solve only the levels you ask for, with a sparse solver for large models.
-- A sweep that keeps only final states does not hold the others in memory, unless a quantity in Python needs them.
+| | CPU | NVIDIA GPU |
+|---|---|---|
+| [Spectra](docs/operations/protocols.md#spectrum-engines) | New: a sparse solver for large models | New: three solvers for different coupling strengths and model sizes |
+| Pure states without losses | New | New |
+| Density matrices with losses | As before | Rebuilt cuDensityMat engine, much faster |
+| [Several sweep points at once](docs/operations/protocols.md#several-points-at-once) | New: `workers` | New: `batch`, for spectra and dynamics |
+| Gate pulses with GRAPE | As before | New |
 
-**Installation and running**
+- **[You choose what a sweep stores](docs/operations/protocols.md#what-each-point-keeps)** with `store`: quantities, energies or eigenvectors of a spectrum, and the final state or every state of an evolution. Storing less saves disk space, and usually memory.
+- **A sweep continues when a point fails,** and records the reason.
+- **[Your own control solver](docs/operations/control.md#your-own-solver)** can now request a GPU. A new example, which runs on the CPU, shows how to attach a solver.
 
-- macOS on Apple Silicon, for the CPU engines and both pulse solvers. The test suite runs on Linux; on macOS, installation and the example gates are checked by hand.
-- [Jobs on a Slurm cluster](docs/operations/runs.md#jobs-on-a-slurm-cluster), from its login node.
-- The GPU component uses CUDA 13, which needs the driver and GPU listed under [Install](#install). It brings all CUDA libraries that it needs.
-- Setup for Cursor. In Claude Code, Entanglix's tools no longer ask before each call.
-- The agent's own commands no longer see the GPU in Claude Code and Codex. Jobs still do.
-- Shorter instructions for the agent: it launches only what you agreed to, and may explore a model in the session, marked as not recorded.
-- A project links the skills and reference pages of the installation instead of copying them, and now has the examples too.
-- Rewritten documentation.
+#### Where you can run
 
-**Upgrading from 0.1.0.** Install the new version, then run `entanglix setup-project DIR --refresh` and start a fresh session. The refresh stops before any change if you edited a file that setup wrote. Input files from 0.1.0 are refused: your agent can convert them with [this table](docs/operations/runs.md#converting-files-from-010). Earlier runs stay readable. A project that is not refreshed stays on 0.1.0.
+- **macOS on Apple Silicon,** for the CPU engines and both pulse solvers. The test suite runs on Linux; on macOS, installation and the example gates are checked by hand.
+- **[Slurm clusters](docs/operations/runs.md#jobs-on-a-slurm-cluster),** with CPU and GPU jobs sent from the login node.
+- **Cursor,** beside Claude Code and Codex.
+
+#### Working with your agent
+
+- The agent launches only what you agreed to. It can explore a model with you in the session first, marked as not recorded.
+- Claude Code no longer asks before each call of an Entanglix tool.
+- In Claude Code and Codex, the agent's own commands no longer see the GPU. Jobs still do.
+- Every project has the reference pages and the examples at hand, as links to the installation.
+- An [introduction](docs/introduction.md) follows one study from question to answer.
+
+#### Upgrading from 0.1.0
+
+1. Install 0.2.0. Add your components and plugins again, because each version has its own. The GPU component now needs a GPU of the Turing generation or newer, and driver 580 or newer.
+2. Run `entanglix setup-project DIR --refresh` for each project, and start a fresh session. The refresh stops before any change if you edited a file that setup wrote. A project that is not refreshed stays on 0.1.0.
+3. Let your agent convert your input files with [this table](docs/operations/runs.md#converting-files-from-010). Files from 0.1.0 are refused, but earlier runs stay readable.
 
 ### 0.1.0
 
