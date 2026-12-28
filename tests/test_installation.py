@@ -230,6 +230,7 @@ def test_the_gpu_check_holds_the_environment_and_each_free_device(tmp_path, monk
     devices = [{**GPU[0], "uuid": "GPU-free"}, {**GPU[0], "uuid": "GPU-busy"}]
     monkeypatch.setattr(installation, "gpus", lambda: devices)
     monkeypatch.setattr(installation, "_sync_runner", lambda *_: None)
+    monkeypatch.setattr(installation.slurm, "refuse_queued_jobs", lambda: None)
     checked = []
 
     def check(command, **options):

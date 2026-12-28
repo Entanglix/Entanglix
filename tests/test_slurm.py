@@ -231,7 +231,9 @@ def test_every_kind_of_job_gives_the_result_of_a_local_run(
             assert record["slurm"] == {"job": job["number"]}
             assert job["name"] == f"entanglix-{record['manifest']['run_id']}"
             assert {"--partition=short", "--no-requeue"} < set(job["arguments"])
-            assert not (Path(done["path"]) / "runner/subsystems.pickle").exists()
+            # The job deletes this file just after it records its end.
+            shared = Path(done["path"]) / "runner/subsystems.pickle"
+            wait_for(lambda shared=shared: not shared.exists())
     assert results["slurm"] == results["local"]
     assert len(slurm.jobs()) == (2 if kind == "check" else 1)
 
